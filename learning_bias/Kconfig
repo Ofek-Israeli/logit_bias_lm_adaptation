@@ -1,0 +1,671 @@
+mainmenu "Evaluation / Delta Learning"
+
+menu "General"
+
+config WORKFLOW_ENABLE
+    bool "Enable learning-bias workflow"
+    default y
+    help
+      Master switch for the entire learning-bias workflow.
+
+config MODEL_NAME_OR_PATH
+    string "Model name or HuggingFace path"
+    default "meta-llama/Meta-Llama-3-8B-Instruct"
+    depends on WORKFLOW_ENABLE
+    help
+      HuggingFace model identifier or local path.
+
+config MODEL_BACKEND
+    string "Model backend"
+    default "hf"
+    depends on WORKFLOW_ENABLE
+    help
+      Backend for lm-eval. Typically "hf" or "vllm".
+
+config DEVICE
+    string "Device"
+    default "cuda:0"
+    depends on WORKFLOW_ENABLE
+    help
+      PyTorch device string, e.g. "cuda:0", "cpu".
+
+config TRUST_REMOTE_CODE
+    bool "Trust remote code"
+    default y
+    depends on WORKFLOW_ENABLE
+    help
+      Pass trust_remote_code=True to transformers / lm-eval.
+
+config APPLY_CHAT_TEMPLATE
+    bool "Apply chat template"
+    default y
+    depends on WORKFLOW_ENABLE
+    help
+      Apply the tokenizer chat template when formatting prompts.
+
+config MODEL_ARGS_EXTRA
+    string "Extra model_args for lm-eval"
+    default ""
+    depends on WORKFLOW_ENABLE
+    help
+      Additional comma-separated key=value pairs appended to --model_args.
+
+config OUTPUT_ROOT
+    string "Output root directory"
+    default "eval/outputs"
+    depends on WORKFLOW_ENABLE
+
+config RUN_NAME
+    string "Run name (optional)"
+    default ""
+    depends on WORKFLOW_ENABLE
+    help
+      Human-readable name for this run. Used in output directory paths.
+
+config VLLM_VERSION_PIN
+    string "Pinned vLLM version"
+    default "0.6.3"
+    depends on WORKFLOW_ENABLE
+    help
+      The exact vLLM version validated for the logits-processor path.
+      Changing this requires re-validating the processor adapter.
+
+config VLLM_ENABLE_DELTA_PROCESSOR
+    bool "Enable vLLM delta logits processor"
+    default y
+    depends on WORKFLOW_ENABLE
+    help
+      Compile learned deltas into a vLLM logits processor for eval/test.
+
+config VLLM_DELTA_PROCESSOR_MODE
+    string "vLLM delta processor mode"
+    default "additive"
+    depends on VLLM_ENABLE_DELTA_PROCESSOR
+    help
+      How the delta is applied. "additive" adds the bias to logits.
+
+config VLLM_GPU_MEMORY_UTILIZATION
+    string "vLLM GPU memory utilization"
+    default "0.90"
+    depends on WORKFLOW_ENABLE
+    help
+      Fraction of GPU memory for vLLM (0.0 to 1.0).
+
+config VLLM_MAX_MODEL_LEN
+    int "vLLM max model length (0 = auto)"
+    default 0
+    depends on WORKFLOW_ENABLE
+    help
+      Optional override for vLLM max_model_len. 0 means auto.
+
+config VLLM_EXTRA_ARGS
+    string "Extra vLLM arguments"
+    default ""
+    depends on WORKFLOW_ENABLE
+
+endmenu
+
+menu "LM Eval"
+    depends on WORKFLOW_ENABLE
+
+config LM_EVAL_TASK
+    string "lm-eval task"
+    default "hendrycks_math"
+    help
+      The lm-eval task name to run.
+
+config LM_EVAL_BATCH_SIZE
+    int "Batch size"
+    default 1
+
+config LM_EVAL_NUM_FEWSHOT
+    int "Number of few-shot examples"
+    default 0
+
+config LM_EVAL_LIMIT
+    string "Limit (empty = full run)"
+    default ""
+    help
+      Limit the number of examples. Empty means run all.
+
+config LM_EVAL_LOG_SAMPLES
+    bool "Log samples"
+    default y
+    help
+      Save all model outputs and documents for post-hoc analysis.
+
+endmenu
+
+menu "Baseline Evaluation"
+    depends on WORKFLOW_ENABLE
+
+config BASELINE_INDICES
+    string "Test indices for baseline (comma-separated, 0-based)"
+    default "0,1,2,3,4,5,6,7,8,9"
+    help
+      Comma-separated 0-based indices into the hendrycks_math test set
+      to evaluate the unmodified model on.
+
+endmenu
+
+menu "Delta Learning"
+    depends on WORKFLOW_ENABLE
+
+config DELTA_ENABLE
+    bool "Enable delta learning"
+    default y
+
+config DELTA_METHOD
+    string "Optimization method"
+    default "mc_estimate"
+    depends on DELTA_ENABLE
+    help
+      Method for delta estimation, e.g. mc_estimate, spsa.
+
+config DELTA_TASK
+    string "Task for delta learning"
+    default "hendrycks_math"
+    depends on DELTA_ENABLE
+
+config DELTA_SPLIT
+    string "Dataset split"
+    default "test"
+    depends on DELTA_ENABLE
+
+config DELTA_MAX_STEPS
+    int "Max optimization steps"
+    default 1000
+    depends on DELTA_ENABLE
+
+config DELTA_SEED
+    int "Random seed"
+    default 42
+    depends on DELTA_ENABLE
+
+config DELTA_LR
+    string "Learning rate"
+    default "0.01"
+    depends on DELTA_ENABLE
+    help
+      Learning rate (float-like string).
+
+config DELTA_INIT_VALUE
+    string "Initial delta value"
+    default "0.0"
+    depends on DELTA_ENABLE
+
+config DELTA_REWARD_MODE
+    string "Reward mode"
+    default "correctness"
+    depends on DELTA_ENABLE
+    help
+      Controls the reward inside Q(h,a) := E[r(y)|h,a].
+      Supported: "correctness" or "correctness - length/max_length".
+
+config DELTA_TAU
+    string "Tau (temperature scaling)"
+    default "1.0"
+    depends on DELTA_ENABLE
+    help
+      The tau in the (1/tau) scaling of the token-wise estimate.
+
+config DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE
+    int "M: token positions sampled per example"
+    default 2
+    depends on DELTA_ENABLE
+    help
+      Number of token positions randomly sampled per example
+      for the Monte Carlo delta estimation.
+
+config DELTA_MAX_LENGTH
+    int "Max generation length"
+    default 512
+    depends on DELTA_ENABLE
+    help
+      Used both as the LLM max output token cap and as the
+      max_length denominator in "correctness - length/max_length".
+
+config DELTA_RESUME_PATH
+    string "Resume checkpoint path"
+    default ""
+    depends on DELTA_ENABLE
+
+config DELTA_OUTPUT_DIR
+    string "Output directory"
+    default "delta/outputs"
+    depends on DELTA_ENABLE
+
+config DELTA_CHECKPOINT_EVERY
+    int "Checkpoint every N steps"
+    default 50
+    depends on DELTA_ENABLE
+
+config DELTA_SAVE_BEST
+    bool "Save best checkpoint"
+    default y
+    depends on DELTA_ENABLE
+
+config DELTA_KEEP_LAST
+    int "Keep last N checkpoints (0 = all)"
+    default 0
+    depends on DELTA_ENABLE
+
+config DELTA_TRAIN_LIMIT
+    string "Training limit (debug)"
+    default ""
+    depends on DELTA_ENABLE
+
+endmenu
+
+menu "Encoder Learning"
+    depends on WORKFLOW_ENABLE
+
+config ENCODER_ENABLE
+    bool "Enable encoder learning"
+    default n
+
+config ENCODER_TASK
+    string "Task"
+    default "hendrycks_math"
+    depends on ENCODER_ENABLE
+
+config ENCODER_SPLIT
+    string "Dataset split"
+    default "test"
+    depends on ENCODER_ENABLE
+
+config ENCODER_USE_MODEL_EMBEDDINGS
+    bool "Extract embeddings from target LLM"
+    default y
+    depends on ENCODER_ENABLE
+
+config ENCODER_PCA_ENABLE
+    bool "Enable PCA dimensionality reduction"
+    default y
+    depends on ENCODER_ENABLE
+    help
+      If enabled, token embeddings are PCA-reduced before the FFN.
+      If disabled, the FFN receives raw embeddings.
+
+config ENCODER_PCA_DIM
+    int "PCA target dimension (k)"
+    default 128
+    depends on ENCODER_PCA_ENABLE
+    help
+      Number of principal components to keep.
+
+config ENCODER_PCA_WHITEN
+    bool "Whiten PCA output"
+    default n
+    depends on ENCODER_PCA_ENABLE
+
+config ENCODER_PCA_RANDOM_STATE
+    int "PCA random state"
+    default 42
+    depends on ENCODER_PCA_ENABLE
+
+config ENCODER_FFN_HIDDEN_DIMS
+    string "FFN hidden dimensions"
+    default "256,64"
+    depends on ENCODER_ENABLE
+    help
+      Comma-separated hidden layer sizes, e.g. "256,64".
+
+config ENCODER_FFN_ACTIVATION
+    string "FFN activation"
+    default "ReLU"
+    depends on ENCODER_ENABLE
+    help
+      Activation function name, e.g. ReLU, GELU, SiLU.
+
+config ENCODER_FFN_DROPOUT
+    string "FFN dropout"
+    default "0.0"
+    depends on ENCODER_ENABLE
+
+config ENCODER_FFN_USE_LAYERNORM
+    bool "Use LayerNorm in FFN"
+    default n
+    depends on ENCODER_ENABLE
+
+config ENCODER_OPTIMIZER
+    string "Optimizer"
+    default "Adam"
+    depends on ENCODER_ENABLE
+
+config ENCODER_LR
+    string "Learning rate"
+    default "0.001"
+    depends on ENCODER_ENABLE
+
+config ENCODER_WEIGHT_DECAY
+    string "Weight decay"
+    default "0.0"
+    depends on ENCODER_ENABLE
+
+config ENCODER_BATCH_SIZE
+    int "Batch size"
+    default 256
+    depends on ENCODER_ENABLE
+
+config ENCODER_MAX_EPOCHS
+    int "Max epochs"
+    default 100
+    depends on ENCODER_ENABLE
+
+config ENCODER_SEED
+    int "Random seed"
+    default 42
+    depends on ENCODER_ENABLE
+
+config ENCODER_RESUME_PATH
+    string "Resume path"
+    default ""
+    depends on ENCODER_ENABLE
+
+config ENCODER_OUTPUT_DIR
+    string "Output directory"
+    default "delta/outputs"
+    depends on ENCODER_ENABLE
+
+config ENCODER_CHECKPOINT_EVERY
+    int "Checkpoint every N epochs"
+    default 10
+    depends on ENCODER_ENABLE
+
+config ENCODER_KEEP_LAST
+    int "Keep last N checkpoints (0 = all)"
+    default 0
+    depends on ENCODER_ENABLE
+
+config ENCODER_SAVE_BEST
+    bool "Save best checkpoint"
+    default y
+    depends on ENCODER_ENABLE
+
+config ENCODER_TRAIN_LIMIT
+    string "Training limit (debug)"
+    default ""
+    depends on ENCODER_ENABLE
+
+endmenu
+
+menu "REINFORCE"
+    depends on WORKFLOW_ENABLE
+
+config REINFORCE_ENABLE
+    bool "Enable REINFORCE learning"
+    default n
+
+menu "Shared REINFORCE Settings"
+    depends on REINFORCE_ENABLE
+
+config REINFORCE_NUM_TRAJECTORIES
+    int "N: trajectories per prompt"
+    default 4
+    help
+      Number of sampled trajectories per prompt in REINFORCE estimators.
+
+config REINFORCE_LR
+    string "Learning rate (eta)"
+    default "0.001"
+    help
+      Gradient-ascent step size.
+
+config REINFORCE_BATCH_SIZE
+    int "B: prompt batch size"
+    default 1
+    help
+      Number of prompts per REINFORCE gradient step.
+
+config REINFORCE_NUM_STEPS
+    int "Number of training steps"
+    default 100
+
+config REINFORCE_MAX_GEN_TOKENS
+    int "Max generated tokens per trajectory"
+    default 256
+
+config REINFORCE_TEMPERATURE
+    string "Sampling temperature"
+    default "1.0"
+
+config REINFORCE_TOP_P
+    string "Top-p sampling"
+    default "1.0"
+
+config REINFORCE_TOP_K
+    int "Top-k sampling (0 = disabled)"
+    default 0
+
+config REINFORCE_SEED
+    int "Random seed"
+    default 42
+
+config REINFORCE_REWARD_FN
+    string "Reward function"
+    default "correctness"
+    help
+      Same reward semantics as DELTA_REWARD_MODE:
+      "correctness" or "correctness - length/max_length".
+
+config REINFORCE_SAVE_EVERY
+    int "Save checkpoint every N steps"
+    default 10
+
+config REINFORCE_EVAL_EVERY
+    int "Evaluate every N steps"
+    default 25
+
+config REINFORCE_PLOT_ENABLE
+    bool "Enable training plots"
+    default y
+
+config REINFORCE_PLOT_TEX_EVERY
+    int "Refresh TeX source every N steps"
+    default 5
+    depends on REINFORCE_PLOT_ENABLE
+
+config REINFORCE_PLOT_PDF_EVERY
+    int "Compile PDF every N steps"
+    default 25
+    depends on REINFORCE_PLOT_ENABLE
+
+config REINFORCE_PLOT_DIR
+    string "Plot output directory"
+    default "plots"
+    depends on REINFORCE_PLOT_ENABLE
+
+config REINFORCE_PDFLATEX_BIN
+    string "pdflatex binary path"
+    default "pdflatex"
+    depends on REINFORCE_PLOT_ENABLE
+
+endmenu
+
+menu "REINFORCE Deltas"
+    depends on REINFORCE_ENABLE
+
+config REINFORCE_DELTAS_INIT
+    string "Delta initialization"
+    default "zeros"
+    help
+      How to initialize the REINFORCE delta vector:
+      "zeros", "from_file", or "random_small_init".
+
+config REINFORCE_DELTAS_OUTPUT_PATH
+    string "Output path"
+    default "delta/outputs/reinforce_deltas"
+
+config REINFORCE_DELTAS_CHECKPOINT_DIR
+    string "Checkpoint directory"
+    default "delta/outputs/reinforce_deltas/checkpoints"
+
+endmenu
+
+menu "REINFORCE Encoder"
+    depends on REINFORCE_ENABLE
+
+config REINFORCE_ENCODER_PCA_ENABLE
+    bool "Enable PCA dimensionality reduction"
+    default y
+    help
+      If enabled, token embeddings are PCA-reduced before the FFN.
+      If disabled, the FFN receives raw embeddings.
+
+config REINFORCE_ENCODER_PCA_DIM
+    int "PCA target dimension (k)"
+    default 128
+    depends on REINFORCE_ENCODER_PCA_ENABLE
+    help
+      Number of principal components to keep.
+
+config REINFORCE_ENCODER_PCA_FIT_SAMPLE_SIZE
+    int "PCA fit sample size (0 = all)"
+    default 0
+    depends on REINFORCE_ENCODER_PCA_ENABLE
+
+config REINFORCE_ENCODER_EMBEDDING_SOURCE
+    string "Embedding source"
+    default "input_embedding"
+    depends on REINFORCE_ENABLE
+    help
+      Where to extract token embeddings:
+      "input_embedding", "lm_head", or "tied_weights".
+
+config REINFORCE_ENCODER_HIDDEN_DIMS
+    string "FFN hidden dimensions"
+    default "256,128"
+    depends on REINFORCE_ENABLE
+    help
+      Comma-separated hidden layer sizes for the encoder FFN.
+
+config REINFORCE_ENCODER_ACTIVATION
+    string "FFN activation"
+    default "GELU"
+    depends on REINFORCE_ENABLE
+
+config REINFORCE_ENCODER_DROPOUT
+    string "FFN dropout"
+    default "0.0"
+    depends on REINFORCE_ENABLE
+
+config REINFORCE_ENCODER_OUTPUT_PATH
+    string "Output path"
+    default "delta/outputs/reinforce_encoder"
+    depends on REINFORCE_ENABLE
+
+config REINFORCE_ENCODER_CHECKPOINT_DIR
+    string "Checkpoint directory"
+    default "delta/outputs/reinforce_encoder/checkpoints"
+    depends on REINFORCE_ENABLE
+
+endmenu
+
+endmenu
+
+menu "Checkpoint Evaluation"
+    depends on WORKFLOW_ENABLE
+
+config CP_EVAL_ENABLE
+    bool "Enable checkpoint evaluation"
+    default y
+
+config CP_EVAL_TASK
+    string "Task"
+    default "hendrycks_math"
+    depends on CP_EVAL_ENABLE
+
+config CP_EVAL_SPLIT
+    string "Dataset split"
+    default "test"
+    depends on CP_EVAL_ENABLE
+
+config CP_EVAL_BATCH_SIZE
+    int "Batch size"
+    default 1
+    depends on CP_EVAL_ENABLE
+
+config CP_EVAL_NUM_FEWSHOT
+    int "Few-shot count"
+    default 0
+    depends on CP_EVAL_ENABLE
+
+config CP_EVAL_LOG_SAMPLES
+    bool "Log samples"
+    default y
+    depends on CP_EVAL_ENABLE
+
+config CP_EVAL_CHECKPOINT_ROOT
+    string "Checkpoint root directory"
+    default "delta/outputs"
+    depends on CP_EVAL_ENABLE
+
+config CP_EVAL_GLOB
+    string "Checkpoint glob pattern"
+    default "checkpoint_step_*"
+    depends on CP_EVAL_ENABLE
+
+config CP_EVAL_VAL_INDICES
+    string "Validation indices (comma-separated, 0-based)"
+    default "0,3,7,18,22,41"
+    depends on CP_EVAL_ENABLE
+    help
+      Comma-separated 0-based indices into the deterministic
+      dataset manifest. These define the validation subset.
+
+endmenu
+
+menu "Test Evaluation"
+    depends on WORKFLOW_ENABLE
+
+config TEST_ENABLE
+    bool "Enable test evaluation"
+    default y
+
+config TEST_TASK
+    string "Task"
+    default "hendrycks_math"
+    depends on TEST_ENABLE
+
+config TEST_SPLIT
+    string "Dataset split"
+    default "test"
+    depends on TEST_ENABLE
+
+config TEST_BATCH_SIZE
+    int "Batch size"
+    default 1
+    depends on TEST_ENABLE
+
+config TEST_NUM_FEWSHOT
+    int "Few-shot count"
+    default 0
+    depends on TEST_ENABLE
+
+config TEST_LOG_SAMPLES
+    bool "Log samples"
+    default y
+    depends on TEST_ENABLE
+
+config TEST_BEST_CHECKPOINT_FILE
+    string "Path to best_checkpoint.txt"
+    default ""
+    depends on TEST_ENABLE
+    help
+      Path to the best_checkpoint.txt produced by make eval-cp.
+
+config TEST_EXPLICIT_CHECKPOINT_PATH
+    string "Explicit checkpoint path (overrides best_checkpoint.txt)"
+    default ""
+    depends on TEST_ENABLE
+
+config TEST_INDICES
+    string "Test indices (comma-separated, 0-based)"
+    default "2,5,8,13,21"
+    depends on TEST_ENABLE
+    help
+      Comma-separated 0-based indices into the deterministic
+      dataset manifest. These define the test subset.
+
+endmenu

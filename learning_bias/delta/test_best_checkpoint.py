@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Evaluate the best checkpoint on the configured test subset.
+
+Resolves the checkpoint from CONFIG_TEST_EXPLICIT_CHECKPOINT_PATH or
+CONFIG_TEST_BEST_CHECKPOINT_FILE, compiles the delta into a vLLM logits
+processor, verifies it, and evaluates on CONFIG_TEST_INDICES.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import jsonlines
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig, LogitsProcessorList
+
+sys.path.insert(0, os.path.dirname(__file__))
+from checkpoint_utils import save_metadata
+from config_loader import get_bool, get_int, get_str, load_config
+from dataset_subset import load_problems, parse_index_string
+from reinforce_common import BiasLogitsProcessor
+from reward import compute_correctness, compute_reward
+from verify_vllm_delta_processor import verify_processor
+from vllm_delta_processor import DeltaLogitsProcessor
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger(__name__)
+
+
+def resolve_checkpoint(cfg: dict) -> Path:
+    """Resolve which checkpoint to test."""
+    explicit = get_str(cfg, "TEST_EXPLICIT_CHECKPOINT_PATH", "")
+    if explicit:
+        p = Path(explicit)
+        if not p.exists():
+            raise FileNotFoundError(f"Explicit checkpoint not found: {p}")
+        return p
+
+    best_file = get_str(cfg, "TEST_BEST_CHECKPOINT_FILE", "")
+    if not best_file:
+        raise ValueError(
+            "Neither CONFIG_TEST_EXPLICIT_CHECKPOINT_PATH nor "
+            "CONFIG_TEST_BEST_CHECKPOINT_FILE is set."
+        )
+
+    bf = Path(best_file)
+    if not bf.exists():
+        raise FileNotFoundError(f"best_checkpoint.txt not found: {bf}")
+
+    cp_path = Path(bf.read_text().strip())
+    if not cp_path.exists():
+        raise FileNotFoundError(f"Checkpoint referenced by best_checkpoint.txt not found: {cp_path}")
+
+    return cp_path
+
+
+def main() -> None:
+    cfg = load_config()
+
+    model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
+    device = get_str(cfg, "DEVICE", "cuda:0")
+    trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
+    test_indices_str = get_str(cfg, "TEST_INDICES")
+    max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
+    reward_mode = get_str(cfg, "DELTA_REWARD_MODE", "correctness")
+    output_dir = get_str(cfg, "DELTA_OUTPUT_DIR", "delta/outputs")
+
+    if not test_indices_str:
+        raise ValueError("CONFIG_TEST_INDICES is empty.")
+    test_indices = parse_index_string(test_indices_str)
+
+    cp_path = resolve_checkpoint(cfg)
+    log.info(f"Testing checkpoint: {cp_path}")
+
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
+    vocab_size = tokenizer.vocab_size
+
+    processor = DeltaLogitsProcessor.from_checkpoint(cp_path, model_name, vocab_size)
+
+    timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    out_dir = Path(output_dir) / "test_eval" / timestamp
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    verify_processor(
+        processor, vocab_size, str(cp_path), model_name,
+        out_dir / "vllm_processor_verification.json",
+    )
+
+    problems = load_problems("hendrycks_math", "test", test_indices)
+    log.info(f"Testing on {len(problems)} examples (indices: {test_indices})")
+
+    with open(out_dir / "resolved_test_indices.json", "w") as f:
+        json.dump(test_indices, f)
+    with open(out_dir / "checkpoint_used.txt", "w") as f:
+        f.write(str(cp_path))
+
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name, trust_remote_code=trust_remote,
+        torch_dtype=torch.float16, device_map=device,
+    )
+    model.eval()
+
+    hf_proc = BiasLogitsProcessor(processor.delta.to(device))
+    gen_config = GenerationConfig(max_new_tokens=max_length, do_sample=False)
+
+    predictions = []
+    correct = 0
+    total_reward = 0.0
+
+    for problem in problems:
+        prompt = f"Problem: {problem['problem']}\nAnswer:"
+        ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
+
+        with torch.no_grad():
+            out = model.generate(
+                ids, generation_config=gen_config,
+                logits_processor=LogitsProcessorList([hf_proc]),
+                pad_token_id=tokenizer.pad_token_id,
+            )
+        gen_ids = out[0, ids.shape[1]:]
+        gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+        num_tokens = gen_ids.shape[0]
+        c = compute_correctness(gen_text, problem["solution"])
+        r = compute_reward(gen_text, problem["solution"], reward_mode, max_length, num_tokens)
+        correct += c
+        total_reward += r
+
+        predictions.append({
+            "index": problem["index"],
+            "problem": problem["problem"][:200],
+            "generated": gen_text[:500],
+            "correct": bool(c),
+            "reward": r,
+            "num_tokens": int(num_tokens),
+        })
+
+    n = len(problems)
+    metrics = {
+        "exact_match": correct / max(n, 1),
+        "correct": correct,
+        "total": n,
+        "mean_reward": total_reward / max(n, 1),
+        "reward_mode": reward_mode,
+        "max_length": max_length,
+        "checkpoint": str(cp_path),
+        "test_indices": test_indices,
+    }
+
+    with open(out_dir / "metrics.json", "w") as f:
+        json.dump(metrics, f, indent=2, default=str)
+
+    with jsonlines.open(str(out_dir / "predictions.jsonl"), mode="w") as w:
+        for p in predictions:
+            w.write(p)
+
+    save_metadata(out_dir / "metadata.json", {
+        "model_name": model_name,
+        "checkpoint": str(cp_path),
+        "test_indices": test_indices,
+        "reward_mode": reward_mode,
+        "max_length": max_length,
+        "timestamp": timestamp,
+    })
+
+    print(f"\n=== Test Evaluation ===")
+    print(f"Checkpoint: {cp_path}")
+    print(f"Test indices: {test_indices}")
+    print(f"Exact match: {metrics['exact_match']:.4f} ({int(correct)}/{n})")
+    print(f"Mean reward: {metrics['mean_reward']:.4f}")
+    print(f"Artifacts: {out_dir}")
+
+
+if __name__ == "__main__":
+    main()

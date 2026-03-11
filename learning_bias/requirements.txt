@@ -1,0 +1,12 @@
+# Core: install the parent repo in editable mode first:
+#   cd .. && pip install -e ".[hf]"
+#
+# Then install these additional deps:
+kconfiglib
+matplotlib
+# vllm is version-sensitive; pin to CONFIG_VLLM_VERSION_PIN from .config
+# vllm==0.6.3
+#
+# Already provided by the parent lm_eval install:
+#   torch, transformers, accelerate, datasets, jsonlines,
+#   pandas, tqdm, scikit-learn, joblib, safetensors, numpy

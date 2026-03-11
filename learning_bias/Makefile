@@ -1,0 +1,85 @@
+SHELL := /bin/bash
+BASE_DIR := $(shell pwd)
+PYTHON   := python3
+
+.PHONY: menuconfig olddefconfig defconfig print-config \
+        lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
+        baseline \
+        learn-deltas learn-encoder reinforce-deltas reinforce-encoder \
+        eval-cp eval-pc test
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+menuconfig:
+	$(PYTHON) -m menuconfig Kconfig
+
+olddefconfig:
+	$(PYTHON) -m olddefconfig Kconfig
+
+defconfig:
+	@if [ ! -f .config ]; then \
+		cp configs/default.config .config; \
+		echo "Created .config from configs/default.config"; \
+	else \
+		echo ".config already exists. Remove it first or run 'make menuconfig'."; \
+	fi
+
+print-config:
+	@$(PYTHON) -c "import sys; sys.path.insert(0, 'delta'); from config_loader import load_config; cfg = load_config(); [print(f'  {k} = {cfg[k]}') for k in sorted(cfg)]"
+
+# ---------------------------------------------------------------------------
+# LM Eval
+# ---------------------------------------------------------------------------
+
+lm-eval-smoke:
+	SMOKE=1 bash eval/run_hendrycks_math.sh
+
+lm-eval-run:
+	bash eval/run_hendrycks_math.sh
+
+lm-eval-inspect-prompts:
+	bash eval/inspect_hendrycks_math_prompt.sh
+
+lm-eval-summarize:
+	$(PYTHON) eval/summarize_results.py
+
+# ---------------------------------------------------------------------------
+# Baseline (unmodified model on test indices)
+# ---------------------------------------------------------------------------
+
+baseline:
+	$(PYTHON) delta/run_baseline.py
+
+# ---------------------------------------------------------------------------
+# Delta / Encoder Learning
+# ---------------------------------------------------------------------------
+
+learn-deltas:
+	$(PYTHON) delta/learn_deltas.py
+
+learn-encoder:
+	$(PYTHON) delta/learn_encoder.py
+
+# ---------------------------------------------------------------------------
+# REINFORCE
+# ---------------------------------------------------------------------------
+
+reinforce-deltas:
+	$(PYTHON) delta/reinforce_deltas.py
+
+reinforce-encoder:
+	$(PYTHON) delta/reinforce_encoder.py
+
+# ---------------------------------------------------------------------------
+# Checkpoint Evaluation & Test
+# ---------------------------------------------------------------------------
+
+eval-cp:
+	$(PYTHON) delta/eval_checkpoints.py
+
+eval-pc: eval-cp
+
+test:
+	$(PYTHON) delta/test_best_checkpoint.py
