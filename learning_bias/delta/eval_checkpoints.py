@@ -112,7 +112,7 @@ def main() -> None:
         )
     log.info(f"Found {len(checkpoints)} checkpoints")
 
-    problems = load_problems("hendrycks_math", "test", val_indices)
+    problems = load_problems("minerva_math", "test", val_indices)
     log.info(f"Evaluating on {len(problems)} validation examples (indices: {val_indices})")
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)

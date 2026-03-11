@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run lm-eval on hendrycks_math with configuration from .config
+# Run lm-eval on the configured task with configuration from .config
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

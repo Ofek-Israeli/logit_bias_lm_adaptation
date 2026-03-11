@@ -110,7 +110,7 @@ menu "LM Eval"
 
 config LM_EVAL_TASK
     string "lm-eval task"
-    default "hendrycks_math"
+    default "minerva_math"
     help
       The lm-eval task name to run.
 
@@ -143,7 +143,7 @@ config BASELINE_INDICES
     string "Test indices for baseline (comma-separated, 0-based)"
     default "0,1,2,3,4,5,6,7,8,9"
     help
-      Comma-separated 0-based indices into the hendrycks_math test set
+      Comma-separated 0-based indices into the MATH test set
       to evaluate the unmodified model on.
 
 endmenu
@@ -164,7 +164,7 @@ config DELTA_METHOD
 
 config DELTA_TASK
     string "Task for delta learning"
-    default "hendrycks_math"
+    default "minerva_math"
     depends on DELTA_ENABLE
 
 config DELTA_SPLIT
@@ -266,7 +266,7 @@ config ENCODER_ENABLE
 
 config ENCODER_TASK
     string "Task"
-    default "hendrycks_math"
+    default "minerva_math"
     depends on ENCODER_ENABLE
 
 config ENCODER_SPLIT
@@ -573,7 +573,7 @@ config CP_EVAL_ENABLE
 
 config CP_EVAL_TASK
     string "Task"
-    default "hendrycks_math"
+    default "minerva_math"
     depends on CP_EVAL_ENABLE
 
 config CP_EVAL_SPLIT
@@ -625,7 +625,7 @@ config TEST_ENABLE
 
 config TEST_TASK
     string "Task"
-    default "hendrycks_math"
+    default "minerva_math"
     depends on TEST_ENABLE
 
 config TEST_SPLIT

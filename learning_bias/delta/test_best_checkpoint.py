@@ -93,7 +93,7 @@ def main() -> None:
         out_dir / "vllm_processor_verification.json",
     )
 
-    problems = load_problems("hendrycks_math", "test", test_indices)
+    problems = load_problems("minerva_math", "test", test_indices)
     log.info(f"Testing on {len(problems)} examples (indices: {test_indices})")
 
     with open(out_dir / "resolved_test_indices.json", "w") as f:

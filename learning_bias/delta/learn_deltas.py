@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Full-vocabulary Monte Carlo delta estimation for hendrycks_math.
+"""Full-vocabulary Monte Carlo delta estimation for MATH.
 
 Computes:
   estimate[a] = (1/tau) * (1/N) * sum_i( (1/M) * sum_m( r(h_{i,m}, a, y_>^{i,m}) ) )
@@ -91,7 +91,7 @@ def main() -> None:
 
     # Load problems
     problems = load_problems(
-        task="hendrycks_math", split="test", indices=test_indices
+        task="minerva_math", split="test", indices=test_indices
     )
     assert len(problems) == N
 

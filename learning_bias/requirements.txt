@@ -1,9 +1,13 @@
 # Core: install the parent repo in editable mode first:
-#   cd .. && pip install -e ".[hf]"
+#   cd .. && pip install -e ".[hf,math]"
 #
 # Then install these additional deps:
 kconfiglib
 matplotlib
+# minerva_math requires these (also available via pip install -e ".[math]"):
+sympy>=1.12
+antlr4-python3-runtime==4.11
+math_verify
 # vllm is version-sensitive; pin to CONFIG_VLLM_VERSION_PIN from .config
 # vllm==0.6.3
 #

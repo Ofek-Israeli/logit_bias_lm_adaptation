@@ -2,7 +2,7 @@ SHELL := /bin/bash
 BASE_DIR := $(shell pwd)
 PYTHON   := python3
 
-.PHONY: menuconfig olddefconfig defconfig print-config \
+.PHONY: menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
         learn-deltas learn-encoder reinforce-deltas reinforce-encoder \
@@ -29,18 +29,21 @@ defconfig:
 print-config:
 	@$(PYTHON) -c "import sys; sys.path.insert(0, 'delta'); from config_loader import load_config; cfg = load_config(); [print(f'  {k} = {cfg[k]}') for k in sorted(cfg)]"
 
+verify-config:
+	$(PYTHON) scripts/verify_config_propagation.py
+
 # ---------------------------------------------------------------------------
 # LM Eval
 # ---------------------------------------------------------------------------
 
 lm-eval-smoke:
-	SMOKE=1 bash eval/run_hendrycks_math.sh
+	SMOKE=1 bash eval/run_lm_eval.sh
 
 lm-eval-run:
-	bash eval/run_hendrycks_math.sh
+	bash eval/run_lm_eval.sh
 
 lm-eval-inspect-prompts:
-	bash eval/inspect_hendrycks_math_prompt.sh
+	bash eval/inspect_prompts.sh
 
 lm-eval-summarize:
 	$(PYTHON) eval/summarize_results.py

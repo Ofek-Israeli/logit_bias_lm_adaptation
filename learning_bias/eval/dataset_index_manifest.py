@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Build a deterministic 0-based index manifest for hendrycks_math splits.
+"""Build a deterministic 0-based index manifest for MATH dataset splits.
 
 Usage:
-    python dataset_index_manifest.py --task hendrycks_math --split test
-    python dataset_index_manifest.py --task hendrycks_math --split test --subject algebra
+    python dataset_index_manifest.py --task minerva_math --split test
+    python dataset_index_manifest.py --task minerva_math --split test --subject algebra
 """
 
 from __future__ import annotations
@@ -28,12 +28,12 @@ HENDRYCKS_MATH_SUBJECTS = [
 
 
 def build_manifest(
-    task: str = "hendrycks_math",
+    task: str = "minerva_math",
     split: str = "test",
     subject: str | None = None,
     output_dir: str | None = None,
 ) -> list[dict]:
-    """Load hendrycks_math and return a list of manifest records."""
+    """Load MATH dataset (EleutherAI/hendrycks_math) and return a list of manifest records."""
     subjects = [subject] if subject else HENDRYCKS_MATH_SUBJECTS
     records: list[dict] = []
     global_idx = 0
@@ -71,7 +71,7 @@ def build_manifest(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build dataset index manifest")
-    parser.add_argument("--task", default="hendrycks_math")
+    parser.add_argument("--task", default="minerva_math")
     parser.add_argument("--split", default="test")
     parser.add_argument("--subject", default=None)
     parser.add_argument(

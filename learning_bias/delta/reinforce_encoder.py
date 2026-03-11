@@ -77,7 +77,7 @@ def main() -> None:
     torch.manual_seed(seed)
 
     test_indices = parse_index_string(test_indices_str)
-    problems = load_problems("hendrycks_math", "test", test_indices)
+    problems = load_problems("minerva_math", "test", test_indices)
 
     # Extract embeddings + optional PCA
     log.info("Extracting token embeddings...")

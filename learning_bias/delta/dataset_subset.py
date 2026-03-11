@@ -1,4 +1,4 @@
-"""Index parsing and subset selection for hendrycks_math manifests."""
+"""Index parsing and subset selection for MATH dataset manifests."""
 
 from __future__ import annotations
 
@@ -73,13 +73,51 @@ HENDRYCKS_MATH_SUBJECTS = [
     "precalculus",
 ]
 
+# Map dataset subject name to lm_eval minerva_math task name
+SUBJECT_TO_LMEVAL_TASK = {
+    "algebra": "minerva_math_algebra",
+    "counting_and_probability": "minerva_math_counting_and_prob",
+    "geometry": "minerva_math_geometry",
+    "intermediate_algebra": "minerva_math_intermediate_algebra",
+    "number_theory": "minerva_math_num_theory",
+    "prealgebra": "minerva_math_prealgebra",
+    "precalculus": "minerva_math_precalc",
+}
+
+
+def build_lmeval_samples(
+    global_indices: list[int],
+    split: str = "test",
+) -> dict[str, list[int]]:
+    """Map global indices (our convention) to lm_eval samples dict.
+
+    Returns dict like {"minerva_math_algebra": [0, 3], "minerva_math_geometry": [1], ...}
+    for use with lm_eval simple_evaluate(samples=...).
+    """
+    per_task: dict[str, list[int]] = {}
+    global_idx = 0
+    global_indices_set = set(global_indices)
+
+    for subj in HENDRYCKS_MATH_SUBJECTS:
+        ds = load_dataset("EleutherAI/hendrycks_math", name=subj, split=split)
+        task_name = SUBJECT_TO_LMEVAL_TASK[subj]
+        local_indices: list[int] = []
+        for local_idx, _ in enumerate(ds):
+            if global_idx in global_indices_set:
+                local_indices.append(local_idx)
+            global_idx += 1
+        if local_indices:
+            per_task[task_name] = local_indices
+
+    return per_task
+
 
 def load_problems(
-    task: str = "hendrycks_math",
+    task: str = "minerva_math",
     split: str = "test",
     indices: list[int] | None = None,
 ) -> list[dict]:
-    """Load hendrycks_math problems, optionally filtered to specific indices.
+    """Load MATH problems (EleutherAI/hendrycks_math), optionally filtered to specific indices.
 
     Returns a list of dicts with keys: index, problem, solution, subject, level.
     """

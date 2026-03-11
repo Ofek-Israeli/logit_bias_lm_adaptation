@@ -67,7 +67,7 @@ def main() -> None:
     torch.manual_seed(seed)
 
     test_indices = parse_index_string(test_indices_str)
-    problems = load_problems("hendrycks_math", "test", test_indices)
+    problems = load_problems("minerva_math", "test", test_indices)
 
     log.info(f"Loading model: {model_name}")
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)

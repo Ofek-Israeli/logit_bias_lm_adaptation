@@ -51,16 +51,19 @@ export VLLM_MAX_MODEL_LEN="${CONFIG_VLLM_MAX_MODEL_LEN:-0}"
 export VLLM_EXTRA_ARGS="$(_strip_quotes "${CONFIG_VLLM_EXTRA_ARGS:-}")"
 
 # LM Eval
-export LM_EVAL_TASK="$(_strip_quotes "${CONFIG_LM_EVAL_TASK:-hendrycks_math}")"
+export LM_EVAL_TASK="$(_strip_quotes "${CONFIG_LM_EVAL_TASK:-minerva_math}")"
 export LM_EVAL_BATCH_SIZE="${CONFIG_LM_EVAL_BATCH_SIZE:-1}"
 export LM_EVAL_NUM_FEWSHOT="${CONFIG_LM_EVAL_NUM_FEWSHOT:-0}"
 export LM_EVAL_LIMIT="$(_strip_quotes "${CONFIG_LM_EVAL_LIMIT:-}")"
 export LM_EVAL_LOG_SAMPLES="$(_bool "${CONFIG_LM_EVAL_LOG_SAMPLES:-n}")"
 
+# Baseline
+export BASELINE_INDICES="$(_strip_quotes "${CONFIG_BASELINE_INDICES:-}")"
+
 # Delta Learning
 export DELTA_ENABLE="$(_bool "${CONFIG_DELTA_ENABLE:-n}")"
 export DELTA_METHOD="$(_strip_quotes "${CONFIG_DELTA_METHOD:-mc_estimate}")"
-export DELTA_TASK="$(_strip_quotes "${CONFIG_DELTA_TASK:-hendrycks_math}")"
+export DELTA_TASK="$(_strip_quotes "${CONFIG_DELTA_TASK:-minerva_math}")"
 export DELTA_SPLIT="$(_strip_quotes "${CONFIG_DELTA_SPLIT:-test}")"
 export DELTA_MAX_STEPS="${CONFIG_DELTA_MAX_STEPS:-1000}"
 export DELTA_SEED="${CONFIG_DELTA_SEED:-42}"
@@ -79,7 +82,7 @@ export DELTA_TRAIN_LIMIT="$(_strip_quotes "${CONFIG_DELTA_TRAIN_LIMIT:-}")"
 
 # Checkpoint Evaluation
 export CP_EVAL_ENABLE="$(_bool "${CONFIG_CP_EVAL_ENABLE:-n}")"
-export CP_EVAL_TASK="$(_strip_quotes "${CONFIG_CP_EVAL_TASK:-hendrycks_math}")"
+export CP_EVAL_TASK="$(_strip_quotes "${CONFIG_CP_EVAL_TASK:-minerva_math}")"
 export CP_EVAL_SPLIT="$(_strip_quotes "${CONFIG_CP_EVAL_SPLIT:-test}")"
 export CP_EVAL_BATCH_SIZE="${CONFIG_CP_EVAL_BATCH_SIZE:-1}"
 export CP_EVAL_NUM_FEWSHOT="${CONFIG_CP_EVAL_NUM_FEWSHOT:-0}"
@@ -90,7 +93,7 @@ export CP_EVAL_VAL_INDICES="$(_strip_quotes "${CONFIG_CP_EVAL_VAL_INDICES:-}")"
 
 # Test Evaluation
 export TEST_ENABLE="$(_bool "${CONFIG_TEST_ENABLE:-n}")"
-export TEST_TASK="$(_strip_quotes "${CONFIG_TEST_TASK:-hendrycks_math}")"
+export TEST_TASK="$(_strip_quotes "${CONFIG_TEST_TASK:-minerva_math}")"
 export TEST_SPLIT="$(_strip_quotes "${CONFIG_TEST_SPLIT:-test}")"
 export TEST_BATCH_SIZE="${CONFIG_TEST_BATCH_SIZE:-1}"
 export TEST_NUM_FEWSHOT="${CONFIG_TEST_NUM_FEWSHOT:-0}"
@@ -125,6 +128,8 @@ export REINFORCE_ENCODER_ACTIVATION="$(_strip_quotes "${CONFIG_REINFORCE_ENCODER
 export REINFORCE_ENCODER_DROPOUT="$(_strip_quotes "${CONFIG_REINFORCE_ENCODER_DROPOUT:-0.0}")"
 export REINFORCE_ENCODER_OUTPUT_PATH="$(_strip_quotes "${CONFIG_REINFORCE_ENCODER_OUTPUT_PATH:-delta/outputs/reinforce_encoder}")"
 export REINFORCE_ENCODER_CHECKPOINT_DIR="$(_strip_quotes "${CONFIG_REINFORCE_ENCODER_CHECKPOINT_DIR:-delta/outputs/reinforce_encoder/checkpoints}")"
+export REINFORCE_PLOT_DIR="$(_strip_quotes "${CONFIG_REINFORCE_PLOT_DIR:-plots}")"
+export REINFORCE_PDFLATEX_BIN="$(_strip_quotes "${CONFIG_REINFORCE_PDFLATEX_BIN:-pdflatex}")"
 
 # Validation
 if [[ -z "$MODEL_NAME_OR_PATH" ]]; then

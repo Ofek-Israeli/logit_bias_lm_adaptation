@@ -1,13 +1,13 @@
 # eval/ -- LM Evaluation Harness Integration
 
-Operator guide for running `lm-eval` on `hendrycks_math` with Kconfig-based configuration.
+Operator guide for running `lm-eval` on `minerva_math` (MATH benchmark) with Kconfig-based configuration.
 
 ## Setup
 
 ```bash
 # From the repo root
 cd ..
-pip install -e ".[hf]"
+pip install -e ".[hf,math]"
 
 # Install learning_bias dependencies
 cd learning_bias
@@ -77,12 +77,12 @@ eval/outputs/<model_slug>/<task>/<timestamp>/
 
 Prompt formatting strongly affects MATH evaluation. Use `make lm-eval-inspect-prompts`
 to see the exact prompts sent to the model. Check that:
-- The prompt ends with "Answer:" as expected
+- The prompt ends with "Solution:" (minerva_math) and includes 4 few-shot examples
 - Chat template is applied if using an instruct model
 - Few-shot examples (if any) are formatted correctly
 
 ## Troubleshooting
 
-- **`lm-eval: command not found`**: Install the parent repo with `pip install -e ".[hf]"`
+- **`lm-eval: command not found`**: Install the parent repo with `pip install -e ".[hf,math]"`
 - **All scores = 0**: Add `--apply_chat_template` for instruct models (set in Kconfig)
 - **`.config` not found**: Run `make defconfig` first

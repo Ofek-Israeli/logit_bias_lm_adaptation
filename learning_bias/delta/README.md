@@ -87,14 +87,14 @@ Evaluates the best checkpoint (from `best_checkpoint.txt` or
 Build the manifest to inspect which problems correspond to which indices:
 
 ```bash
-python3 eval/dataset_index_manifest.py --task hendrycks_math --split test
+python3 eval/dataset_index_manifest.py --task minerva_math --split test
 ```
 
 ## Reward Modes
 
 Two modes, configured via `CONFIG_DELTA_REWARD_MODE` or `CONFIG_REINFORCE_REWARD_FN`:
 
-1. `correctness` -- binary 0/1 via `is_equiv` from lm_eval
+1. `correctness` -- binary 0/1 via SymPy-based `is_equiv` from minerva_math
 2. `correctness - length/max_length` -- correctness minus generated tokens / max_length
 
 `length` = number of generated output tokens.

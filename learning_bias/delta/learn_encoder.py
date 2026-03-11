@@ -173,7 +173,7 @@ def main() -> None:
     lm.eval()
 
     gen_cfg = GenerationConfig(max_new_tokens=max_length, do_sample=False)
-    problems = load_problems("hendrycks_math", "test", test_indices)
+    problems = load_problems("minerva_math", "test", test_indices)
 
     mc_targets = compute_mc_targets(
         lm, tokenizer, problems, vocab_size, M, max_length, reward_mode, device, gen_cfg
