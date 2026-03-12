@@ -24,7 +24,7 @@ from transformers import AutoTokenizer
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import discover_checkpoints, extract_step, save_metadata
 from config_loader import get_bool, get_int, get_str, load_config
-from dataset_subset import load_problems, parse_index_string
+from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from reward import compute_correctness
 from verify_vllm_delta_processor import verify_processor
 from vllm_delta_processor import DeltaLogitsProcessor
@@ -95,15 +95,21 @@ def main() -> None:
 
     ckpt_root = get_str(cfg, "CP_EVAL_CHECKPOINT_ROOT", "delta/outputs")
     ckpt_glob = get_str(cfg, "CP_EVAL_GLOB", "checkpoint_step_*.pt")
-    val_indices_str = get_str(cfg, "CP_EVAL_VAL_INDICES")
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     device = get_str(cfg, "DEVICE", "cuda:0")
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
+    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
-    if not val_indices_str:
-        raise ValueError("CONFIG_CP_EVAL_VAL_INDICES is empty.")
-    val_indices = parse_index_string(val_indices_str)
+    # Load validation problems: prefer YAML, fall back to CP_EVAL_VAL_INDICES
+    if split_yaml and Path(split_yaml).exists():
+        problems = load_problems_from_yaml(split_yaml, "valid")
+    else:
+        val_indices_str = get_str(cfg, "CP_EVAL_VAL_INDICES")
+        if not val_indices_str:
+            raise ValueError("No SPLIT_YAML_PATH and CONFIG_CP_EVAL_VAL_INDICES is empty.")
+        val_indices = parse_index_string(val_indices_str)
+        problems = load_problems("minerva_math", "test", val_indices)
 
     checkpoints = discover_checkpoints(ckpt_root, ckpt_glob)
     if not checkpoints:
@@ -111,9 +117,7 @@ def main() -> None:
             f"No checkpoints found in {ckpt_root} with pattern {ckpt_glob}"
         )
     log.info(f"Found {len(checkpoints)} checkpoints")
-
-    problems = load_problems("minerva_math", "test", val_indices)
-    log.info(f"Evaluating on {len(problems)} validation examples (indices: {val_indices})")
+    log.info(f"Evaluating on {len(problems)} validation examples")
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
     if tokenizer.pad_token_id is None:

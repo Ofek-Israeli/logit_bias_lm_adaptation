@@ -26,6 +26,20 @@ def main() -> int:
     # Map: script_name -> [(key, getter, default, description)]
     script_configs = [
         (
+            "general",
+            [
+                ("SPLIT_YAML_PATH", get_str, "train_valid_test.yaml", "split_yaml"),
+            ],
+        ),
+        (
+            "val_curve",
+            [
+                ("VAL_CURVE_ENABLE", get_bool, False, "val_enable"),
+                ("VAL_CURVE_SAMPLE_SIZE", get_int, 20, "val_sample_size"),
+                ("VAL_CURVE_EVAL_EVERY", get_int, 5, "val_eval_every"),
+            ],
+        ),
+        (
             "run_baseline",
             [
                 ("MODEL_NAME_OR_PATH", get_str, "", "model"),
@@ -36,6 +50,7 @@ def main() -> int:
                 ("BASELINE_INDICES", get_str, "", "test_indices"),
                 ("MODEL_ARGS_EXTRA", get_str, "", "extra_model_args"),
                 ("DELTA_MAX_LENGTH", get_int, 512, "max_gen_toks"),
+                ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
             ],
         ),
         (
@@ -43,6 +58,7 @@ def main() -> int:
             [
                 ("DELTA_TAU", get_float, 1.0, "tau"),
                 ("DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE", get_int, 2, "M"),
+                ("DELTA_SAMPLED_VOCAB_SIZE", get_int, 0, "K_vocab"),
                 ("DELTA_REWARD_MODE", get_str, "correctness", "reward_mode"),
                 ("DELTA_MAX_LENGTH", get_int, 512, "max_length"),
                 ("DELTA_SEED", get_int, 42, "seed"),
@@ -53,8 +69,11 @@ def main() -> int:
                 ("DELTA_OUTPUT_DIR", get_str, "delta/outputs", "output_dir"),
                 ("DELTA_MAX_STEPS", get_int, 1000, "max_steps"),
                 ("DELTA_RESUME_PATH", get_str, "", "resume_path"),
-                ("TEST_INDICES", get_str, "", "test_indices"),
                 ("RUN_NAME", get_str, "", "run_name"),
+                ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
+                ("VAL_CURVE_ENABLE", get_bool, False, "val_enable"),
+                ("VAL_CURVE_SAMPLE_SIZE", get_int, 20, "val_sample_size"),
+                ("VAL_CURVE_EVAL_EVERY", get_int, 5, "val_eval_every"),
             ],
         ),
         (
@@ -67,6 +86,7 @@ def main() -> int:
                 ("DEVICE", get_str, "cuda:0", "device"),
                 ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),
                 ("DELTA_MAX_LENGTH", get_int, 512, "max_length"),
+                ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
             ],
         ),
         (
@@ -81,6 +101,7 @@ def main() -> int:
                 ("DELTA_MAX_LENGTH", get_int, 512, "max_length"),
                 ("DELTA_REWARD_MODE", get_str, "correctness", "reward_mode"),
                 ("DELTA_OUTPUT_DIR", get_str, "delta/outputs", "output_dir"),
+                ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
             ],
         ),
         (
@@ -95,7 +116,10 @@ def main() -> int:
                 ("DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE", get_int, 2, "M"),
                 ("DELTA_REWARD_MODE", get_str, "correctness", "reward_mode"),
                 ("DELTA_MAX_LENGTH", get_int, 512, "max_length"),
-                ("TEST_INDICES", get_str, "", "test_indices"),
+                ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
+                ("VAL_CURVE_ENABLE", get_bool, False, "val_enable"),
+                ("VAL_CURVE_SAMPLE_SIZE", get_int, 20, "val_sample_size"),
+                ("VAL_CURVE_EVAL_EVERY", get_int, 5, "val_eval_every"),
             ],
         ),
     ]

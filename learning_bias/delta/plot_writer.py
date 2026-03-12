@@ -18,7 +18,10 @@ import pandas as pd
 log = logging.getLogger(__name__)
 
 # Core metrics to always plot
-CORE_METRICS = ["mean_reward", "correctness_rate", "length_rate"]
+CORE_METRICS = [
+    "mean_reward", "correctness_rate", "length_rate",
+    "val_correctness", "val_mean_reward",
+]
 
 # Additional diagnostics when available
 EXTRA_METRICS = [

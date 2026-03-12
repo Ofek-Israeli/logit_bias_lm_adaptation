@@ -103,6 +103,15 @@ config VLLM_EXTRA_ARGS
     default ""
     depends on WORKFLOW_ENABLE
 
+config SPLIT_YAML_PATH
+    string "Split YAML path"
+    default "train_valid_test.yaml"
+    depends on WORKFLOW_ENABLE
+    help
+      Path to a YAML file defining train/valid/test subsets.
+      Each entry is <hf_split>:<index> or <hf_split>:<start>-<end>.
+      Leave empty to fall back to per-script index config.
+
 endmenu
 
 menu "LM Eval"
@@ -216,6 +225,16 @@ config DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE
     help
       Number of token positions randomly sampled per example
       for the Monte Carlo delta estimation.
+
+config DELTA_SAMPLED_VOCAB_SIZE
+    int "K: vocab tokens sampled per position (0 = all)"
+    default 0
+    depends on DELTA_ENABLE
+    help
+      Number of vocabulary token IDs to randomly sample per
+      position when estimating deltas. Set to 0 to evaluate
+      all tokens (expensive). A value like 256 or 512 makes
+      each step tractable while preserving unbiased estimates.
 
 config DELTA_MAX_LENGTH
     int "Max generation length"
@@ -561,6 +580,34 @@ config REINFORCE_ENCODER_CHECKPOINT_DIR
     depends on REINFORCE_ENABLE
 
 endmenu
+
+endmenu
+
+menu "Validation Curve"
+    depends on WORKFLOW_ENABLE
+
+config VAL_CURVE_ENABLE
+    bool "Enable validation curve during learning"
+    default y
+    help
+      Periodically evaluate on a sample of the validation subset
+      and plot a learning curve (TeX + PDF).
+
+config VAL_CURVE_SAMPLE_SIZE
+    int "Validation sample size"
+    default 20
+    depends on VAL_CURVE_ENABLE
+    help
+      Number of validation problems to randomly sample for each
+      learning-curve evaluation point.
+
+config VAL_CURVE_EVAL_EVERY
+    int "Evaluate every N steps"
+    default 5
+    depends on VAL_CURVE_ENABLE
+    help
+      How often (in training steps or epochs) to evaluate on the
+      validation sample and update the learning curve.
 
 endmenu
 

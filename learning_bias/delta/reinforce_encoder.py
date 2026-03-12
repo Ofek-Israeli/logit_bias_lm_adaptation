@@ -32,7 +32,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_checkpoint, save_metadata
 from config_loader import get_bool, get_float, get_int, get_str, load_config
-from dataset_subset import load_problems, parse_index_string
+from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from encoder_model import TokenBiasFFN, materialize_bias_vector, parse_hidden_dims
 from pca_embeddings import extract_and_reduce, save_pca
 from reinforce_common import export_bias_vector, sample_trajectories
@@ -61,7 +61,12 @@ def main() -> None:
     plot_enable = get_bool(cfg, "REINFORCE_PLOT_ENABLE", True)
     plot_tex_every = get_int(cfg, "REINFORCE_PLOT_TEX_EVERY", 5)
     plot_pdf_every = get_int(cfg, "REINFORCE_PLOT_PDF_EVERY", 25)
-    test_indices_str = get_str(cfg, "TEST_INDICES")
+    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+
+    # Validation curve config
+    val_enable = get_bool(cfg, "VAL_CURVE_ENABLE", False)
+    val_sample_size = get_int(cfg, "VAL_CURVE_SAMPLE_SIZE", 20)
+    val_eval_every = get_int(cfg, "VAL_CURVE_EVAL_EVERY", 5)
 
     pca_enable = get_bool(cfg, "REINFORCE_ENCODER_PCA_ENABLE", True)
     pca_dim = get_int(cfg, "REINFORCE_ENCODER_PCA_DIM", 128)
@@ -76,8 +81,13 @@ def main() -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
 
-    test_indices = parse_index_string(test_indices_str)
-    problems = load_problems("minerva_math", "test", test_indices)
+    # Load training problems
+    if split_yaml and Path(split_yaml).exists():
+        problems = load_problems_from_yaml(split_yaml, "train")
+    else:
+        test_indices_str = get_str(cfg, "TEST_INDICES")
+        test_indices = parse_index_string(test_indices_str)
+        problems = load_problems("minerva_math", "test", test_indices)
 
     # Extract embeddings + optional PCA
     log.info("Extracting token embeddings...")
@@ -99,6 +109,22 @@ def main() -> None:
         torch_dtype=torch.float16, device_map=device,
     )
     model.eval()
+
+    # Load validation problems
+    val_problems: list[dict] = []
+    if val_enable:
+        if split_yaml and Path(split_yaml).exists():
+            all_val = load_problems_from_yaml(split_yaml, "valid")
+        else:
+            log.warning("VAL_CURVE_ENABLE=y but no SPLIT_YAML_PATH; skipping val curve")
+            val_enable = False
+            all_val = []
+        if val_enable and all_val:
+            if val_sample_size > 0 and val_sample_size < len(all_val):
+                val_problems = random.sample(all_val, val_sample_size)
+            else:
+                val_problems = all_val
+            log.info(f"Validation curve: {len(val_problems)} problems, eval every {val_eval_every} steps")
 
     # Build FFN
     hidden_dims = parse_hidden_dims(hidden_dims_str)
@@ -208,11 +234,31 @@ def main() -> None:
             "exported_bias_max_abs": float(bias.abs().max()),
             "elapsed_s": time.time() - t0,
         }
+
+        # Validation curve
+        if val_enable and val_problems and step % val_eval_every == 0:
+            from val_evaluator import evaluate_validation
+            ffn.eval()
+            val_bias = materialize_bias_vector(ffn, reduced_t)
+            val_metrics = evaluate_validation(
+                model, tokenizer, val_bias, val_problems,
+                max_gen_tokens=max_gen, reward_mode=reward_fn,
+                max_length=max_gen,
+            )
+            entry.update(val_metrics)
+            log.info(
+                f"Step {step} val: correctness={val_metrics['val_correctness']:.4f} "
+                f"({val_metrics['val_num_correct']}/{val_metrics['val_total']})"
+            )
+
         metrics_writer.write(entry)
 
         if plot_writer and step % plot_tex_every == 0:
             plot_writer.update_tex(str(metrics_path), step)
         if plot_writer and step % plot_pdf_every == 0:
+            plot_writer.compile_pdf(step)
+        if val_enable and val_problems and step % val_eval_every == 0:
+            plot_writer.update_tex(str(metrics_path), step)
             plot_writer.compile_pdf(step)
 
         if step % save_every == 0:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import get_bool, get_int, get_str, load_config
-from dataset_subset import build_lmeval_samples, parse_index_string
+from dataset_subset import build_lmeval_samples, parse_index_string, parse_split_yaml
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -30,14 +30,22 @@ def main() -> None:
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     batch_size = get_int(cfg, "LM_EVAL_BATCH_SIZE", 8)
     output_root = get_str(cfg, "OUTPUT_ROOT", "eval/outputs")
-    test_indices_str = get_str(cfg, "BASELINE_INDICES")
+    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
-    if not test_indices_str:
-        raise ValueError(
-            "CONFIG_BASELINE_INDICES is empty. Set it in .config to specify "
-            "which problems to evaluate (comma-separated 0-based indices)."
-        )
-    test_indices = parse_index_string(test_indices_str)
+    # Load test indices: prefer YAML, fall back to BASELINE_INDICES
+    if split_yaml and Path(split_yaml).exists():
+        splits = parse_split_yaml(split_yaml)
+        if "test" not in splits or not splits["test"]:
+            raise ValueError(f"No 'test' subset in {split_yaml}")
+        test_indices = [idx for _, idx in splits["test"]]
+    else:
+        test_indices_str = get_str(cfg, "BASELINE_INDICES")
+        if not test_indices_str:
+            raise ValueError(
+                "No SPLIT_YAML_PATH and CONFIG_BASELINE_INDICES is empty. "
+                "Set one to specify which problems to evaluate."
+            )
+        test_indices = parse_index_string(test_indices_str)
 
     log.info(f"Model: {model_name}")
     log.info(f"Test indices ({len(test_indices)}): {test_indices}")

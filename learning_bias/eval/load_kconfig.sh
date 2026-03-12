@@ -5,10 +5,19 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-CONFIG_FILE="${BASE_DIR}/.config"
+
+if [[ -n "${LB_CONFIG_FILE:-}" ]]; then
+    if [[ "${LB_CONFIG_FILE}" == /* ]]; then
+        CONFIG_FILE="${LB_CONFIG_FILE}"
+    else
+        CONFIG_FILE="${BASE_DIR}/${LB_CONFIG_FILE}"
+    fi
+else
+    CONFIG_FILE="${BASE_DIR}/.config"
+fi
 
 if [[ ! -f "$CONFIG_FILE" ]]; then
-    echo "ERROR: .config not found at $CONFIG_FILE" >&2
+    echo "ERROR: Config not found at $CONFIG_FILE" >&2
     echo "Run 'make defconfig' or 'make menuconfig' first." >&2
     exit 1
 fi
@@ -49,6 +58,7 @@ export VLLM_ENABLE_DELTA_PROCESSOR="$(_bool "${CONFIG_VLLM_ENABLE_DELTA_PROCESSO
 export VLLM_GPU_MEMORY_UTILIZATION="$(_strip_quotes "${CONFIG_VLLM_GPU_MEMORY_UTILIZATION:-0.90}")"
 export VLLM_MAX_MODEL_LEN="${CONFIG_VLLM_MAX_MODEL_LEN:-0}"
 export VLLM_EXTRA_ARGS="$(_strip_quotes "${CONFIG_VLLM_EXTRA_ARGS:-}")"
+export SPLIT_YAML_PATH="$(_strip_quotes "${CONFIG_SPLIT_YAML_PATH:-train_valid_test.yaml}")"
 
 # LM Eval
 export LM_EVAL_TASK="$(_strip_quotes "${CONFIG_LM_EVAL_TASK:-minerva_math}")"
@@ -72,6 +82,7 @@ export DELTA_INIT_VALUE="$(_strip_quotes "${CONFIG_DELTA_INIT_VALUE:-0.0}")"
 export DELTA_REWARD_MODE="$(_strip_quotes "${CONFIG_DELTA_REWARD_MODE:-correctness}")"
 export DELTA_TAU="$(_strip_quotes "${CONFIG_DELTA_TAU:-1.0}")"
 export DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE="${CONFIG_DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE:-2}"
+export DELTA_SAMPLED_VOCAB_SIZE="${CONFIG_DELTA_SAMPLED_VOCAB_SIZE:-0}"
 export DELTA_MAX_LENGTH="${CONFIG_DELTA_MAX_LENGTH:-512}"
 export DELTA_RESUME_PATH="$(_strip_quotes "${CONFIG_DELTA_RESUME_PATH:-}")"
 export DELTA_OUTPUT_DIR="$(_strip_quotes "${CONFIG_DELTA_OUTPUT_DIR:-delta/outputs}")"
@@ -79,6 +90,11 @@ export DELTA_CHECKPOINT_EVERY="${CONFIG_DELTA_CHECKPOINT_EVERY:-50}"
 export DELTA_SAVE_BEST="$(_bool "${CONFIG_DELTA_SAVE_BEST:-n}")"
 export DELTA_KEEP_LAST="${CONFIG_DELTA_KEEP_LAST:-0}"
 export DELTA_TRAIN_LIMIT="$(_strip_quotes "${CONFIG_DELTA_TRAIN_LIMIT:-}")"
+
+# Validation Curve
+export VAL_CURVE_ENABLE="$(_bool "${CONFIG_VAL_CURVE_ENABLE:-n}")"
+export VAL_CURVE_SAMPLE_SIZE="${CONFIG_VAL_CURVE_SAMPLE_SIZE:-20}"
+export VAL_CURVE_EVAL_EVERY="${CONFIG_VAL_CURVE_EVAL_EVERY:-5}"
 
 # Checkpoint Evaluation
 export CP_EVAL_ENABLE="$(_bool "${CONFIG_CP_EVAL_ENABLE:-n}")"

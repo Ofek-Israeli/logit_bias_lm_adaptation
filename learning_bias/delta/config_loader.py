@@ -21,7 +21,11 @@ def load_config(
     if kconfig_path is None:
         kconfig_path = str(base / "Kconfig")
     if config_path is None:
-        config_path = str(base / ".config")
+        config_path = os.environ.get("LB_CONFIG_FILE", "")
+        if not config_path:
+            config_path = str(base / ".config")
+        elif not os.path.isabs(config_path):
+            config_path = str(base / config_path)
 
     if not os.path.isfile(config_path):
         raise FileNotFoundError(

@@ -22,7 +22,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig, 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
 from config_loader import get_bool, get_int, get_str, load_config
-from dataset_subset import load_problems, parse_index_string
+from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
 from verify_vllm_delta_processor import verify_processor
@@ -65,14 +65,20 @@ def main() -> None:
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     device = get_str(cfg, "DEVICE", "cuda:0")
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
-    test_indices_str = get_str(cfg, "TEST_INDICES")
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
     reward_mode = get_str(cfg, "DELTA_REWARD_MODE", "correctness")
     output_dir = get_str(cfg, "DELTA_OUTPUT_DIR", "delta/outputs")
+    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
-    if not test_indices_str:
-        raise ValueError("CONFIG_TEST_INDICES is empty.")
-    test_indices = parse_index_string(test_indices_str)
+    # Load test problems: prefer YAML, fall back to TEST_INDICES
+    if split_yaml and Path(split_yaml).exists():
+        problems = load_problems_from_yaml(split_yaml, "test")
+    else:
+        test_indices_str = get_str(cfg, "TEST_INDICES")
+        if not test_indices_str:
+            raise ValueError("No SPLIT_YAML_PATH and CONFIG_TEST_INDICES is empty.")
+        test_indices = parse_index_string(test_indices_str)
+        problems = load_problems("minerva_math", "test", test_indices)
 
     cp_path = resolve_checkpoint(cfg)
     log.info(f"Testing checkpoint: {cp_path}")
@@ -93,8 +99,7 @@ def main() -> None:
         out_dir / "vllm_processor_verification.json",
     )
 
-    problems = load_problems("minerva_math", "test", test_indices)
-    log.info(f"Testing on {len(problems)} examples (indices: {test_indices})")
+    log.info(f"Testing on {len(problems)} examples")
 
     with open(out_dir / "resolved_test_indices.json", "w") as f:
         json.dump(test_indices, f)

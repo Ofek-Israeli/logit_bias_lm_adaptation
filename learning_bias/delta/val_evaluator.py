@@ -1,0 +1,73 @@
+"""Shared validation evaluator for learning-curve plots.
+
+Generates greedily with a bias vector applied and scores against
+gold solutions to produce validation metrics.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import torch
+from transformers import GenerationConfig
+
+from reinforce_common import BiasLogitsProcessor
+from reward import compute_correctness, compute_reward
+
+log = logging.getLogger(__name__)
+
+
+def evaluate_validation(
+    model,
+    tokenizer,
+    bias: torch.Tensor,
+    val_problems: list[dict],
+    max_gen_tokens: int,
+    reward_mode: str = "correctness",
+    max_length: int = 512,
+) -> dict:
+    """Evaluate current bias on validation problems via greedy generation.
+
+    Returns dict with keys:
+      val_correctness, val_mean_reward, val_num_correct, val_total
+    """
+    device = next(model.parameters()).device
+    bias_proc = BiasLogitsProcessor(bias.to(device))
+
+    gen_config = GenerationConfig(
+        max_new_tokens=max_gen_tokens,
+        do_sample=False,
+        temperature=1.0,
+    )
+
+    total = len(val_problems)
+    correct = 0
+    total_reward = 0.0
+
+    for prob in val_problems:
+        prompt_text = f"Problem: {prob['problem']}\nAnswer:"
+        prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+
+        with torch.no_grad():
+            output = model.generate(
+                prompt_ids,
+                generation_config=gen_config,
+                logits_processor=[bias_proc],
+                pad_token_id=tokenizer.pad_token_id,
+            )
+
+        gen_ids = output[0, prompt_ids.shape[1]:]
+        gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+        num_tokens = gen_ids.shape[0]
+
+        c = compute_correctness(gen_text, prob["solution"])
+        r = compute_reward(gen_text, prob["solution"], reward_mode, max_length, num_tokens)
+        correct += int(c)
+        total_reward += r
+
+    return {
+        "val_correctness": correct / max(total, 1),
+        "val_mean_reward": total_reward / max(total, 1),
+        "val_num_correct": correct,
+        "val_total": total,
+    }

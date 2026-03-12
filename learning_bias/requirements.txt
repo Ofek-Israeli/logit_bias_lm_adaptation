@@ -1,16 +1,22 @@
-# Core: install the parent repo in editable mode first:
-#   cd .. && pip install -e ".[hf,math]"
-#
-# Then install these additional deps:
+# Install parent for lm_eval: cd .. && pip install -e ".[hf,math]"
+# Or install deps here so learn-deltas/baseline work standalone:
+transformers>=4.1
+torch>=1.8
+accelerate>=0.26.0
+datasets>=2.16.0
 kconfiglib
+pyyaml
 matplotlib
-# minerva_math requires these (also available via pip install -e ".[math]"):
+jsonlines
+tqdm
+pandas
+numpy
+scikit-learn
+joblib
+safetensors
+# minerva_math requires these (also via pip install -e ".[math]" from parent):
 sympy>=1.12
 antlr4-python3-runtime==4.11
 math_verify
 # vllm is version-sensitive; pin to CONFIG_VLLM_VERSION_PIN from .config
 # vllm==0.6.3
-#
-# Already provided by the parent lm_eval install:
-#   torch, transformers, accelerate, datasets, jsonlines,
-#   pandas, tqdm, scikit-learn, joblib, safetensors, numpy

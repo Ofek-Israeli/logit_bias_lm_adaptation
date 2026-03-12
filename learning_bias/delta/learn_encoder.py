@@ -26,7 +26,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_checkpoint, save_metadata
 from config_loader import get_bool, get_float, get_int, get_str, load_config
-from dataset_subset import load_problems, parse_index_string
+from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from encoder_model import TokenBiasFFN, materialize_bias_vector, parse_hidden_dims
 from pca_embeddings import extract_and_reduce, save_pca
 from reward import SUPPORTED_REWARD_MODES, compute_reward
@@ -134,9 +134,12 @@ def main() -> None:
     M = get_int(cfg, "DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE", 2)
     reward_mode = get_str(cfg, "DELTA_REWARD_MODE", "correctness")
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
-    test_indices_str = get_str(cfg, "TEST_INDICES")
+    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
-    test_indices = parse_index_string(test_indices_str)
+    # Validation curve config
+    val_enable = get_bool(cfg, "VAL_CURVE_ENABLE", False)
+    val_sample_size = get_int(cfg, "VAL_CURVE_SAMPLE_SIZE", 20)
+    val_eval_every = get_int(cfg, "VAL_CURVE_EVAL_EVERY", 5)
 
     random.seed(seed)
     np.random.seed(seed)
@@ -173,15 +176,39 @@ def main() -> None:
     lm.eval()
 
     gen_cfg = GenerationConfig(max_new_tokens=max_length, do_sample=False)
-    problems = load_problems("minerva_math", "test", test_indices)
+
+    # Load training problems
+    if split_yaml and Path(split_yaml).exists():
+        problems = load_problems_from_yaml(split_yaml, "train")
+    else:
+        test_indices_str = get_str(cfg, "TEST_INDICES")
+        test_indices = parse_index_string(test_indices_str)
+        problems = load_problems("minerva_math", "test", test_indices)
+
+    # Load validation problems
+    val_problems: list[dict] = []
+    if val_enable:
+        if split_yaml and Path(split_yaml).exists():
+            all_val = load_problems_from_yaml(split_yaml, "valid")
+        else:
+            log.warning("VAL_CURVE_ENABLE=y but no SPLIT_YAML_PATH; skipping val curve")
+            val_enable = False
+            all_val = []
+        if val_enable and all_val:
+            if val_sample_size > 0 and val_sample_size < len(all_val):
+                val_problems = random.sample(all_val, val_sample_size)
+            else:
+                val_problems = all_val
+            log.info(f"Validation curve: {len(val_problems)} problems, eval every {val_eval_every} epochs")
 
     mc_targets = compute_mc_targets(
         lm, tokenizer, problems, vocab_size, M, max_length, reward_mode, device, gen_cfg
     )
     mc_targets /= tau
     np.save(run_dir / "targets_full_vocab.npy", mc_targets)
-    del lm
-    torch.cuda.empty_cache()
+    if not (val_enable and val_problems):
+        del lm
+        torch.cuda.empty_cache()
 
     # Save metadata
     save_metadata(run_dir / "metadata.json", {
@@ -189,7 +216,7 @@ def main() -> None:
         "input_dim": input_dim, "pca_enable": pca_enable, "pca_dim": pca_dim,
         "hidden_dims": hidden_dims_str, "activation": activation,
         "tau": tau, "M": M, "reward_mode": reward_mode, "max_length": max_length,
-        "test_indices": test_indices, "timestamp": timestamp,
+        "timestamp": timestamp,
     })
 
     # Build FFN
@@ -208,8 +235,15 @@ def main() -> None:
     optimizer = OptimizerClass(ffn.parameters(), lr=lr, weight_decay=weight_decay)
     criterion = torch.nn.MSELoss()
 
-    log_writer = jsonlines.open(str(run_dir / "train_log.jsonl"), mode="a")
+    log_path = run_dir / "train_log.jsonl"
+    log_writer = jsonlines.open(str(log_path), mode="a")
     best_loss = float("inf")
+
+    # PlotWriter for learning curves
+    from plot_writer import PlotWriter
+    plot_dir = run_dir / "plots"
+    pdflatex = get_str(cfg, "REINFORCE_PDFLATEX_BIN", "pdflatex")
+    plot_writer = PlotWriter(str(plot_dir), pdflatex)
 
     for epoch in tqdm(range(1, max_epochs + 1), desc="encoder-train"):
         ffn.train()
@@ -226,7 +260,30 @@ def main() -> None:
             n_batches += 1
 
         avg_loss = epoch_loss / max(n_batches, 1)
-        log_writer.write({"epoch": epoch, "loss": avg_loss})
+        log_entry: dict = {"step": epoch, "epoch": epoch, "loss": avg_loss}
+
+        # Validation curve
+        if val_enable and val_problems and epoch % val_eval_every == 0:
+            from val_evaluator import evaluate_validation
+            ffn.eval()
+            bias_vec = materialize_bias_vector(ffn, X.to(device))
+            val_metrics = evaluate_validation(
+                lm, tokenizer, bias_vec, val_problems,
+                max_gen_tokens=max_length, reward_mode=reward_mode,
+                max_length=max_length,
+            )
+            log_entry.update(val_metrics)
+            log.info(
+                f"Epoch {epoch} val: correctness={val_metrics['val_correctness']:.4f} "
+                f"({val_metrics['val_num_correct']}/{val_metrics['val_total']})"
+            )
+
+        log_writer.write(log_entry)
+
+        # Update plots
+        if val_enable and val_problems and epoch % val_eval_every == 0:
+            plot_writer.update_tex(str(log_path), epoch)
+            plot_writer.compile_pdf(epoch)
 
         if avg_loss < best_loss:
             best_loss = avg_loss
@@ -241,6 +298,9 @@ def main() -> None:
             }, cp_path)
 
     log_writer.close()
+    if val_enable and val_problems:
+        del lm
+        torch.cuda.empty_cache()
 
     # Materialize final bias vector
     ffn.eval()

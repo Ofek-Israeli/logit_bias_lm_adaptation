@@ -1,6 +1,10 @@
-SHELL := /bin/bash
+ SHELL := /bin/bash
 BASE_DIR := $(shell pwd)
 PYTHON   := python3
+
+# Override with: make <target> CONFIG=path/to/my.config
+CONFIG ?= .config
+export LB_CONFIG_FILE := $(CONFIG)
 
 .PHONY: menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
@@ -19,11 +23,11 @@ olddefconfig:
 	$(PYTHON) -m olddefconfig Kconfig
 
 defconfig:
-	@if [ ! -f .config ]; then \
-		cp configs/default.config .config; \
-		echo "Created .config from configs/default.config"; \
+	@if [ ! -f $(CONFIG) ]; then \
+		cp configs/default.config $(CONFIG); \
+		echo "Created $(CONFIG) from configs/default.config"; \
 	else \
-		echo ".config already exists. Remove it first or run 'make menuconfig'."; \
+		echo "$(CONFIG) already exists. Remove it first or run 'make menuconfig'."; \
 	fi
 
 print-config:
