@@ -1,7 +1,8 @@
 """Shared validation evaluator for learning-curve plots.
 
 Generates greedily with a bias vector applied and scores against
-gold solutions to produce validation metrics.
+gold solutions to produce validation metrics.  Uses batched left-padded
+generation for efficiency.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import logging
 import torch
 from transformers import GenerationConfig
 
+from minerva_prompt import STOP_STRING, build_prompt
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
 
@@ -25,8 +27,11 @@ def evaluate_validation(
     max_gen_tokens: int,
     reward_mode: str = "correctness",
     max_length: int = 512,
+    lambda_correctness: float = 1.0,
+    lambda_length: float = 1.0,
+    batch_size: int = 8,
 ) -> dict:
-    """Evaluate current bias on validation problems via greedy generation.
+    """Evaluate current bias on validation problems via batched greedy generation.
 
     Returns dict with keys:
       val_correctness, val_mean_reward, val_num_correct, val_total
@@ -40,30 +45,50 @@ def evaluate_validation(
         temperature=1.0,
     )
 
+    orig_padding_side = tokenizer.padding_side
+    tokenizer.padding_side = "left"
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
+
     total = len(val_problems)
     correct = 0
     total_reward = 0.0
 
-    for prob in val_problems:
-        prompt_text = f"Problem: {prob['problem']}\nAnswer:"
-        prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+    prompts = [build_prompt(p["problem"]) for p in val_problems]
+
+    for i in range(0, total, batch_size):
+        batch_prompts = prompts[i : i + batch_size]
+        batch_problems = val_problems[i : i + batch_size]
+
+        encoded = tokenizer(
+            batch_prompts, return_tensors="pt", padding=True, truncation=False,
+        ).to(device)
 
         with torch.no_grad():
-            output = model.generate(
-                prompt_ids,
+            outputs = model.generate(
+                **encoded,
                 generation_config=gen_config,
                 logits_processor=[bias_proc],
                 pad_token_id=tokenizer.pad_token_id,
+                stop_strings=[STOP_STRING], tokenizer=tokenizer,
             )
 
-        gen_ids = output[0, prompt_ids.shape[1]:]
-        gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
-        num_tokens = gen_ids.shape[0]
+        prompt_len = encoded["input_ids"].shape[1]
+        for j, prob in enumerate(batch_problems):
+            gen_ids = outputs[j, prompt_len:]
+            gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
+            gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+            num_tokens = gen_ids.shape[0]
 
-        c = compute_correctness(gen_text, prob["solution"])
-        r = compute_reward(gen_text, prob["solution"], reward_mode, max_length, num_tokens)
-        correct += int(c)
-        total_reward += r
+            c = compute_correctness(gen_text, prob["solution"])
+            r = compute_reward(
+                gen_text, prob["solution"], reward_mode, max_length,
+                num_tokens, lambda_correctness, lambda_length,
+            )
+            correct += int(c)
+            total_reward += r
+
+    tokenizer.padding_side = orig_padding_side
 
     return {
         "val_correctness": correct / max(total, 1),

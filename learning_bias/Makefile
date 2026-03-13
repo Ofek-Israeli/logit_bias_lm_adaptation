@@ -2,32 +2,68 @@
 BASE_DIR := $(shell pwd)
 PYTHON   := python3
 
-# Override with: make <target> CONFIG=path/to/my.config
+# Override with: make <target> CONFIG=path/to/my.config GPU=1
+# Or: make menuconfig LB_CONFIG_FILE=configs/foo.cfg
 CONFIG ?= .config
-export LB_CONFIG_FILE := $(CONFIG)
+LB_CONFIG_FILE ?= $(CONFIG)
+export LB_CONFIG_FILE
+GPU ?=
+export LB_GPU := $(GPU)
 
-.PHONY: menuconfig olddefconfig defconfig print-config verify-config \
+.PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
-        learn-deltas learn-encoder reinforce-deltas reinforce-encoder \
+        learn-deltas reinforce-deltas \
         eval-cp eval-pc test
+
+# ---------------------------------------------------------------------------
+# Help
+# ---------------------------------------------------------------------------
+
+help:
+	@echo "Learning Bias - available targets:"
+	@echo ""
+	@echo "  Configuration:"
+	@echo "    make help              - show this help"
+	@echo "    make menuconfig        - interactive config (CONFIG= or LB_CONFIG_FILE=)"
+	@echo "    make defconfig         - create .config from default"
+	@echo "    make olddefconfig      - apply defaults for new options"
+	@echo "    make print-config      - print current config"
+	@echo "    make verify-config     - verify config propagation"
+	@echo ""
+	@echo "  LM Eval:"
+	@echo "    make lm-eval-smoke     - quick smoke test"
+	@echo "    make lm-eval-run       - full eval run"
+	@echo "    make lm-eval-inspect-prompts  - inspect prompts"
+	@echo "    make lm-eval-summarize - summarize results"
+	@echo ""
+	@echo "  Baseline & learning:"
+	@echo "    make baseline          - unmodified model on test subset"
+	@echo "    make learn-deltas      - Monte Carlo delta estimation (+ FFN if ENCODER_ENABLE=y)"
+	@echo "    make reinforce-deltas  - REINFORCE delta (+ FFN if ENCODER_ENABLE=y)"
+	@echo ""
+	@echo "  Checkpoints & test:"
+	@echo "    make eval-cp / eval-pc - evaluate checkpoints on validation"
+	@echo "    make test              - evaluate best checkpoint on test"
+	@echo ""
+	@echo "  Overrides: CONFIG=path/to.config  GPU=N  (e.g. make learn-deltas GPU=1)"
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
 menuconfig:
-	$(PYTHON) -m menuconfig Kconfig
+	KCONFIG_CONFIG="$(LB_CONFIG_FILE)" $(PYTHON) -m menuconfig Kconfig
 
 olddefconfig:
-	$(PYTHON) -m olddefconfig Kconfig
+	KCONFIG_CONFIG="$(LB_CONFIG_FILE)" $(PYTHON) -m olddefconfig Kconfig
 
 defconfig:
-	@if [ ! -f $(CONFIG) ]; then \
-		cp configs/default.config $(CONFIG); \
-		echo "Created $(CONFIG) from configs/default.config"; \
+	@if [ ! -f $(LB_CONFIG_FILE) ]; then \
+		cp configs/default.config $(LB_CONFIG_FILE); \
+		echo "Created $(LB_CONFIG_FILE) from configs/default.config"; \
 	else \
-		echo "$(CONFIG) already exists. Remove it first or run 'make menuconfig'."; \
+		echo "$(LB_CONFIG_FILE) already exists. Remove it first or run 'make menuconfig'."; \
 	fi
 
 print-config:
@@ -60,14 +96,11 @@ baseline:
 	$(PYTHON) delta/run_baseline.py
 
 # ---------------------------------------------------------------------------
-# Delta / Encoder Learning
+# Delta Learning
 # ---------------------------------------------------------------------------
 
 learn-deltas:
 	$(PYTHON) delta/learn_deltas.py
-
-learn-encoder:
-	$(PYTHON) delta/learn_encoder.py
 
 # ---------------------------------------------------------------------------
 # REINFORCE
@@ -75,9 +108,6 @@ learn-encoder:
 
 reinforce-deltas:
 	$(PYTHON) delta/reinforce_deltas.py
-
-reinforce-encoder:
-	$(PYTHON) delta/reinforce_encoder.py
 
 # ---------------------------------------------------------------------------
 # Checkpoint Evaluation & Test

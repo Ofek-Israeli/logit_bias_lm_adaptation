@@ -29,7 +29,7 @@ def main() -> None:
     device = get_str(cfg, "DEVICE", "cuda:0")
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     batch_size = get_int(cfg, "LM_EVAL_BATCH_SIZE", 8)
-    output_root = get_str(cfg, "OUTPUT_ROOT", "eval/outputs")
+    output_root = get_str(cfg, "OUTPUT_DIR", "outputs")
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
     # Load test indices: prefer YAML, fall back to BASELINE_INDICES

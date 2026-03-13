@@ -21,8 +21,9 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig, 
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
-from config_loader import get_bool, get_int, get_str, load_config
+from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from minerva_prompt import STOP_STRING, build_prompt
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
 from verify_vllm_delta_processor import verify_processor
@@ -66,8 +67,10 @@ def main() -> None:
     device = get_str(cfg, "DEVICE", "cuda:0")
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
-    reward_mode = get_str(cfg, "DELTA_REWARD_MODE", "correctness")
-    output_dir = get_str(cfg, "DELTA_OUTPUT_DIR", "delta/outputs")
+    reward_mode = get_reward_mode(cfg)
+    lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
+    lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
+    output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
     # Load test problems: prefer YAML, fall back to TEST_INDICES
@@ -120,7 +123,7 @@ def main() -> None:
     total_reward = 0.0
 
     for problem in problems:
-        prompt = f"Problem: {problem['problem']}\nAnswer:"
+        prompt = build_prompt(problem["problem"])
         ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
 
         with torch.no_grad():
@@ -128,12 +131,13 @@ def main() -> None:
                 ids, generation_config=gen_config,
                 logits_processor=LogitsProcessorList([hf_proc]),
                 pad_token_id=tokenizer.pad_token_id,
+                stop_strings=[STOP_STRING], tokenizer=tokenizer,
             )
         gen_ids = out[0, ids.shape[1]:]
         gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
         num_tokens = gen_ids.shape[0]
         c = compute_correctness(gen_text, problem["solution"])
-        r = compute_reward(gen_text, problem["solution"], reward_mode, max_length, num_tokens)
+        r = compute_reward(gen_text, problem["solution"], reward_mode, max_length, num_tokens, lambda_c, lambda_l)
         correct += c
         total_reward += r
 

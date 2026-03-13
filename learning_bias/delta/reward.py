@@ -48,12 +48,15 @@ def compute_reward(
     mode: str,
     max_length: int,
     num_tokens: int,
+    lambda_correctness: float = 1.0,
+    lambda_length: float = 1.0,
 ) -> float:
     """Compute reward under the configured mode.
 
     Modes:
-      - "correctness": binary 0/1
-      - "correctness - length/max_length": correctness - num_tokens/max_length
+      - "correctness": lambda_c * correctness
+      - "correctness - length/max_length":
+            lambda_c * correctness - lambda_l * (num_tokens / max_length)
     """
     if mode not in SUPPORTED_REWARD_MODES:
         raise ValueError(
@@ -64,8 +67,8 @@ def compute_reward(
     c = compute_correctness(generated, gold_solution)
 
     if mode == "correctness":
-        return c
+        return lambda_correctness * c
     else:
         if max_length <= 0:
             raise ValueError(f"max_length must be > 0, got {max_length}")
-        return c - num_tokens / max_length
+        return lambda_correctness * c - lambda_length * (num_tokens / max_length)

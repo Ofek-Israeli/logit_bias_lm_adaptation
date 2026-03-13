@@ -89,6 +89,26 @@ def write_manifest(checkpoints: list[Path], manifest_path: str | Path) -> None:
             )
 
 
+def prune_checkpoints(ckpt_dir: str | Path, keep_last: int) -> None:
+    """Delete old periodic checkpoints, keeping only the most recent `keep_last`.
+
+    Files named checkpoint_best.pt and checkpoint_final.pt are never pruned.
+    """
+    if keep_last <= 0:
+        return
+    ckpt_dir = Path(ckpt_dir)
+    periodic = sorted(
+        [p for p in ckpt_dir.glob("checkpoint_step_*.pt")
+         if "best" not in p.name and "final" not in p.name],
+        key=lambda p: extract_step(p.name) or 0,
+    )
+    to_delete = periodic[:-keep_last] if len(periodic) > keep_last else []
+    for p in to_delete:
+        p.unlink(missing_ok=True)
+        st = p.with_suffix(".safetensors")
+        st.unlink(missing_ok=True)
+
+
 def save_metadata(path: str | Path, metadata: dict) -> None:
     """Save metadata as JSON."""
     path = Path(path)

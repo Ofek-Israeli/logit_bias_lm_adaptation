@@ -28,21 +28,14 @@ for **every token** `a` in `{0, ..., |V|-1}`, where:
 
 - `tau` = `CONFIG_DELTA_TAU`
 - `N` = number of examples from `CONFIG_TEST_INDICES` (not independently configurable)
-- `M` = `CONFIG_DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE`
-- `r(...)` uses `CONFIG_DELTA_REWARD_MODE`
+- Sampled positions per trajectory = `CONFIG_DELTA_NUM_SAMPLED_POSITIONS` (0 = all)
+- `r(...)` uses the Reward mode choice (CONFIG_REWARD_MODE_CORRECTNESS / CONFIG_REWARD_MODE_CORRECTNESS_LENGTH)
 - `max_length` = `CONFIG_DELTA_MAX_LENGTH` (generation cap AND reward denominator)
 
 Contexts are advanced by appending the token the model would have sampled
 under the active decoding settings (not by oracle or forced token).
 
-Checkpoints are saved every `CONFIG_DELTA_CHECKPOINT_EVERY` steps.
-
-### `make learn-encoder`
-
-Same MC target as `learn-deltas`, but trains a PCA+FFN encoder instead of
-storing one scalar per token. When `CONFIG_ENCODER_PCA_ENABLE=y`, embeddings
-are PCA-reduced to `CONFIG_ENCODER_PCA_DIM` dimensions before the FFN.
-When disabled, the FFN receives raw embeddings.
+Checkpoints are saved every `CONFIG_VAL_CHECKPOINT_EVERY` steps.
 
 ### `make reinforce-deltas`
 
@@ -52,13 +45,12 @@ REINFORCE gradient ascent for a global logit-bias vector delta:
 - Update: `delta <- delta + eta * grad_hat`
 - Training plots maintained during training (TeX + PDF)
 
-### `make reinforce-encoder`
+### Encoder (FFN) integration
 
-REINFORCE gradient ascent for a PCA+FFN encoder-induced bias:
-- Policy: `p_theta(y_t|h_t) = softmax(logits(h_t) + b_theta(.))[y_t]`
-- Where `b_theta(a) = FFN_theta(P(E_a))`
-- PCA is optional (`CONFIG_REINFORCE_ENCODER_PCA_ENABLE`)
-- Training plots maintained during training
+When `CONFIG_ENCODER_ENABLE=y`, both `learn-deltas` and `reinforce-deltas`
+automatically train a PCA+FFN encoder at each checkpoint. The FFN is trained
+to convergence on the current raw delta vector. Both raw-delta and FFN-delta
+validation metrics are plotted on the same diagram.
 
 ## Checkpoint Evaluation
 
@@ -92,7 +84,7 @@ python3 eval/dataset_index_manifest.py --task minerva_math --split test
 
 ## Reward Modes
 
-Two modes, configured via `CONFIG_DELTA_REWARD_MODE` or `CONFIG_REINFORCE_REWARD_FN`:
+Two modes, configured via the "Reward mode" choice in menuconfig:
 
 1. `correctness` -- binary 0/1 via SymPy-based `is_equiv` from minerva_math
 2. `correctness - length/max_length` -- correctness minus generated tokens / max_length

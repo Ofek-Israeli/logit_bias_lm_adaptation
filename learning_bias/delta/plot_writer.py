@@ -21,7 +21,13 @@ log = logging.getLogger(__name__)
 CORE_METRICS = [
     "mean_reward", "correctness_rate", "length_rate",
     "val_correctness", "val_mean_reward",
+    "val_correctness_ffn", "val_mean_reward_ffn",
 ]
+
+PAIRED_METRICS = {
+    "val_correctness": "val_correctness_ffn",
+    "val_mean_reward": "val_mean_reward_ffn",
+}
 
 # Additional diagnostics when available
 EXTRA_METRICS = [
@@ -85,7 +91,7 @@ class PlotWriter:
         self._write_pgfplots_tex(df)
 
     def _write_matplotlib_pdf(self, df: pd.DataFrame) -> None:
-        """Generate PDF using matplotlib."""
+        """Generate PDF using matplotlib. Paired metrics share a subplot."""
         try:
             import matplotlib
             matplotlib.use("Agg")
@@ -94,7 +100,11 @@ class PlotWriter:
             log.warning("matplotlib not available, skipping PDF plot")
             return
 
-        available = [m for m in CORE_METRICS + EXTRA_METRICS if m in df.columns]
+        paired_secondaries = set(PAIRED_METRICS.values())
+        available = [
+            m for m in CORE_METRICS + EXTRA_METRICS
+            if m in df.columns and m not in paired_secondaries
+        ]
         n = len(available)
         if n == 0:
             return
@@ -106,10 +116,16 @@ class PlotWriter:
         for i, metric in enumerate(available):
             r, c = divmod(i, cols)
             ax = axes[r][c]
-            ax.plot(df["step"], df[metric], linewidth=0.8)
+            ax.plot(df["step"], df[metric], linewidth=0.8, label="raw delta")
+            paired = PAIRED_METRICS.get(metric)
+            if paired and paired in df.columns:
+                ax.plot(df["step"], df[paired], linewidth=0.8, linestyle="--", label="FFN delta")
+                ax.legend(fontsize=7)
+                ax.set_title(metric.replace("val_", "val: "))
+            else:
+                ax.set_title(metric)
             ax.set_xlabel("Step")
             ax.set_ylabel(metric)
-            ax.set_title(metric)
             ax.grid(True, alpha=0.3)
 
         for i in range(n, rows * cols):
@@ -160,7 +176,7 @@ class PlotWriter:
             )
             if result.returncode != 0:
                 log.warning(f"pdflatex failed at step {step}: {result.stderr[:200]}")
-        except FileNotFoundError:
-            log.warning(f"pdflatex not found at {self.pdflatex_bin}")
+        except (FileNotFoundError, PermissionError, OSError):
+            log.warning(f"pdflatex not found or not executable: {self.pdflatex_bin!r}")
         except subprocess.TimeoutExpired:
             log.warning(f"pdflatex timed out at step {step}")

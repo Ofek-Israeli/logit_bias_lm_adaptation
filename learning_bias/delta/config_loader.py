@@ -40,6 +40,10 @@ def load_config(
     for sym in kconf.unique_defined_syms:
         cfg[sym.name] = sym.str_value
 
+    gpu = os.environ.get("LB_GPU", "")
+    if gpu:
+        cfg["DEVICE"] = f"cuda:{gpu}"
+
     return cfg
 
 
@@ -59,3 +63,10 @@ def get_float(cfg: dict[str, str], key: str, default: float = 0.0) -> float:
 
 def get_str(cfg: dict[str, str], key: str, default: str = "") -> str:
     return cfg.get(key, default)
+
+
+def get_reward_mode(cfg: dict[str, str]) -> str:
+    """Derive reward mode string from Kconfig choice symbols."""
+    if get_bool(cfg, "REWARD_MODE_CORRECTNESS_LENGTH", False):
+        return "correctness - length/max_length"
+    return "correctness"

@@ -9,10 +9,11 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 import torch.nn.functional as F
-from transformers import LogitsProcessor, LogitsProcessorList
+from transformers import GenerationConfig, LogitsProcessor, LogitsProcessorList
 
 sys.path.insert(0, os.path.dirname(__file__))
-from reward import compute_reward
+from minerva_prompt import STOP_STRING
+from reward import compute_correctness, compute_reward
 
 
 class BiasLogitsProcessor(LogitsProcessor):
@@ -22,7 +23,11 @@ class BiasLogitsProcessor(LogitsProcessor):
         self.bias = bias
 
     def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor) -> torch.FloatTensor:
-        return scores + self.bias.to(scores.device)
+        bias = self.bias.to(scores.device)
+        if bias.shape[-1] < scores.shape[-1]:
+            pad = scores.new_zeros(scores.shape[-1] - bias.shape[-1])
+            bias = torch.cat([bias, pad])
+        return scores + bias
 
 
 @dataclass
@@ -49,62 +54,81 @@ def sample_trajectories(
     gold_solution: str = "",
     reward_mode: str = "correctness",
     max_length_for_reward: int = 256,
+    lambda_correctness: float = 1.0,
+    lambda_length: float = 1.0,
 ) -> list[TrajectoryResult]:
     """Sample N trajectories from the biased policy for a single prompt.
 
-    Returns per-token log-probs and logits needed for the REINFORCE gradient.
+    Uses a generate-then-score pattern: model.generate() with KV caching
+    for fast sampling, then a single forward pass to extract logits for
+    the REINFORCE gradient.
     """
     results = []
     device = prompt_ids.device
     vocab_size = bias.shape[0]
+    prompt_len = prompt_ids.shape[1]
+    bias_device = bias.to(device)
+
+    gen_kwargs: dict = dict(
+        max_new_tokens=max_gen_tokens,
+        do_sample=True,
+        temperature=temperature,
+    )
+    if top_k > 0:
+        gen_kwargs["top_k"] = top_k
+    if top_p < 1.0:
+        gen_kwargs["top_p"] = top_p
+    gen_config = GenerationConfig(**gen_kwargs)
+
+    bias_proc = BiasLogitsProcessor(bias)
 
     for _ in range(num_trajectories):
-        generated_ids = []
-        token_log_probs = []
+        # Phase 1: Generate trajectory with KV-cached model.generate()
+        with torch.no_grad():
+            output = model.generate(
+                prompt_ids,
+                generation_config=gen_config,
+                logits_processor=[bias_proc],
+                pad_token_id=tokenizer.pad_token_id,
+                stop_strings=[STOP_STRING],
+                tokenizer=tokenizer,
+            )
+
+        gen_ids = output[0, prompt_len:]
+        gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
+        num_tokens = gen_ids.shape[0]
+
+        if num_tokens == 0:
+            continue
+
+        # Phase 2: Single scoring forward pass to get logits at all positions
+        score_input = output[:, : prompt_len + num_tokens]
+        with torch.no_grad():
+            score_output = model(score_input)
+        all_logits = score_output.logits[0]  # [seq_len, full_vocab]
+
         step_logits = []
-        current_ids = prompt_ids.clone()
+        token_log_probs = []
 
-        for _t in range(max_gen_tokens):
-            with torch.no_grad():
-                outputs = model(current_ids)
-                raw_logits = outputs.logits[0, -1, :vocab_size].float()
+        for t in range(num_tokens):
+            raw_t = all_logits[prompt_len + t - 1, :vocab_size].float()
+            biased_t = raw_t + bias_device
+            step_logits.append(biased_t.detach().cpu())
 
-            biased_logits = raw_logits + bias.to(raw_logits.device)
+            log_probs_t = F.log_softmax(biased_t, dim=-1)
+            token_log_probs.append(log_probs_t[gen_ids[t]].item())
 
-            if temperature > 0 and temperature != 1.0:
-                biased_logits = biased_logits / temperature
+        gen_text = tokenizer.decode(gen_ids.tolist(), skip_special_tokens=True)
 
-            probs = F.softmax(biased_logits, dim=-1)
-            log_probs_all = F.log_softmax(biased_logits, dim=-1)
-
-            if top_k > 0:
-                top_vals, top_idx = torch.topk(probs, top_k)
-                mask = torch.zeros_like(probs)
-                mask.scatter_(0, top_idx, top_vals)
-                probs = mask / mask.sum()
-
-            token = torch.multinomial(probs, 1)
-            token_id = token.item()
-
-            generated_ids.append(token_id)
-            token_log_probs.append(log_probs_all[token_id].item())
-            step_logits.append(biased_logits.detach().cpu())
-
-            if token_id == tokenizer.eos_token_id:
-                break
-
-            current_ids = torch.cat([current_ids, token.unsqueeze(0)], dim=1)
-
-        gen_tensor = torch.tensor(generated_ids, device="cpu")
-        gen_text = tokenizer.decode(generated_ids, skip_special_tokens=True)
-        num_tokens = len(generated_ids)
-
-        from reward import compute_correctness
         corr = compute_correctness(gen_text, gold_solution)
-        rew = compute_reward(gen_text, gold_solution, reward_mode, max_length_for_reward, num_tokens)
+        rew = compute_reward(
+            gen_text, gold_solution, reward_mode,
+            max_length_for_reward, num_tokens,
+            lambda_correctness, lambda_length,
+        )
 
         results.append(TrajectoryResult(
-            token_ids=gen_tensor,
+            token_ids=gen_ids.cpu(),
             log_probs=torch.tensor(token_log_probs),
             full_logits=step_logits,
             text=gen_text,

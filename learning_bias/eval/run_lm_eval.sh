@@ -9,7 +9,7 @@ source "$SCRIPT_DIR/load_kconfig.sh"
 # Timestamped output directory
 MODEL_SLUG="${MODEL_NAME_OR_PATH//\//_}"
 TIMESTAMP="$(date +%Y-%m-%dT%H-%M-%S)"
-RUN_DIR="${OUTPUT_ROOT}/${MODEL_SLUG}/${LM_EVAL_TASK}/${TIMESTAMP}"
+RUN_DIR="${OUTPUT_DIR:-outputs}/${MODEL_SLUG}/${LM_EVAL_TASK}/${TIMESTAMP}"
 mkdir -p "$RUN_DIR"
 
 # Build model_args

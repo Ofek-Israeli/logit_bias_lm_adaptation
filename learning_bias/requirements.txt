@@ -1,5 +1,6 @@
-# Install parent for lm_eval: cd .. && pip install -e ".[hf,math]"
-# Or install deps here so learn-deltas/baseline work standalone:
+# lm_eval is required (provides minerva_math task utils).
+# Install from the parent repo:  cd .. && pip install -e ".[math]"
+#
 transformers>=4.1
 torch>=1.8
 accelerate>=0.26.0

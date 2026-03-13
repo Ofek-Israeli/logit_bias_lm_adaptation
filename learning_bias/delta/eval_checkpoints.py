@@ -24,7 +24,8 @@ from transformers import AutoTokenizer
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import discover_checkpoints, extract_step, save_metadata
 from config_loader import get_bool, get_int, get_str, load_config
-from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from dataset_subset import load_problems_from_yaml
+from minerva_prompt import STOP_STRING, build_prompt
 from reward import compute_correctness
 from verify_vllm_delta_processor import verify_processor
 from vllm_delta_processor import DeltaLogitsProcessor
@@ -66,7 +67,7 @@ def evaluate_checkpoint_hf(
     correct = 0
     total = 0
     for problem in problems:
-        prompt = f"Problem: {problem['problem']}\nAnswer:"
+        prompt = build_prompt(problem["problem"])
         ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
 
         with torch.no_grad():
@@ -74,6 +75,7 @@ def evaluate_checkpoint_hf(
                 ids, generation_config=gen_config,
                 logits_processor=LogitsProcessorList([hf_processor]),
                 pad_token_id=tokenizer.pad_token_id,
+                stop_strings=[STOP_STRING], tokenizer=tokenizer,
             )
         gen_text = tokenizer.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
         c = compute_correctness(gen_text, problem["solution"])
@@ -101,15 +103,13 @@ def main() -> None:
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
-    # Load validation problems: prefer YAML, fall back to CP_EVAL_VAL_INDICES
-    if split_yaml and Path(split_yaml).exists():
-        problems = load_problems_from_yaml(split_yaml, "valid")
-    else:
-        val_indices_str = get_str(cfg, "CP_EVAL_VAL_INDICES")
-        if not val_indices_str:
-            raise ValueError("No SPLIT_YAML_PATH and CONFIG_CP_EVAL_VAL_INDICES is empty.")
-        val_indices = parse_index_string(val_indices_str)
-        problems = load_problems("minerva_math", "test", val_indices)
+    # Load validation problems from YAML
+    if not split_yaml or not Path(split_yaml).exists():
+        raise ValueError(
+            f"SPLIT_YAML_PATH is required for checkpoint evaluation "
+            f"(got: {split_yaml!r}). It must define a 'valid' subset."
+        )
+    problems = load_problems_from_yaml(split_yaml, "valid")
 
     checkpoints = discover_checkpoints(ckpt_root, ckpt_glob)
     if not checkpoints:

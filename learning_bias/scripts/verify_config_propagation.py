@@ -32,11 +32,11 @@ def main() -> int:
             ],
         ),
         (
-            "val_curve",
+            "val_and_checkpoints",
             [
                 ("VAL_CURVE_ENABLE", get_bool, False, "val_enable"),
-                ("VAL_CURVE_SAMPLE_SIZE", get_int, 20, "val_sample_size"),
-                ("VAL_CURVE_EVAL_EVERY", get_int, 5, "val_eval_every"),
+                ("VAL_SAVE_BEST", get_bool, True, "val_save_best"),
+                ("VAL_KEEP_LAST", get_int, 0, "val_keep_last"),
             ],
         ),
         (
@@ -46,7 +46,7 @@ def main() -> int:
                 ("DEVICE", get_str, "cuda:0", "device"),
                 ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),
                 ("LM_EVAL_BATCH_SIZE", get_int, 8, "batch_size"),
-                ("OUTPUT_ROOT", get_str, "eval/outputs", "output_root"),
+                ("OUTPUT_DIR", get_str, "outputs", "output_dir"),
                 ("BASELINE_INDICES", get_str, "", "test_indices"),
                 ("MODEL_ARGS_EXTRA", get_str, "", "extra_model_args"),
                 ("DELTA_MAX_LENGTH", get_int, 512, "max_gen_toks"),
@@ -57,23 +57,26 @@ def main() -> int:
             "learn_deltas",
             [
                 ("DELTA_TAU", get_float, 1.0, "tau"),
-                ("DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE", get_int, 2, "M"),
-                ("DELTA_SAMPLED_VOCAB_SIZE", get_int, 0, "K_vocab"),
-                ("DELTA_REWARD_MODE", get_str, "correctness", "reward_mode"),
+                ("DELTA_NUM_SAMPLED_POSITIONS", get_int, 2, "num_sampled_pos"),
+                ("DELTA_NUM_CANDIDATE_TOKENS", get_int, 0, "num_candidate_tok"),
+                ("DELTA_NUM_CONTINUATIONS", get_int, 1, "M"),
+                ("REINFORCE_TEMPERATURE", get_float, 1.0, "cont_temp"),
+                ("REWARD_MODE_CORRECTNESS", get_bool, True, "reward_correctness"),
+                ("REWARD_MODE_CORRECTNESS_LENGTH", get_bool, False, "reward_corr_length"),
+                ("REWARD_LAMBDA_CORRECTNESS", get_float, 1.0, "lambda_c"),
+                ("REWARD_LAMBDA_LENGTH", get_float, 1.0, "lambda_l"),
                 ("DELTA_MAX_LENGTH", get_int, 512, "max_length"),
                 ("DELTA_SEED", get_int, 42, "seed"),
                 ("MODEL_NAME_OR_PATH", get_str, "", "model"),
                 ("DEVICE", get_str, "cuda:0", "device"),
                 ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),
-                ("DELTA_CHECKPOINT_EVERY", get_int, 50, "checkpoint_every"),
-                ("DELTA_OUTPUT_DIR", get_str, "delta/outputs", "output_dir"),
+                ("VAL_CHECKPOINT_EVERY", get_int, 50, "checkpoint_every"),
+                ("OUTPUT_DIR", get_str, "outputs", "output_dir"),
                 ("DELTA_MAX_STEPS", get_int, 1000, "max_steps"),
                 ("DELTA_RESUME_PATH", get_str, "", "resume_path"),
                 ("RUN_NAME", get_str, "", "run_name"),
                 ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
                 ("VAL_CURVE_ENABLE", get_bool, False, "val_enable"),
-                ("VAL_CURVE_SAMPLE_SIZE", get_int, 20, "val_sample_size"),
-                ("VAL_CURVE_EVAL_EVERY", get_int, 5, "val_eval_every"),
             ],
         ),
         (
@@ -81,7 +84,6 @@ def main() -> int:
             [
                 ("CP_EVAL_CHECKPOINT_ROOT", get_str, "delta/outputs", "ckpt_root"),
                 ("CP_EVAL_GLOB", get_str, "checkpoint_step_*", "ckpt_glob"),
-                ("CP_EVAL_VAL_INDICES", get_str, "", "val_indices"),
                 ("MODEL_NAME_OR_PATH", get_str, "", "model"),
                 ("DEVICE", get_str, "cuda:0", "device"),
                 ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),
@@ -99,27 +101,9 @@ def main() -> int:
                 ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),
                 ("TEST_INDICES", get_str, "", "test_indices"),
                 ("DELTA_MAX_LENGTH", get_int, 512, "max_length"),
-                ("DELTA_REWARD_MODE", get_str, "correctness", "reward_mode"),
-                ("DELTA_OUTPUT_DIR", get_str, "delta/outputs", "output_dir"),
+                ("REWARD_MODE_CORRECTNESS", get_bool, True, "reward_correctness"),
+                ("OUTPUT_DIR", get_str, "outputs", "output_dir"),
                 ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
-            ],
-        ),
-        (
-            "learn_encoder",
-            [
-                ("MODEL_NAME_OR_PATH", get_str, "", "model"),
-                ("DEVICE", get_str, "cuda:0", "device"),
-                ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),
-                ("ENCODER_PCA_ENABLE", get_bool, True, "pca_enable"),
-                ("ENCODER_PCA_DIM", get_int, 128, "pca_dim"),
-                ("DELTA_TAU", get_float, 1.0, "tau"),
-                ("DELTA_NUM_SAMPLED_TOKENS_PER_EXAMPLE", get_int, 2, "M"),
-                ("DELTA_REWARD_MODE", get_str, "correctness", "reward_mode"),
-                ("DELTA_MAX_LENGTH", get_int, 512, "max_length"),
-                ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
-                ("VAL_CURVE_ENABLE", get_bool, False, "val_enable"),
-                ("VAL_CURVE_SAMPLE_SIZE", get_int, 20, "val_sample_size"),
-                ("VAL_CURVE_EVAL_EVERY", get_int, 5, "val_eval_every"),
             ],
         ),
     ]
@@ -137,7 +121,7 @@ def main() -> int:
                     val = getter(cfg, key, default)
 
                 # Check for required-but-empty
-                if key in ("MODEL_NAME_OR_PATH", "BASELINE_INDICES", "TEST_INDICES", "CP_EVAL_VAL_INDICES"):
+                if key in ("MODEL_NAME_OR_PATH", "BASELINE_INDICES", "TEST_INDICES"):
                     if not (val if isinstance(val, str) else str(val)):
                         warnings.append(f"{script_name}: {key} is empty (may be required)")
             except Exception as e:
