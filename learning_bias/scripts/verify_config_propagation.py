@@ -71,7 +71,7 @@ def main() -> int:
                 ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),
                 ("VAL_NUM_CHECKPOINTS", get_int, 5, "num_checkpoints"),
                 ("OUTPUT_DIR", get_str, "outputs", "output_dir"),
-                ("DELTA_MAX_STEPS", get_int, 1000, "max_steps"),
+                ("DELTA_NUM_EPOCHS", get_int, 1, "num_epochs"),
                 ("DELTA_RESUME_PATH", get_str, "", "resume_path"),
                 ("RUN_NAME", get_str, "", "run_name"),
                 ("SPLIT_YAML_PATH", get_str, "", "split_yaml"),
@@ -83,6 +83,7 @@ def main() -> int:
             [
                 ("CP_EVAL_CHECKPOINT_ROOT", get_str, "delta/outputs", "ckpt_root"),
                 ("CP_EVAL_GLOB", get_str, "checkpoint_evals_*", "ckpt_glob"),
+                ("CP_EVAL_SPLIT", get_str, "valid", "eval_split"),
                 ("MODEL_NAME_OR_PATH", get_str, "", "model"),
                 ("DEVICE", get_str, "cuda:0", "device"),
                 ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),
@@ -95,6 +96,7 @@ def main() -> int:
             [
                 ("TEST_EXPLICIT_CHECKPOINT_PATH", get_str, "", "explicit_path"),
                 ("TEST_BEST_CHECKPOINT_FILE", get_str, "", "best_file"),
+                ("TEST_SPLIT", get_str, "test", "test_split"),
                 ("MODEL_NAME_OR_PATH", get_str, "", "model"),
                 ("DEVICE", get_str, "cuda:0", "device"),
                 ("TRUST_REMOTE_CODE", get_bool, True, "trust_remote_code"),

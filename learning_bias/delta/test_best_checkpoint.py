@@ -73,10 +73,12 @@ def main() -> None:
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
+    test_split = get_str(cfg, "TEST_SPLIT", "test")
+
     # Load test problems: prefer YAML, fall back to TEST_INDICES
     test_indices: list[int] | None = None
     if split_yaml and Path(split_yaml).exists():
-        problems = load_problems_from_yaml(split_yaml, "test")
+        problems = load_problems_from_yaml(split_yaml, test_split)
     else:
         test_indices_str = get_str(cfg, "TEST_INDICES")
         if not test_indices_str:

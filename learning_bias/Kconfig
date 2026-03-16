@@ -2,58 +2,45 @@ mainmenu "Evaluation / Delta Learning"
 
 menu "General"
 
-config WORKFLOW_ENABLE
-    bool "Enable learning-bias workflow"
-    default y
-    help
-      Master switch for the entire learning-bias workflow.
-
 config MODEL_NAME_OR_PATH
     string "Model name or HuggingFace path"
     default "meta-llama/Meta-Llama-3-8B-Instruct"
-    depends on WORKFLOW_ENABLE
     help
       HuggingFace model identifier or local path.
 
 config MODEL_BACKEND
     string "Model backend"
     default "hf"
-    depends on WORKFLOW_ENABLE
     help
       Backend for lm-eval. Typically "hf" or "vllm".
 
 config DEVICE
     string "Device"
     default "cuda:0"
-    depends on WORKFLOW_ENABLE
     help
       PyTorch device string, e.g. "cuda:0", "cpu".
 
 config TRUST_REMOTE_CODE
     bool "Trust remote code"
     default y
-    depends on WORKFLOW_ENABLE
     help
       Pass trust_remote_code=True to transformers / lm-eval.
 
 config APPLY_CHAT_TEMPLATE
     bool "Apply chat template"
     default y
-    depends on WORKFLOW_ENABLE
     help
       Apply the tokenizer chat template when formatting prompts.
 
 config MODEL_ARGS_EXTRA
     string "Extra model_args for lm-eval"
     default ""
-    depends on WORKFLOW_ENABLE
     help
       Additional comma-separated key=value pairs appended to --model_args.
 
 config OUTPUT_DIR
     string "Output directory"
     default "outputs"
-    depends on WORKFLOW_ENABLE
     help
       Root directory for all outputs. Each script creates its own
       subdirectory (learn_deltas_<ts>/, reinforce_<ts>/, baseline/,
@@ -62,14 +49,12 @@ config OUTPUT_DIR
 config RUN_NAME
     string "Run name (optional)"
     default ""
-    depends on WORKFLOW_ENABLE
     help
       Human-readable name for this run. Used in output directory paths.
 
 config VLLM_VERSION_PIN
     string "Pinned vLLM version"
     default "0.6.3"
-    depends on WORKFLOW_ENABLE
     help
       The exact vLLM version validated for the logits-processor path.
       Changing this requires re-validating the processor adapter.
@@ -77,7 +62,6 @@ config VLLM_VERSION_PIN
 config VLLM_ENABLE_DELTA_PROCESSOR
     bool "Enable vLLM delta logits processor"
     default y
-    depends on WORKFLOW_ENABLE
     help
       Compile learned deltas into a vLLM logits processor for eval/test.
 
@@ -91,26 +75,22 @@ config VLLM_DELTA_PROCESSOR_MODE
 config VLLM_GPU_MEMORY_UTILIZATION
     string "vLLM GPU memory utilization"
     default "0.90"
-    depends on WORKFLOW_ENABLE
     help
       Fraction of GPU memory for vLLM (0.0 to 1.0).
 
 config VLLM_MAX_MODEL_LEN
     int "vLLM max model length (0 = auto)"
     default 0
-    depends on WORKFLOW_ENABLE
     help
       Optional override for vLLM max_model_len. 0 means auto.
 
 config VLLM_EXTRA_ARGS
     string "Extra vLLM arguments"
     default ""
-    depends on WORKFLOW_ENABLE
 
 config SPLIT_YAML_PATH
     string "Split YAML path"
     default "train_valid_test.yaml"
-    depends on WORKFLOW_ENABLE
     help
       Path to a YAML file defining train/valid/test subsets.
       Each entry is <hf_split>:<index> or <hf_split>:<start>-<end>.
@@ -119,7 +99,6 @@ config SPLIT_YAML_PATH
 endmenu
 
 menu "LM Eval"
-    depends on WORKFLOW_ENABLE
 
 config LM_EVAL_TASK
     string "lm-eval task"
@@ -150,7 +129,6 @@ config LM_EVAL_LOG_SAMPLES
 endmenu
 
 menu "Baseline Evaluation"
-    depends on WORKFLOW_ENABLE
 
 config BASELINE_INDICES
     string "Test indices for baseline (comma-separated, 0-based)"
@@ -165,7 +143,6 @@ config BASELINE_INDICES
 endmenu
 
 menu "Deltas Training"
-    depends on WORKFLOW_ENABLE
 
 choice
     prompt "Learning method"
@@ -268,9 +245,9 @@ config DELTA_SEED
     int "Random seed"
     default 42
 
-config DELTA_MAX_STEPS
-    int "Max optimization steps"
-    default 1000
+config DELTA_NUM_EPOCHS
+    int "Number of training epochs"
+    default 1
 
 config DELTA_RESUME_PATH
     string "Resume state path (*_state.pt)"
@@ -368,7 +345,6 @@ endmenu
 endmenu
 
 menu "Deltas Model Class"
-    depends on WORKFLOW_ENABLE
 
 config RAW_VECTOR_ENABLE
     bool "Raw vector (per-token delta)"
@@ -555,7 +531,6 @@ endmenu
 endmenu
 
 menu "Validation & Checkpoints"
-    depends on WORKFLOW_ENABLE
 
 config VAL_NUM_CHECKPOINTS
     int "Total number of checkpoints to save during training"
@@ -635,7 +610,6 @@ config CP_EVAL_GLOB
 endmenu
 
 menu "Test Evaluation"
-    depends on WORKFLOW_ENABLE
 
 config TEST_ENABLE
     bool "Enable test evaluation"

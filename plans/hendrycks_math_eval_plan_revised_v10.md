@@ -326,7 +326,6 @@ Evaluation / Delta Learning  --->
 
 Add symbols like:
 
-- `CONFIG_WORKFLOW_ENABLE` (bool)
 - `CONFIG_MODEL_NAME_OR_PATH` (string)
 - `CONFIG_MODEL_BACKEND` (string, default `hf`)
 - `CONFIG_DEVICE` (string, default `cuda:0`)
@@ -1193,7 +1192,6 @@ It should include reasonable defaults for:
 A sample shape would be:
 
 ```text
-CONFIG_WORKFLOW_ENABLE=y
 CONFIG_MODEL_NAME_OR_PATH="meta-llama/Meta-Llama-3-8B-Instruct"
 CONFIG_MODEL_BACKEND="hf"
 CONFIG_DEVICE="cuda:0"
