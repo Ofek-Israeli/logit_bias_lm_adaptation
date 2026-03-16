@@ -45,8 +45,8 @@ def resolve_checkpoint(cfg: dict) -> Path:
     best_file = get_str(cfg, "TEST_BEST_CHECKPOINT_FILE", "")
     if not best_file:
         raise ValueError(
-            "Neither CONFIG_TEST_EXPLICIT_CHECKPOINT_PATH nor "
-            "CONFIG_TEST_BEST_CHECKPOINT_FILE is set."
+            "Neither TEST_EXPLICIT_CHECKPOINT_PATH nor "
+            "TEST_BEST_CHECKPOINT_FILE is set."
         )
 
     bf = Path(best_file)
@@ -74,12 +74,13 @@ def main() -> None:
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
     # Load test problems: prefer YAML, fall back to TEST_INDICES
+    test_indices: list[int] | None = None
     if split_yaml and Path(split_yaml).exists():
         problems = load_problems_from_yaml(split_yaml, "test")
     else:
         test_indices_str = get_str(cfg, "TEST_INDICES")
         if not test_indices_str:
-            raise ValueError("No SPLIT_YAML_PATH and CONFIG_TEST_INDICES is empty.")
+            raise ValueError("No SPLIT_YAML_PATH and TEST_INDICES is empty.")
         test_indices = parse_index_string(test_indices_str)
         problems = load_problems("minerva_math", "test", test_indices)
 
@@ -93,6 +94,9 @@ def main() -> None:
 
     processor = DeltaLogitsProcessor.from_checkpoint(cp_path, model_name, vocab_size)
 
+    ckpt_data = torch.load(str(cp_path), map_location="cpu", weights_only=False)
+    has_logz = isinstance(ckpt_data, dict) and "delta_logz" in ckpt_data
+
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir) / "test_eval" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -104,8 +108,9 @@ def main() -> None:
 
     log.info(f"Testing on {len(problems)} examples")
 
-    with open(out_dir / "resolved_test_indices.json", "w") as f:
-        json.dump(test_indices, f)
+    if test_indices is not None:
+        with open(out_dir / "resolved_test_indices.json", "w") as f:
+            json.dump(test_indices, f)
     with open(out_dir / "checkpoint_used.txt", "w") as f:
         f.write(str(cp_path))
 
@@ -159,8 +164,37 @@ def main() -> None:
         "reward_mode": reward_mode,
         "max_length": max_length,
         "checkpoint": str(cp_path),
-        "test_indices": test_indices,
     }
+
+    if has_logz:
+        logz_delta = ckpt_data["delta_logz"]
+        if not isinstance(logz_delta, torch.Tensor):
+            logz_delta = torch.tensor(logz_delta)
+        hf_proc_logz = BiasLogitsProcessor(logz_delta.float().to(device))
+
+        logz_correct = 0
+        logz_total_reward = 0.0
+        for problem in problems:
+            prompt = build_prompt(problem["problem"])
+            ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
+            with torch.no_grad():
+                out = model.generate(
+                    ids, generation_config=gen_config,
+                    logits_processor=LogitsProcessorList([hf_proc_logz]),
+                    pad_token_id=tokenizer.pad_token_id,
+                    stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                )
+            gen_ids_lz = out[0, ids.shape[1]:]
+            gen_text_lz = tokenizer.decode(gen_ids_lz, skip_special_tokens=True)
+            num_tok_lz = gen_ids_lz.shape[0]
+            c_lz = compute_correctness(gen_text_lz, problem["solution"])
+            r_lz = compute_reward(gen_text_lz, problem["solution"], reward_mode, max_length, num_tok_lz, lambda_c, lambda_l)
+            logz_correct += c_lz
+            logz_total_reward += r_lz
+        metrics["exact_match_logz"] = logz_correct / max(n, 1)
+        metrics["correct_logz"] = logz_correct
+        metrics["mean_reward_logz"] = logz_total_reward / max(n, 1)
+        log.info(f"logZ: exact_match={metrics['exact_match_logz']:.4f} ({int(logz_correct)}/{n})")
 
     with open(out_dir / "metrics.json", "w") as f:
         json.dump(metrics, f, indent=2, default=str)
@@ -173,6 +207,7 @@ def main() -> None:
         "model_name": model_name,
         "checkpoint": str(cp_path),
         "test_indices": test_indices,
+        "split_yaml": split_yaml,
         "reward_mode": reward_mode,
         "max_length": max_length,
         "timestamp": timestamp,
@@ -180,9 +215,12 @@ def main() -> None:
 
     print(f"\n=== Test Evaluation ===")
     print(f"Checkpoint: {cp_path}")
-    print(f"Test indices: {test_indices}")
+    print(f"Test problems: {n} (indices={test_indices})" if test_indices else f"Test problems: {n} (from split YAML)")
     print(f"Exact match: {metrics['exact_match']:.4f} ({int(correct)}/{n})")
     print(f"Mean reward: {metrics['mean_reward']:.4f}")
+    if has_logz:
+        print(f"Exact match (logZ): {metrics['exact_match_logz']:.4f} ({int(metrics['correct_logz'])}/{n})")
+        print(f"Mean reward (logZ): {metrics['mean_reward_logz']:.4f}")
     print(f"Artifacts: {out_dir}")
 
 

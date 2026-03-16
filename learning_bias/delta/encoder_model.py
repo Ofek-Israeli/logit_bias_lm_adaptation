@@ -46,6 +46,15 @@ class TokenBiasFFN(nn.Module):
 
         layers.append(nn.Linear(prev_dim, 1))
         self.net = nn.Sequential(*layers)
+        self._init_zeros()
+
+    def _init_zeros(self) -> None:
+        """Initialize all weights and biases to zero so the FFN starts as the identity-to-zero map."""
+        for m in self.net:
+            if isinstance(m, nn.Linear):
+                nn.init.zeros_(m.weight)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """x: [..., input_dim] -> [..., 1]"""

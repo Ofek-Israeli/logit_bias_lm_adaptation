@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Evaluate ALL discovered checkpoints on the configured validation subset.
 
-Compiles each checkpoint into a vLLM logits processor, verifies it, evaluates
-via lm_eval.simple_evaluate(), and writes a ranked summary + best_checkpoint.txt.
+Compiles each checkpoint into a logits processor, verifies it, evaluates
+using the same 4-shot prompt as training (minerva_prompt.build_prompt),
+and writes a ranked summary + best_checkpoint.txt.
 """
 
 from __future__ import annotations
@@ -96,7 +97,7 @@ def main() -> None:
     cfg = load_config()
 
     ckpt_root = get_str(cfg, "CP_EVAL_CHECKPOINT_ROOT", "delta/outputs")
-    ckpt_glob = get_str(cfg, "CP_EVAL_GLOB", "checkpoint_step_*.pt")
+    ckpt_glob = get_str(cfg, "CP_EVAL_GLOB", "checkpoint_evals_*")
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     device = get_str(cfg, "DEVICE", "cuda:0")
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
@@ -123,6 +124,11 @@ def main() -> None:
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
     vocab_size = tokenizer.vocab_size
+
+    val_indices = [
+        {"hf_split": p.get("hf_split", "test"), "index": p["index"]}
+        for p in problems
+    ]
 
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(ckpt_root) / "checkpoint_eval" / timestamp
@@ -155,6 +161,45 @@ def main() -> None:
         )
         metrics["checkpoint"] = str(cp)
         metrics["step"] = step
+
+        ckpt_data = torch.load(str(cp), map_location="cpu", weights_only=False)
+        if isinstance(ckpt_data, dict) and "delta_logz" in ckpt_data:
+            from reinforce_common import BiasLogitsProcessor
+            from transformers import AutoModelForCausalLM, GenerationConfig, LogitsProcessorList
+
+            logz_delta = ckpt_data["delta_logz"]
+            if not isinstance(logz_delta, torch.Tensor):
+                logz_delta = torch.tensor(logz_delta)
+            logz_proc = DeltaLogitsProcessor(logz_delta.float())
+
+            logz_model = AutoModelForCausalLM.from_pretrained(
+                model_name, trust_remote_code=trust_remote,
+                torch_dtype=torch.float16, device_map=device,
+            )
+            logz_model.eval()
+            hf_logz_proc = BiasLogitsProcessor(logz_proc.delta.to(device))
+            gen_cfg = GenerationConfig(max_new_tokens=max_length, do_sample=False)
+            logz_correct = 0
+            logz_total = 0
+            for problem in problems:
+                prompt = build_prompt(problem["problem"])
+                ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
+                with torch.no_grad():
+                    out = logz_model.generate(
+                        ids, generation_config=gen_cfg,
+                        logits_processor=LogitsProcessorList([hf_logz_proc]),
+                        pad_token_id=tokenizer.pad_token_id,
+                        stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                    )
+                gen_text = tokenizer.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
+                logz_correct += compute_correctness(gen_text, problem["solution"])
+                logz_total += 1
+            del logz_model
+            torch.cuda.empty_cache()
+            metrics["exact_match_logz"] = logz_correct / max(logz_total, 1)
+            metrics["correct_logz"] = logz_correct
+            log.info(f"  logZ: exact_match={metrics['exact_match_logz']:.4f}")
+
         rows.append(metrics)
 
     df = pd.DataFrame(rows)

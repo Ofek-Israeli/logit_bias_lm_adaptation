@@ -19,6 +19,7 @@ def save_checkpoint(
     delta: torch.Tensor | np.ndarray,
     metadata: dict,
     optimizer_state: dict | None = None,
+    delta_logz: torch.Tensor | np.ndarray | None = None,
 ) -> Path:
     """Save a checkpoint: .pt for full state, .safetensors for delta only."""
     path = Path(path)
@@ -35,10 +36,18 @@ def save_checkpoint(
     if optimizer_state is not None:
         payload["optimizer_state"] = optimizer_state
 
+    st_tensors = {"delta": delta.contiguous()}
+
+    if delta_logz is not None:
+        if isinstance(delta_logz, np.ndarray):
+            delta_logz = torch.from_numpy(delta_logz)
+        payload["delta_logz"] = delta_logz
+        st_tensors["delta_logz"] = delta_logz.contiguous()
+
     torch.save(payload, path)
 
     st_path = path.with_suffix(".safetensors")
-    st_save_file({"delta": delta.contiguous()}, str(st_path))
+    st_save_file(st_tensors, str(st_path))
 
     return path
 
@@ -54,22 +63,44 @@ def load_delta_safetensors(path: str | Path) -> torch.Tensor:
     return tensors["delta"]
 
 
-def extract_step(filename: str) -> int | None:
-    """Extract step number from a checkpoint filename like checkpoint_step_000050.pt."""
-    m = re.search(r"checkpoint_step_(\d+)", filename)
+def extract_checkpoint_number(filename: str) -> int | None:
+    """Extract the numeric key from a checkpoint filename.
+
+    Supports checkpoint_evals_NNNNNNNN.pt, checkpoint_step_NNNNNN.pt,
+    and checkpoint_epoch_NNNN.pt.
+    """
+    m = re.search(r"checkpoint_(?:evals|step|epoch)_(\d+)", filename)
     return int(m.group(1)) if m else None
+
+
+# Keep old name as alias for external callers
+extract_step = extract_checkpoint_number
+
+
+_VARIANT_SUFFIXES = ("_beta", "_raw", "_ffn", "_ffn_logz", "_cluster", "_state")
 
 
 def discover_checkpoints(
     root: str | Path,
-    glob_pattern: str = "checkpoint_step_*.pt",
+    glob_pattern: str = "checkpoint_evals_*",
 ) -> list[Path]:
-    """Find and sort checkpoints by step number."""
+    """Find and sort *main* checkpoints by their numeric key.
+
+    Variant files (e.g. _beta.pt, _raw.pt, _ffn.pt, _cluster.pt, _state.pt)
+    are filtered out so that only the primary checkpoint per step is returned.
+    """
     root = Path(root)
     if not root.exists():
         return []
-    found = list(root.rglob(glob_pattern))
-    found.sort(key=lambda p: extract_step(p.name) or 0)
+    found = []
+    for p in root.rglob(glob_pattern):
+        if p.suffix != ".pt":
+            continue
+        stem = p.stem
+        if any(stem.endswith(s) for s in _VARIANT_SUFFIXES):
+            continue
+        found.append(p)
+    found.sort(key=lambda p: extract_checkpoint_number(p.name) or 0)
     return found
 
 
@@ -79,34 +110,61 @@ def write_manifest(checkpoints: list[Path], manifest_path: str | Path) -> None:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     with jsonlines.open(str(manifest_path), mode="w") as writer:
         for cp in checkpoints:
-            step = extract_step(cp.name)
+            num = extract_checkpoint_number(cp.name)
             writer.write(
                 {
                     "path": str(cp),
-                    "step": step,
+                    "checkpoint_number": num,
                     "filename": cp.name,
                 }
             )
 
 
 def prune_checkpoints(ckpt_dir: str | Path, keep_last: int) -> None:
-    """Delete old periodic checkpoints, keeping only the most recent `keep_last`.
+    """Delete old periodic checkpoint *groups*, keeping the most recent `keep_last`.
 
-    Files named checkpoint_best.pt and checkpoint_final.pt are never pruned.
+    A checkpoint group is all files sharing the same checkpoint number (e.g.
+    checkpoint_evals_00000008.pt, _beta.pt, _raw.pt, _ffn.pt, .safetensors).
+    Files named checkpoint_best* and checkpoint_final* are never pruned.
     """
     if keep_last <= 0:
         return
     ckpt_dir = Path(ckpt_dir)
-    periodic = sorted(
-        [p for p in ckpt_dir.glob("checkpoint_step_*.pt")
-         if "best" not in p.name and "final" not in p.name],
-        key=lambda p: extract_step(p.name) or 0,
-    )
-    to_delete = periodic[:-keep_last] if len(periodic) > keep_last else []
-    for p in to_delete:
-        p.unlink(missing_ok=True)
-        st = p.with_suffix(".safetensors")
-        st.unlink(missing_ok=True)
+
+    groups: dict[int, list[Path]] = {}
+    for pattern in ("checkpoint_evals_*.pt", "checkpoint_step_*.pt", "checkpoint_epoch_*.pt"):
+        for p in ckpt_dir.glob(pattern):
+            if "best" in p.name or "final" in p.name:
+                continue
+            num = extract_checkpoint_number(p.name)
+            if num is not None:
+                groups.setdefault(num, []).append(p)
+                st = p.with_suffix(".safetensors")
+                if st.exists() and st not in groups[num]:
+                    groups[num].append(st)
+
+    sorted_nums = sorted(groups.keys())
+    nums_to_delete = sorted_nums[:-keep_last] if len(sorted_nums) > keep_last else []
+    for num in nums_to_delete:
+        for p in groups[num]:
+            p.unlink(missing_ok=True)
+
+
+def compute_checkpoint_schedule(total_planned_evals: int, num_checkpoints: int) -> list[int]:
+    """Return a list of evenly-spaced cumulative-eval thresholds.
+
+    The last threshold always equals ``total_planned_evals`` so the final
+    state is always checkpointed.  Returns an empty list when
+    ``num_checkpoints <= 0``.
+    """
+    if num_checkpoints <= 0:
+        return []
+    if num_checkpoints == 1:
+        return [total_planned_evals]
+    interval = total_planned_evals / num_checkpoints
+    thresholds = [round(interval * (i + 1)) for i in range(num_checkpoints)]
+    thresholds[-1] = total_planned_evals
+    return thresholds
 
 
 def save_metadata(path: str | Path, metadata: dict) -> None:

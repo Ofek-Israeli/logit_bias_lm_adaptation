@@ -15,6 +15,7 @@ numpy
 scikit-learn
 joblib
 safetensors
+sentence-transformers
 # minerva_math requires these (also via pip install -e ".[math]" from parent):
 sympy>=1.12
 antlr4-python3-runtime==4.11

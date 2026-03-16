@@ -164,56 +164,34 @@ config BASELINE_INDICES
 
 endmenu
 
-menu "Delta Learning"
+menu "Deltas Training"
     depends on WORKFLOW_ENABLE
 
-config DELTA_ENABLE
-    bool "Enable delta learning"
-    default y
-
-config DELTA_METHOD
-    string "Optimization method"
-    default "mc_estimate"
-    depends on DELTA_ENABLE
+choice
+    prompt "Learning method"
+    default LEARN_DELTAS
     help
-      Method for delta estimation, e.g. mc_estimate, spsa.
+      Which optimisation algorithm to use for learning token biases.
 
-config DELTA_TASK
-    string "Task for delta learning"
-    default "minerva_math"
-    depends on DELTA_ENABLE
-
-config DELTA_SPLIT
-    string "Dataset split"
-    default "test"
-    depends on DELTA_ENABLE
-
-config DELTA_MAX_STEPS
-    int "Max optimization steps"
-    default 1000
-    depends on DELTA_ENABLE
-
-config DELTA_SEED
-    int "Random seed"
-    default 42
-    depends on DELTA_ENABLE
-
-config DELTA_LR
-    string "Learning rate"
-    default "0.01"
-    depends on DELTA_ENABLE
+config LEARN_DELTAS
+    bool "learn-deltas (Monte Carlo estimation)"
     help
-      Learning rate (float-like string).
+      Full-vocabulary MC estimator: for each candidate token, force it
+      and score the continuation. Run via make learn-deltas.
 
-config DELTA_INIT_VALUE
-    string "Initial delta value"
-    default "0.0"
-    depends on DELTA_ENABLE
+config REINFORCE_DELTAS
+    bool "reinforce-deltas (REINFORCE gradient ascent)"
+    help
+      Policy-gradient (REINFORCE) over sampled trajectories.
+      Run via make reinforce-deltas.
+
+endchoice
+
+menu "Shared Options"
 
 choice
     prompt "Reward mode"
     default REWARD_MODE_CORRECTNESS
-    depends on DELTA_ENABLE
     help
       Controls the reward inside Q(h,a) := E[r(y)|h,a].
 
@@ -243,17 +221,20 @@ config REWARD_LAMBDA_LENGTH
     help
       Weight for the length penalty term in the reward formula.
 
+endmenu
+
+menu "learn-deltas"
+    depends on LEARN_DELTAS
+
 config DELTA_TAU
     string "Tau (temperature scaling)"
     default "1.0"
-    depends on DELTA_ENABLE
     help
       The tau in the (1/tau) scaling of the token-wise estimate.
 
 config DELTA_NUM_SAMPLED_POSITIONS
     int "Positions subsampled per trajectory (0 = all)"
     default 2
-    depends on DELTA_ENABLE
     help
       Number of decoding positions |S_i| to subsample from each
       trajectory T_i. Set to 0 to visit all positions (exact mode).
@@ -263,7 +244,6 @@ config DELTA_NUM_SAMPLED_POSITIONS
 config DELTA_NUM_CANDIDATE_TOKENS
     int "Candidate tokens forced per position (0 = all)"
     default 0
-    depends on DELTA_ENABLE
     help
       Number of candidate vocabulary tokens to force at each
       sampled position. Set to 0 to evaluate all tokens (expensive).
@@ -272,55 +252,143 @@ config DELTA_NUM_CANDIDATE_TOKENS
 config DELTA_NUM_CONTINUATIONS
     int "M: continuations per (position, token)"
     default 1
-    depends on DELTA_ENABLE
     help
       Number of independent stochastic continuations sampled after
       forcing each candidate token at each position. Rewards are
       averaged over these M samples to estimate Q(h,a).
-      Continuations always use do_sample=True with the configured
-      continuation temperature, even when M=1.
 
 config DELTA_MAX_LENGTH
     int "Max generation length"
     default 512
-    depends on DELTA_ENABLE
     help
       Used both as the LLM max output token cap and as the
       max_length denominator in "correctness - length/max_length".
 
+config DELTA_SEED
+    int "Random seed"
+    default 42
+
+config DELTA_MAX_STEPS
+    int "Max optimization steps"
+    default 1000
+
 config DELTA_RESUME_PATH
     string "Resume state path (*_state.pt)"
     default ""
-    depends on DELTA_ENABLE
     help
       Path to a _state.pt file saved alongside a checkpoint.
       Restores the full estimator state: numerator accumulator,
       total_T, visited mask, and step counter. The loop resumes
       from the next step after the checkpoint.
 
-config DELTA_TRAIN_LIMIT
-    string "Training limit (debug)"
-    default ""
-    depends on DELTA_ENABLE
+config DELTA_LOGZ_ENABLE
+    bool "Also compute direct logZ bias estimator"
+    default n
+    help
+      When enabled, the learn-deltas script computes a second bias
+      estimator alongside the standard Q/tau estimator.  For each
+      (context, token) and M continuations with rewards r_1..r_M,
+      the standard estimator accumulates (1/M)*sum(r_m) and then
+      scales by 1/tau.  The logZ estimator instead accumulates
+      log((1/M)*sum(exp(r_m/tau))).  Both bias vectors are saved in
+      every checkpoint and (if validation is enabled) evaluated in
+      parallel.  This option reuses the same continuations, reward
+      mode, and tau already configured; no extra rollouts are needed.
 
 endmenu
 
-menu "Encoder Learning"
+menu "reinforce-deltas"
+    depends on REINFORCE_DELTAS
+
+config REINFORCE_NUM_TRAJECTORIES
+    int "N: trajectories per prompt"
+    default 4
+    help
+      Number of sampled trajectories per prompt.
+
+config REINFORCE_LR
+    string "Learning rate (eta)"
+    default "0.001"
+    help
+      Gradient-ascent step size.
+
+config REINFORCE_BATCH_SIZE
+    int "B: prompt batch size"
+    default 1
+    help
+      Number of prompts per gradient step.
+
+config REINFORCE_NUM_EPOCHS
+    int "Number of training epochs"
+    default 1
+
+config REINFORCE_MAX_GEN_TOKENS
+    int "Max generated tokens per trajectory"
+    default 256
+
+config REINFORCE_TEMPERATURE
+    string "Sampling temperature"
+    default "1.0"
+
+config REINFORCE_TOP_P
+    string "Top-p sampling"
+    default "1.0"
+
+config REINFORCE_TOP_K
+    int "Top-k sampling (0 = disabled)"
+    default 0
+
+config REINFORCE_SEED
+    int "Random seed"
+    default 42
+
+config REINFORCE_DELTAS_INIT
+    string "Delta initialization"
+    default "zeros"
+    help
+      How to initialize the REINFORCE delta vector:
+      "zeros", "from_file", or "random_small_init".
+
+config REINFORCE_PLOT_ENABLE
+    bool "Enable training plots"
+    default y
+
+config REINFORCE_PLOT_DIR
+    string "Plot output directory"
+    default "plots"
+    depends on REINFORCE_PLOT_ENABLE
+
+config REINFORCE_PDFLATEX_BIN
+    string "pdflatex binary path"
+    default "pdflatex"
+    depends on REINFORCE_PLOT_ENABLE
+
+endmenu
+
+endmenu
+
+menu "Deltas Model Class"
     depends on WORKFLOW_ENABLE
 
+config RAW_VECTOR_ENABLE
+    bool "Raw vector (per-token delta)"
+    default y
+    help
+      Each vocabulary token gets its own independent delta parameter.
+      This is the base model class and is typically always enabled.
+      Disabling it means only FFN and/or cluster-tied deltas are
+      computed and validated (the raw per-token accumulator still runs
+      internally since FFN and cluster both derive from it, but raw
+      deltas will not be checkpointed or validated on their own).
+
+menu "FFN (PCA + FFN)"
+
 config ENCODER_ENABLE
-    bool "Enable encoder learning"
+    bool "Enable FFN (PCA + FFN)"
     default n
-
-config ENCODER_TASK
-    string "Task"
-    default "minerva_math"
-    depends on ENCODER_ENABLE
-
-config ENCODER_SPLIT
-    string "Dataset split"
-    default "test"
-    depends on ENCODER_ENABLE
+    help
+      Train a PCA+FFN at each checkpoint to predict deltas from
+      token embeddings. Adds FFN-delta validation alongside raw deltas.
 
 config ENCODER_USE_MODEL_EMBEDDINGS
     bool "Extract embeddings from target LLM"
@@ -391,21 +459,6 @@ config ENCODER_WEIGHT_DECAY
     default "0.0"
     depends on ENCODER_ENABLE
 
-config ENCODER_SEED
-    int "Random seed"
-    default 42
-    depends on ENCODER_ENABLE
-
-config ENCODER_RESUME_PATH
-    string "Resume path"
-    default ""
-    depends on ENCODER_ENABLE
-
-config ENCODER_OUTPUT_DIR
-    string "Output directory"
-    default "delta/outputs"
-    depends on ENCODER_ENABLE
-
 config ENCODER_CONVERGENCE_THRESHOLD
     string "Convergence threshold for FFN training"
     default "1e-6"
@@ -421,91 +474,81 @@ config ENCODER_MAX_EPOCHS
     help
       Safety cap on FFN training iterations at each checkpoint.
 
-config ENCODER_TRAIN_LIMIT
-    string "Training limit (debug)"
-    default ""
-    depends on ENCODER_ENABLE
-
 endmenu
 
-menu "REINFORCE"
-    depends on WORKFLOW_ENABLE
+menu "Cluster-tied vector (beta[K])"
 
-config REINFORCE_ENABLE
-    bool "Enable REINFORCE learning"
+config CLUSTER_TIED
+    bool "Enable cluster-tied vector"
     default n
-
-menu "Shared REINFORCE Settings"
-    depends on REINFORCE_ENABLE
-
-config REINFORCE_NUM_TRAJECTORIES
-    int "N: trajectories per prompt"
-    default 4
     help
-      Number of sampled trajectories per prompt in REINFORCE estimators.
+      Also aggregate the raw per-token estimates into one parameter
+      per cluster. Used by both learn-deltas and reinforce-deltas.
+      Requires a precomputed token_to_cluster.npy from make build-clusters.
 
-config REINFORCE_LR
-    string "Learning rate (eta)"
-    default "0.001"
+config CLUSTER_MAP_PATH
+    string "Path to token_to_cluster.npy"
+    default ""
+    depends on CLUSTER_TIED
     help
-      Gradient-ascent step size.
+      Path to the .npy file mapping token_id -> cluster_id.
+      Produced by make build-clusters.
 
-config REINFORCE_BATCH_SIZE
-    int "B: prompt batch size"
-    default 1
+config CLUSTER_EMBEDDING_MODEL
+    string "Embedding model for clustering"
+    default "sentence-transformers/all-mpnet-base-v2"
+    depends on CLUSTER_TIED
     help
-      Number of prompts per REINFORCE gradient step.
+      Sentence-transformers model used to embed whitespace-split strings
+      and tokenizer tokens for KMeans clustering.
 
-config REINFORCE_NUM_STEPS
-    int "Number of training steps"
-    default 100
-
-config REINFORCE_MAX_GEN_TOKENS
-    int "Max generated tokens per trajectory"
+config CLUSTER_K
+    int "Number of clusters (K)"
     default 256
-
-config REINFORCE_TEMPERATURE
-    string "Sampling temperature"
-    default "1.0"
-
-config REINFORCE_TOP_P
-    string "Top-p sampling"
-    default "1.0"
-
-config REINFORCE_TOP_K
-    int "Top-k sampling (0 = disabled)"
-    default 0
-
-config REINFORCE_SEED
-    int "Random seed"
-    default 42
-
-
-config REINFORCE_PLOT_ENABLE
-    bool "Enable training plots"
-    default y
-
-config REINFORCE_PLOT_DIR
-    string "Plot output directory"
-    default "plots"
-    depends on REINFORCE_PLOT_ENABLE
-
-config REINFORCE_PDFLATEX_BIN
-    string "pdflatex binary path"
-    default "pdflatex"
-    depends on REINFORCE_PLOT_ENABLE
-
-endmenu
-
-menu "REINFORCE Deltas"
-    depends on REINFORCE_ENABLE
-
-config REINFORCE_DELTAS_INIT
-    string "Delta initialization"
-    default "zeros"
+    depends on CLUSTER_TIED
     help
-      How to initialize the REINFORCE delta vector:
-      "zeros", "from_file", or "random_small_init".
+      Number of KMeans clusters. Each cluster gets one shared bias
+      parameter in cluster-tied training.
+
+config CLUSTER_SEED
+    int "Random seed for KMeans"
+    default 42
+    depends on CLUSTER_TIED
+
+config CLUSTER_NORMALIZE
+    bool "L2-normalize embeddings before KMeans"
+    default y
+    depends on CLUSTER_TIED
+    help
+      Normalize embedding vectors to unit length before running KMeans.
+
+config CLUSTER_GEN_BATCH_SIZE
+    int "Batch size for answer generation"
+    default 8
+    depends on CLUSTER_TIED
+
+config CLUSTER_EMBED_BATCH_SIZE
+    int "Batch size for embedding"
+    default 256
+    depends on CLUSTER_TIED
+
+config CLUSTER_MAX_SAMPLES
+    int "Max cluster problems (0 = all)"
+    default 0
+    depends on CLUSTER_TIED
+    help
+      Limit the number of cluster-set problems to generate answers for.
+      0 means use all problems in the cluster subset.
+
+config CLUSTER_OUTPUT_DIR
+    string "Cluster output directory (empty = OUTPUT_DIR/clusters)"
+    default ""
+    depends on CLUSTER_TIED
+    help
+      Directory where make build-clusters writes its artifacts
+      (token_to_cluster.npy, kmeans_model.pkl, etc.).
+      Each run creates a timestamped subdirectory under this path.
+      Leave empty to default to <OUTPUT_DIR>/clusters.
 
 endmenu
 
@@ -514,14 +557,16 @@ endmenu
 menu "Validation & Checkpoints"
     depends on WORKFLOW_ENABLE
 
-config VAL_CHECKPOINT_EVERY
-    int "Checkpoint every N steps/epochs"
-    default 50
+config VAL_NUM_CHECKPOINTS
+    int "Total number of checkpoints to save during training"
+    default 5
     help
-      How often to save a periodic checkpoint during learning.
-      For delta/REINFORCE scripts this counts steps; for the
-      encoder script it counts epochs. Validation evaluation
-      (if enabled) runs at every checkpoint.
+      The total number of periodic checkpoints (and optional validation
+      evaluations) to produce during a training run.  The system computes
+      the upper bound on total reward evaluations from the training config
+      and distributes checkpoints evenly across that range.  The final
+      checkpoint is always included.  Set to 0 to disable periodic
+      checkpointing (only checkpoint_final.pt is saved).
 
 config VAL_CURVE_ENABLE
     bool "Enable validation evaluation during learning"
@@ -572,11 +617,6 @@ config CP_EVAL_BATCH_SIZE
     default 1
     depends on CP_EVAL_ENABLE
 
-config CP_EVAL_NUM_FEWSHOT
-    int "Checkpoint eval few-shot count"
-    default 0
-    depends on CP_EVAL_ENABLE
-
 config CP_EVAL_LOG_SAMPLES
     bool "Checkpoint eval log samples"
     default y
@@ -589,7 +629,7 @@ config CP_EVAL_CHECKPOINT_ROOT
 
 config CP_EVAL_GLOB
     string "Checkpoint glob pattern"
-    default "checkpoint_step_*"
+    default "checkpoint_evals_*"
     depends on CP_EVAL_ENABLE
 
 endmenu
@@ -614,11 +654,6 @@ config TEST_SPLIT
 config TEST_BATCH_SIZE
     int "Batch size"
     default 1
-    depends on TEST_ENABLE
-
-config TEST_NUM_FEWSHOT
-    int "Few-shot count"
-    default 0
     depends on TEST_ENABLE
 
 config TEST_LOG_SAMPLES

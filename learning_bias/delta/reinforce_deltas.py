@@ -27,7 +27,7 @@ from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
-from checkpoint_utils import prune_checkpoints, save_checkpoint, save_metadata
+from checkpoint_utils import compute_checkpoint_schedule, prune_checkpoints, save_checkpoint, save_metadata
 from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import build_prompt
@@ -46,7 +46,7 @@ def main() -> None:
     N_traj = get_int(cfg, "REINFORCE_NUM_TRAJECTORIES", 4)
     lr = get_float(cfg, "REINFORCE_LR", 0.001)
     B = get_int(cfg, "REINFORCE_BATCH_SIZE", 1)
-    num_steps = get_int(cfg, "REINFORCE_NUM_STEPS", 100)
+    num_epochs = get_int(cfg, "REINFORCE_NUM_EPOCHS", 1)
     max_gen = get_int(cfg, "REINFORCE_MAX_GEN_TOKENS", 256)
     temperature = get_float(cfg, "REINFORCE_TEMPERATURE", 1.0)
     top_p = get_float(cfg, "REINFORCE_TOP_P", 1.0)
@@ -55,18 +55,22 @@ def main() -> None:
     reward_fn = get_reward_mode(cfg)
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
-    save_every = get_int(cfg, "VAL_CHECKPOINT_EVERY", 50)
     init_mode = get_str(cfg, "REINFORCE_DELTAS_INIT", "zeros")
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     plot_enable = get_bool(cfg, "REINFORCE_PLOT_ENABLE", True)
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
     # Validation & checkpoints config
+    num_checkpoints = get_int(cfg, "VAL_NUM_CHECKPOINTS", 5)
     val_enable = get_bool(cfg, "VAL_CURVE_ENABLE", False)
     val_save_best = get_bool(cfg, "VAL_SAVE_BEST", True)
     val_keep_last = get_int(cfg, "VAL_KEEP_LAST", 0)
 
+    raw_vector_enable = get_bool(cfg, "RAW_VECTOR_ENABLE", True)
     encoder_enable = get_bool(cfg, "ENCODER_ENABLE", False)
+
+    cluster_tied = get_bool(cfg, "CLUSTER_TIED", False)
+    cluster_map_path = get_str(cfg, "CLUSTER_MAP_PATH", "")
 
     random.seed(seed)
     np.random.seed(seed)
@@ -104,8 +108,31 @@ def main() -> None:
             val_problems = all_val
             log.info(f"Validation curve: {len(val_problems)} problems, eval at each checkpoint")
 
-    # Initialize delta
-    if init_mode == "zeros":
+    # Cluster-tied setup
+    cluster_map_tensor = None
+    K = 0
+    if cluster_tied:
+        if not cluster_map_path or not Path(cluster_map_path).exists():
+            raise FileNotFoundError(
+                f"REINFORCE_CLUSTER_TIED=y but cluster map not found: {cluster_map_path!r}"
+            )
+        cluster_map_np = np.load(cluster_map_path).astype(np.int64)
+        if cluster_map_np.shape[0] != vocab_size:
+            raise ValueError(
+                f"Cluster map size {cluster_map_np.shape[0]} != vocab_size {vocab_size}"
+            )
+        cluster_map_tensor = torch.from_numpy(cluster_map_np).long()
+        K = int(cluster_map_np.max()) + 1
+        log.info(f"Cluster-tied mode: K={K} clusters from {cluster_map_path}")
+
+    # Initialize parameters
+    delta_raw = None
+    if cluster_tied:
+        beta = torch.zeros(K, dtype=torch.float32)
+        delta = beta[cluster_map_tensor]
+        if raw_vector_enable:
+            delta_raw = torch.zeros(vocab_size, dtype=torch.float32)
+    elif init_mode == "zeros":
         delta = torch.zeros(vocab_size, dtype=torch.float32)
     elif init_mode == "random_small_init":
         delta = torch.randn(vocab_size, dtype=torch.float32) * 0.01
@@ -172,172 +199,293 @@ def main() -> None:
 
     save_metadata(run_dir / "metadata.json", {
         "model_name": model_name, "vocab_size": vocab_size,
-        "N_traj": N_traj, "B": B, "lr": lr, "num_steps": num_steps,
+        "N_traj": N_traj, "B": B, "lr": lr, "num_epochs": num_epochs,
         "max_gen": max_gen, "temperature": temperature, "reward_fn": reward_fn,
         "init_mode": init_mode, "seed": seed,
         "encoder_enable": encoder_enable,
+        "cluster_tied": cluster_tied, "K": K,
+        "cluster_map_path": cluster_map_path,
         "timestamp": timestamp,
     })
 
     best_val_correctness = -1.0
+    cumulative_reward_evals = 0
     t0 = time.time()
 
-    for step in tqdm(range(1, num_steps + 1), desc="reinforce-deltas"):
-        # Sample B prompts (cycle through problems)
-        batch_problems = [problems[(step * B + b) % len(problems)] for b in range(B)]
-        grad_accum = torch.zeros(vocab_size, dtype=torch.float64)
+    steps_per_epoch = (len(problems) + B - 1) // B
+    step = 0
 
-        all_rewards = []
-        all_correctness = []
-        all_lengths = []
-        all_log_probs = []
+    total_planned_evals = num_epochs * len(problems) * N_traj
+    checkpoint_thresholds = compute_checkpoint_schedule(total_planned_evals, num_checkpoints)
+    checkpoint_idx = 0
+    next_checkpoint_at = checkpoint_thresholds[0] if checkpoint_thresholds else float("inf")
+    log.info(f"Training: {num_epochs} epochs, {steps_per_epoch} steps/epoch, "
+             f"{len(problems)} problems, B={B}")
+    log.info(f"Checkpoint schedule: {num_checkpoints} checkpoints at evals "
+             f"{checkpoint_thresholds} (total_planned={total_planned_evals})")
 
-        for problem in batch_problems:
-            prompt_text = build_prompt(problem["problem"])
-            prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+    for epoch in range(1, num_epochs + 1):
+        epoch_problems = list(problems)
+        random.shuffle(epoch_problems)
 
-            trajectories = sample_trajectories(
-                model, tokenizer, prompt_ids, delta.to(device),
-                N_traj, max_gen, temperature, top_p, top_k,
-                problem["solution"], reward_fn, max_gen,
-                lambda_c, lambda_l,
-            )
+        pbar = tqdm(range(steps_per_epoch), desc=f"epoch {epoch}/{num_epochs}")
+        for step_in_epoch in pbar:
+            step += 1
+            start = step_in_epoch * B
+            batch_problems = epoch_problems[start : start + B]
+            if not batch_problems:
+                break
 
-            for traj in trajectories:
-                all_rewards.append(traj.reward)
-                all_correctness.append(traj.correctness)
-                all_lengths.append(traj.num_tokens)
-                all_log_probs.append(traj.log_probs.mean().item())
+            grad_accum = torch.zeros(vocab_size, dtype=torch.float64)
 
-                # REINFORCE gradient: r * sum_t (e_{y_t} - p(.|h_t))
-                for t_idx in range(traj.num_tokens):
-                    logits_t = traj.full_logits[t_idx]
-                    p_t = F.softmax(logits_t, dim=-1).double()
-                    e_yt = torch.zeros(vocab_size, dtype=torch.float64)
-                    e_yt[traj.token_ids[t_idx].item()] = 1.0
-                    grad_accum += traj.reward * (e_yt - p_t.cpu())
+            all_rewards = []
+            all_correctness = []
+            all_lengths = []
+            all_log_probs = []
 
-        # Average over B*N
-        grad_accum /= B * N_traj
+            for problem in batch_problems:
+                prompt_text = build_prompt(problem["problem"])
+                prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
 
-        # Gradient ascent
-        delta += lr * grad_accum.float()
-
-        # Metrics
-        grad_norm = float(torch.norm(grad_accum.float()))
-        update_norm = float(lr * grad_norm)
-        mean_reward = float(np.mean(all_rewards))
-        std_reward = float(np.std(all_rewards))
-        correctness_rate = float(np.mean(all_correctness))
-        length_rate = float(np.mean(all_lengths)) / max_gen
-        mean_gen_length = float(np.mean(all_lengths))
-        frac_hit_cap = float(np.mean([1.0 if l >= max_gen else 0.0 for l in all_lengths]))
-
-        entry = {
-            "step": step,
-            "mean_reward": mean_reward,
-            "reward_std": std_reward,
-            "correctness_rate": correctness_rate,
-            "length_rate": length_rate,
-            "mean_gen_length": mean_gen_length,
-            "frac_hit_cap": frac_hit_cap,
-            "mean_log_prob": float(np.mean(all_log_probs)) if all_log_probs else 0.0,
-            "grad_norm": grad_norm,
-            "update_norm": update_norm,
-            "param_norm": float(torch.norm(delta)),
-            "max_abs_param": float(torch.max(torch.abs(delta))),
-            "elapsed_s": time.time() - t0,
-        }
-
-        # Checkpoint + FFN training + validation (tied together)
-        if step % save_every == 0:
-            cp = ckpt_dir / f"checkpoint_step_{step:06d}.pt"
-            save_checkpoint(cp, step, delta, {"step": step, "reward": mean_reward})
-            log.info(f"Step {step}: reward={mean_reward:.4f}, correctness={correctness_rate:.4f}")
-
-            ffn_delta_tensor = None
-            if encoder_enable and ffn is not None:
-                targets_t = delta.float().to(device)
-                criterion = torch.nn.MSELoss()
-                ffn.train()
-                for _ep in range(enc_max_epochs):
-                    pred = ffn(reduced_t).squeeze(-1)
-                    loss = criterion(pred, targets_t)
-                    ffn_optimizer.zero_grad()
-                    loss.backward()
-                    ffn_optimizer.step()
-                    if loss.item() < enc_convergence:
-                        break
-                enc_loss = loss.item()
-                ffn.eval()
-                ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t)
-                ffn_cp = ckpt_dir / f"checkpoint_step_{step:06d}_ffn.pt"
-                torch.save({
-                    "step": step, "model_state": ffn.state_dict(),
-                    "ffn_delta": ffn_delta_tensor, "encoder_loss": enc_loss,
-                }, ffn_cp)
-                entry["encoder_loss"] = enc_loss
-                log.info(f"  FFN trained (loss={enc_loss:.6f})")
-
-            if val_enable and val_problems:
-                from val_evaluator import evaluate_validation
-                val_metrics = evaluate_validation(
-                    model, tokenizer, delta, val_problems,
-                    max_gen_tokens=max_gen, reward_mode=reward_fn,
-                    max_length=max_gen,
-                    lambda_correctness=lambda_c, lambda_length=lambda_l,
+                trajectories = sample_trajectories(
+                    model, tokenizer, prompt_ids, delta.to(device),
+                    N_traj, max_gen, temperature, top_p, top_k,
+                    problem["solution"], reward_fn, max_gen,
+                    lambda_c, lambda_l,
                 )
-                entry.update(val_metrics)
-                log.info(
-                    f"Step {step} val (raw): correctness={val_metrics['val_correctness']:.4f} "
-                    f"({val_metrics['val_num_correct']}/{val_metrics['val_total']})"
-                )
+                cumulative_reward_evals += len(trajectories)
 
-                if val_save_best and val_metrics["val_correctness"] > best_val_correctness:
-                    best_val_correctness = val_metrics["val_correctness"]
-                    save_checkpoint(
-                        ckpt_dir / "checkpoint_best.pt", step, delta,
-                        {"step": step, "val_correctness": best_val_correctness},
-                    )
-                    log.info(f"New best checkpoint at step {step} (val_correctness={best_val_correctness:.4f})")
+                for traj in trajectories:
+                    all_rewards.append(traj.reward)
+                    all_correctness.append(traj.correctness)
+                    all_lengths.append(traj.num_tokens)
+                    all_log_probs.append(traj.log_probs.mean().item())
 
-                if encoder_enable and ffn_delta_tensor is not None:
-                    val_metrics_ffn = evaluate_validation(
-                        model, tokenizer, ffn_delta_tensor, val_problems,
-                        max_gen_tokens=max_gen, reward_mode=reward_fn,
-                        max_length=max_gen,
-                        lambda_correctness=lambda_c, lambda_length=lambda_l,
-                    )
-                    entry["val_correctness_ffn"] = val_metrics_ffn["val_correctness"]
-                    entry["val_mean_reward_ffn"] = val_metrics_ffn["val_mean_reward"]
-                    entry["val_num_correct_ffn"] = val_metrics_ffn["val_num_correct"]
-                    log.info(
-                        f"Step {step} val (FFN): correctness={val_metrics_ffn['val_correctness']:.4f} "
-                        f"({val_metrics_ffn['val_num_correct']}/{val_metrics_ffn['val_total']})"
-                    )
+                    # REINFORCE gradient: r * sum_t (e_{y_t} - p(.|h_t))
+                    for t_idx in range(traj.num_tokens):
+                        logits_t = traj.full_logits[t_idx]
+                        p_t = F.softmax(logits_t, dim=-1).double()
+                        e_yt = torch.zeros(vocab_size, dtype=torch.float64)
+                        e_yt[traj.token_ids[t_idx].item()] = 1.0
+                        grad_accum += traj.reward * (e_yt - p_t.cpu())
 
-                metrics_writer.write(entry)
-                metrics_writer._fp.flush()
+            # Average over B*N
+            grad_accum /= len(batch_problems) * N_traj
 
-                if plot_writer:
-                    plot_writer.update_tex(str(metrics_path), step)
-                    plot_writer.compile_pdf(step)
+            # Gradient ascent
+            if cluster_tied:
+                grad_beta = torch.zeros(K, dtype=torch.float64)
+                grad_beta.scatter_add_(0, cluster_map_tensor.long(), grad_accum)
+                beta += lr * grad_beta.float()
+                delta = beta[cluster_map_tensor]
+                if raw_vector_enable:
+                    delta_raw += lr * grad_accum.float()
             else:
-                metrics_writer.write(entry)
-                metrics_writer._fp.flush()
+                delta += lr * grad_accum.float()
 
-            if val_keep_last > 0:
-                prune_checkpoints(ckpt_dir, val_keep_last)
-        else:
+            # Metrics
+            grad_norm = float(torch.norm(grad_accum.float()))
+            update_norm = float(lr * grad_norm)
+            mean_reward = float(np.mean(all_rewards))
+            std_reward = float(np.std(all_rewards))
+            correctness_rate = float(np.mean(all_correctness))
+            length_rate = float(np.mean(all_lengths)) / max_gen
+            mean_gen_length = float(np.mean(all_lengths))
+            frac_hit_cap = float(np.mean([1.0 if l >= max_gen else 0.0 for l in all_lengths]))
+
+            entry = {
+                "step": step,
+                "epoch": epoch,
+                "cumulative_reward_evals": cumulative_reward_evals,
+                "mean_reward": mean_reward,
+                "reward_std": std_reward,
+                "correctness_rate": correctness_rate,
+                "length_rate": length_rate,
+                "mean_gen_length": mean_gen_length,
+                "frac_hit_cap": frac_hit_cap,
+                "mean_log_prob": float(np.mean(all_log_probs)) if all_log_probs else 0.0,
+                "grad_norm": grad_norm,
+                "update_norm": update_norm,
+                "param_norm": float(torch.norm(beta if cluster_tied else delta)),
+                "max_abs_param": float(torch.max(torch.abs(beta if cluster_tied else delta))),
+                "elapsed_s": time.time() - t0,
+            }
+            if cluster_tied:
+                entry["beta_norm"] = float(torch.norm(beta))
+                entry["beta_max_abs"] = float(torch.max(torch.abs(beta)))
+            if cluster_tied and raw_vector_enable:
+                entry["delta_raw_norm"] = float(torch.norm(delta_raw))
+                entry["delta_raw_max_abs"] = float(torch.max(torch.abs(delta_raw)))
+
             metrics_writer.write(entry)
             metrics_writer._fp.flush()
+
+            # Checkpoint + FFN training + validation (by cumulative evals)
+            if cumulative_reward_evals >= next_checkpoint_at:
+                evals_tag = cumulative_reward_evals
+                cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}.pt"
+                cp_meta = {"step": step, "epoch": epoch,
+                           "cumulative_reward_evals": evals_tag,
+                           "reward": mean_reward, "cluster_tied": cluster_tied}
+                if cluster_tied:
+                    cp_meta["K"] = K
+                    cp_meta["cluster_map_path"] = cluster_map_path
+                save_checkpoint(cp, step, delta, cp_meta)
+                if cluster_tied:
+                    torch.save({"step": step, "epoch": epoch,
+                                "cumulative_reward_evals": evals_tag,
+                                "beta": beta, "K": K},
+                               ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_beta.pt")
+                if cluster_tied and raw_vector_enable:
+                    torch.save({"step": step, "epoch": epoch,
+                                "cumulative_reward_evals": evals_tag,
+                                "delta_raw": delta_raw},
+                               ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_raw.pt")
+                log.info(f"Step {step} (evals={evals_tag}): reward={mean_reward:.4f}, "
+                         f"correctness={correctness_rate:.4f}")
+
+                ffn_delta_tensor = None
+                if encoder_enable and ffn is not None:
+                    targets_t = delta.float().to(device)
+                    criterion = torch.nn.MSELoss()
+                    ffn.train()
+                    for _ep in range(enc_max_epochs):
+                        pred = ffn(reduced_t).squeeze(-1)
+                        loss = criterion(pred, targets_t)
+                        ffn_optimizer.zero_grad()
+                        loss.backward()
+                        ffn_optimizer.step()
+                        if loss.item() < enc_convergence:
+                            break
+                    enc_loss = loss.item()
+                    ffn.eval()
+                    ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t)
+                    ffn_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn.pt"
+                    torch.save({
+                        "step": step, "epoch": epoch,
+                        "cumulative_reward_evals": evals_tag,
+                        "model_state": ffn.state_dict(),
+                        "ffn_delta": ffn_delta_tensor, "encoder_loss": enc_loss,
+                    }, ffn_cp)
+                    log.info(f"  FFN trained (loss={enc_loss:.6f})")
+
+                if val_enable and val_problems:
+                    from val_evaluator import evaluate_validation
+
+                    best_candidate_correctness = -1.0
+                    val_entry = {"step": step, "epoch": epoch,
+                                 "cumulative_reward_evals": evals_tag}
+
+                    if raw_vector_enable:
+                        raw_bias = delta_raw if cluster_tied else delta
+                        val_metrics = evaluate_validation(
+                            model, tokenizer, raw_bias, val_problems,
+                            max_gen_tokens=max_gen, reward_mode=reward_fn,
+                            max_length=max_gen,
+                            lambda_correctness=lambda_c, lambda_length=lambda_l,
+                        )
+                        val_entry.update(val_metrics)
+                        best_candidate_correctness = val_metrics["val_correctness"]
+                        log.info(
+                            f"Step {step} val (raw): correctness={val_metrics['val_correctness']:.4f} "
+                            f"({val_metrics['val_num_correct']}/{val_metrics['val_total']})"
+                        )
+
+                    if cluster_tied:
+                        val_metrics_cluster = evaluate_validation(
+                            model, tokenizer, delta, val_problems,
+                            max_gen_tokens=max_gen, reward_mode=reward_fn,
+                            max_length=max_gen,
+                            lambda_correctness=lambda_c, lambda_length=lambda_l,
+                        )
+                        val_entry["val_correctness_cluster"] = val_metrics_cluster["val_correctness"]
+                        val_entry["val_mean_reward_cluster"] = val_metrics_cluster["val_mean_reward"]
+                        val_entry["val_num_correct_cluster"] = val_metrics_cluster["val_num_correct"]
+                        best_candidate_correctness = max(best_candidate_correctness, val_metrics_cluster["val_correctness"])
+                        log.info(
+                            f"Step {step} val (cluster): correctness={val_metrics_cluster['val_correctness']:.4f} "
+                            f"({val_metrics_cluster['val_num_correct']}/{val_metrics_cluster['val_total']})"
+                        )
+
+                    if val_save_best and best_candidate_correctness > best_val_correctness:
+                        best_val_correctness = best_candidate_correctness
+                        best_meta = {"step": step, "epoch": epoch,
+                                     "cumulative_reward_evals": evals_tag,
+                                     "val_correctness": best_val_correctness}
+                        if cluster_tied:
+                            best_meta["K"] = K
+                            best_meta["cluster_map_path"] = cluster_map_path
+                        save_checkpoint(
+                            ckpt_dir / "checkpoint_best.pt", step, delta, best_meta,
+                        )
+                        if cluster_tied:
+                            torch.save({"step": step, "epoch": epoch,
+                                        "cumulative_reward_evals": evals_tag,
+                                        "beta": beta, "K": K},
+                                       ckpt_dir / "checkpoint_best_beta.pt")
+                        if cluster_tied and raw_vector_enable:
+                            torch.save({"step": step, "epoch": epoch,
+                                        "cumulative_reward_evals": evals_tag,
+                                        "delta_raw": delta_raw},
+                                       ckpt_dir / "checkpoint_best_raw.pt")
+                        log.info(f"New best checkpoint (evals={evals_tag}, val_correctness={best_val_correctness:.4f})")
+
+                    if encoder_enable and ffn_delta_tensor is not None:
+                        val_metrics_ffn = evaluate_validation(
+                            model, tokenizer, ffn_delta_tensor, val_problems,
+                            max_gen_tokens=max_gen, reward_mode=reward_fn,
+                            max_length=max_gen,
+                            lambda_correctness=lambda_c, lambda_length=lambda_l,
+                        )
+                        val_entry["val_correctness_ffn"] = val_metrics_ffn["val_correctness"]
+                        val_entry["val_mean_reward_ffn"] = val_metrics_ffn["val_mean_reward"]
+                        val_entry["val_num_correct_ffn"] = val_metrics_ffn["val_num_correct"]
+                        log.info(
+                            f"Step {step} val (FFN): correctness={val_metrics_ffn['val_correctness']:.4f} "
+                            f"({val_metrics_ffn['val_num_correct']}/{val_metrics_ffn['val_total']})"
+                        )
+
+                    metrics_writer.write(val_entry)
+                    metrics_writer._fp.flush()
+
+                    if plot_writer:
+                        plot_writer.update_tex(str(metrics_path), step)
+                        plot_writer.compile_pdf(step)
+
+                if val_keep_last > 0:
+                    prune_checkpoints(ckpt_dir, val_keep_last)
+
+                checkpoint_idx += 1
+                next_checkpoint_at = (
+                    checkpoint_thresholds[checkpoint_idx]
+                    if checkpoint_idx < len(checkpoint_thresholds)
+                    else float("inf")
+                )
 
     # Final
     metrics_writer.close()
     final_path = ckpt_dir / "checkpoint_final.pt"
-    save_checkpoint(final_path, step, delta, {"step": step})
+    final_meta = {"step": step, "epoch": num_epochs,
+                  "cumulative_reward_evals": cumulative_reward_evals,
+                  "cluster_tied": cluster_tied}
+    if cluster_tied:
+        final_meta["K"] = K
+        final_meta["cluster_map_path"] = cluster_map_path
+    save_checkpoint(final_path, step, delta, final_meta)
     export_bias_vector(delta, str(run_dir / "delta_final.npy"))
-    log.info(f"reinforce-deltas complete. Artifacts in {run_dir}")
+    if cluster_tied:
+        torch.save({"step": step, "epoch": num_epochs,
+                    "cumulative_reward_evals": cumulative_reward_evals,
+                    "beta": beta, "K": K},
+                   ckpt_dir / "checkpoint_final_beta.pt")
+    if cluster_tied and raw_vector_enable:
+        torch.save({"step": step, "epoch": num_epochs,
+                    "cumulative_reward_evals": cumulative_reward_evals,
+                    "delta_raw": delta_raw},
+                   ckpt_dir / "checkpoint_final_raw.pt")
+        export_bias_vector(delta_raw, str(run_dir / "delta_raw_final.npy"))
+    log.info(f"reinforce-deltas complete ({num_epochs} epochs, {step} steps, "
+             f"{cumulative_reward_evals} evals). Artifacts in {run_dir}")
 
 
 if __name__ == "__main__":

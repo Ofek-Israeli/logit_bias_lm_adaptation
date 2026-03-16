@@ -2,16 +2,11 @@
 # hf_split refers to the EleutherAI/hendrycks_math split name (train or test).
 # Indices are 0-based global indices across all subjects in fixed order.
 
-# train:
-#   - train:0-7499
-# valid:
-#   - test:0-2499
-# test:
-#   - test:2500-4999
-
+cluster:
+   - train:0-7499
 train:
-  - train:0-63
+   - train:0-7499
 valid:
-  - train:0-63
+   - test:0-2499
 test:
   - test:2500-4999

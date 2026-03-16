@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Baseline evaluation: run the unmodified model via lm_eval on configured test indices.
+"""Baseline evaluation: run the unmodified model on configured test indices.
 
-Uses lm_eval.simple_evaluate() with apply_chat_template so the model receives
-proper chat-formatted prompts (critical for instruct models like Llama 3.1).
+Uses the same 4-shot plain-text prompt (minerva_prompt.build_prompt) and
+greedy HF generation as training/validation/checkpoint-eval/test, ensuring
+identical prompt formatting across all pipeline stages.
 """
 
 from __future__ import annotations
@@ -14,9 +15,16 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+import jsonlines
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
+
 sys.path.insert(0, os.path.dirname(__file__))
-from config_loader import get_bool, get_int, get_str, load_config
-from dataset_subset import build_lmeval_samples, parse_index_string, parse_split_yaml
+from checkpoint_utils import save_metadata
+from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
+from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from minerva_prompt import STOP_STRING, build_prompt
+from reward import compute_correctness, compute_reward
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -28,138 +36,118 @@ def main() -> None:
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     device = get_str(cfg, "DEVICE", "cuda:0")
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
-    batch_size = get_int(cfg, "LM_EVAL_BATCH_SIZE", 8)
-    output_root = get_str(cfg, "OUTPUT_DIR", "outputs")
+    max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
+    reward_mode = get_reward_mode(cfg)
+    lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
+    lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
+    output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
-    # Load test indices: prefer YAML, fall back to BASELINE_INDICES
+    # Load test problems: prefer YAML, fall back to BASELINE_INDICES
+    test_indices: list[int] | None = None
     if split_yaml and Path(split_yaml).exists():
-        splits = parse_split_yaml(split_yaml)
-        if "test" not in splits or not splits["test"]:
-            raise ValueError(f"No 'test' subset in {split_yaml}")
-        test_indices = [idx for _, idx in splits["test"]]
+        problems = load_problems_from_yaml(split_yaml, "test")
     else:
         test_indices_str = get_str(cfg, "BASELINE_INDICES")
         if not test_indices_str:
             raise ValueError(
-                "No SPLIT_YAML_PATH and CONFIG_BASELINE_INDICES is empty. "
+                "No SPLIT_YAML_PATH and BASELINE_INDICES is empty. "
                 "Set one to specify which problems to evaluate."
             )
         test_indices = parse_index_string(test_indices_str)
+        problems = load_problems("minerva_math", "test", test_indices)
 
     log.info(f"Model: {model_name}")
-    log.info(f"Test indices ({len(test_indices)}): {test_indices}")
+    log.info(f"Test problems: {len(problems)}")
 
-    # Build model_args for lm_eval
-    model_args = f"pretrained={model_name}"
-    if trust_remote:
-        model_args += ",trust_remote_code=True"
-    extra = get_str(cfg, "MODEL_ARGS_EXTRA")
-    if extra:
-        model_args += f",{extra}"
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
 
-    # Map global indices to lm_eval per-task samples
-    samples = build_lmeval_samples(test_indices, split="test")
-    total_samples = sum(len(v) for v in samples.values())
-    # Only run tasks that have at least one selected index; otherwise lm_eval
-    # would run every other task on its full test set (samples=None -> all docs).
-    task_list = list(samples.keys())
-    log.info(f"lm_eval tasks: {task_list} -> {total_samples} total samples")
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name, trust_remote_code=trust_remote,
+        torch_dtype=torch.float16, device_map=device,
+    )
+    model.eval()
 
-    # Output directory
+    gen_config = GenerationConfig(max_new_tokens=max_length, do_sample=False)
+
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     model_slug = model_name.replace("/", "_")
-    out_dir = Path(output_root) / model_slug / "baseline" / timestamp
+    out_dir = Path(output_dir) / model_slug / "baseline" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Add lm_eval to path (parent of learning_bias)
-    harness_root = Path(__file__).resolve().parents[2]
-    if str(harness_root) not in sys.path:
-        sys.path.insert(0, str(harness_root))
+    predictions = []
+    correct = 0
+    total_reward = 0.0
 
-    from lm_eval import simple_evaluate
-    from lm_eval.loggers import EvaluationTracker
+    for problem in problems:
+        prompt = build_prompt(problem["problem"])
+        ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
 
-    evaluation_tracker = EvaluationTracker(output_path=str(out_dir))
+        with torch.no_grad():
+            out = model.generate(
+                ids, generation_config=gen_config,
+                pad_token_id=tokenizer.pad_token_id,
+                stop_strings=[STOP_STRING], tokenizer=tokenizer,
+            )
+        gen_ids = out[0, ids.shape[1]:]
+        gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+        num_tokens = gen_ids.shape[0]
 
-    max_gen_toks = get_int(cfg, "DELTA_MAX_LENGTH", 512)
-    log.info("Running lm_eval.simple_evaluate with apply_chat_template=True ...")
-    gen_kwargs = {"max_gen_toks": max_gen_toks}
-
-    results = simple_evaluate(
-        model="hf",
-        model_args=model_args,
-        tasks=task_list,
-        num_fewshot=None,
-        batch_size=batch_size,
-        device=device,
-        limit=None,
-        samples=samples,
-        log_samples=True,
-        evaluation_tracker=evaluation_tracker,
-        apply_chat_template=True,
-        fewshot_as_multiturn=True,
-        gen_kwargs=gen_kwargs,
-    )
-
-    if results is None:
-        raise RuntimeError("simple_evaluate returned None (non-rank-0?)")
-
-    # Pop samples for separate save
-    eval_samples = results.pop("samples", {})
-
-    # Save aggregated results
-    evaluation_tracker.save_results_aggregated(
-        results=results,
-        samples=eval_samples,
-    )
-
-    # Save per-task samples
-    for task_name in eval_samples:
-        evaluation_tracker.save_results_samples(
-            task_name=task_name,
-            samples=eval_samples[task_name],
+        c = compute_correctness(gen_text, problem["solution"])
+        r = compute_reward(
+            gen_text, problem["solution"], reward_mode, max_length,
+            num_tokens, lambda_c, lambda_l,
         )
+        correct += int(c)
+        total_reward += r
 
-    # Extract exact_match: we ran only task_list (no group), so average over per-task results
-    per_task = results.get("results", {})
-    exact_match = 0.0
-    if per_task:
-        # Weight by number of samples per task
-        total = 0
-        weighted_sum = 0.0
-        for task_name, metrics in per_task.items():
-            if not isinstance(metrics, dict):
-                continue
-            n = len(samples.get(task_name, []))
-            if n > 0:
-                # lm_eval uses "exact_match,none" (metric,filter) for aggregated metrics
-                em = metrics.get("exact_match,none", metrics.get("exact_match", 0.0))
-                weighted_sum += em * n
-                total += n
-        exact_match = weighted_sum / total if total else 0.0
+        predictions.append({
+            "index": problem["index"],
+            "problem": problem["problem"][:200],
+            "generated": gen_text[:500],
+            "correct": bool(c),
+            "reward": r,
+            "num_tokens": int(num_tokens),
+        })
 
-    # Write our metadata
-    meta = {
+    n = len(problems)
+    exact_match = correct / max(n, 1)
+
+    metrics = {
+        "exact_match": exact_match,
+        "correct": correct,
+        "total": n,
+        "mean_reward": total_reward / max(n, 1),
+        "reward_mode": reward_mode,
+        "max_length": max_length,
+    }
+    with open(out_dir / "metrics.json", "w") as f:
+        json.dump(metrics, f, indent=2, default=str)
+
+    with jsonlines.open(str(out_dir / "predictions.jsonl"), mode="w") as w:
+        for p in predictions:
+            w.write(p)
+
+    save_metadata(out_dir / "metadata.json", {
         "type": "baseline",
         "model_name": model_name,
         "test_indices": test_indices,
-        "apply_chat_template": True,
         "timestamp": timestamp,
         "exact_match": exact_match,
-        "total_samples": total_samples,
-    }
-    with open(out_dir / "metadata.json", "w") as f:
-        json.dump(meta, f, indent=2, default=str)
-    with open(out_dir / "resolved_test_indices.json", "w") as f:
-        json.dump(test_indices, f)
+        "total_samples": n,
+    })
 
-    correct = int(round(exact_match * total_samples))
+    if test_indices is not None:
+        with open(out_dir / "resolved_test_indices.json", "w") as f:
+            json.dump(test_indices, f)
+
     print(f"\n=== Baseline Evaluation ===")
     print(f"Model: {model_name}")
-    print(f"Test indices: {test_indices}")
-    print(f"Chat template: True (lm_eval)")
-    print(f"Exact match: {exact_match:.4f} ({correct}/{total_samples})")
+    print(f"Test problems: {n}")
+    print(f"Exact match: {exact_match:.4f} ({correct}/{n})")
+    print(f"Mean reward: {total_reward / max(n, 1):.4f}")
     print(f"Artifacts: {out_dir}")
 
 

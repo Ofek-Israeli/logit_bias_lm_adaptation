@@ -35,7 +35,26 @@ for **every token** `a` in `{0, ..., |V|-1}`, where:
 Contexts are advanced by appending the token the model would have sampled
 under the active decoding settings (not by oracle or forced token).
 
-Checkpoints are saved every `CONFIG_VAL_CHECKPOINT_EVERY` steps.
+`CONFIG_VAL_NUM_CHECKPOINTS` evenly-spaced checkpoints are distributed across the run's upper-bound total reward evaluations.
+
+#### Direct logZ estimator (`CONFIG_DELTA_LOGZ_ENABLE=y`)
+
+When enabled, the same M continuations used for the Q/tau estimator are also
+used to compute a second bias via:
+
+```
+logZ[a] = (1/N) * sum_i log( (1/M) * sum_m exp(r_m / tau) )
+```
+
+This differs from the standard `(1/tau) * mean(r)` because
+`log E[exp(r/tau)] >= (1/tau) E[r]` by Jensen's inequality.  Both bias
+vectors are saved in every checkpoint (`delta` and `delta_logz`), logged,
+and validated side-by-side.  No additional rollouts are needed.  The
+feature is off by default and has no effect when disabled.
+
+When cluster-tied is also active, both Q/tau and logZ are independently
+cluster-aggregated, yielding up to 4 curves on the same validation plot
+(raw-Q, raw-logZ, cluster-Q, cluster-logZ), or 5 with FFN-Q.
 
 ### `make reinforce-deltas`
 

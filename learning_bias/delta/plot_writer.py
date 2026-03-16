@@ -17,16 +17,32 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
-# Core metrics to always plot
+# Core metrics to always plot (secondaries are folded into the base via OVERLAY_METRICS)
 CORE_METRICS = [
     "mean_reward", "correctness_rate", "length_rate",
     "val_correctness", "val_mean_reward",
     "val_correctness_ffn", "val_mean_reward_ffn",
+    "val_correctness_cluster", "val_mean_reward_cluster",
+    "val_correctness_logz", "val_mean_reward_logz",
+    "val_correctness_cluster_logz", "val_mean_reward_cluster_logz",
+    "val_correctness_ffn_logz", "val_mean_reward_ffn_logz",
 ]
 
-PAIRED_METRICS = {
-    "val_correctness": "val_correctness_ffn",
-    "val_mean_reward": "val_mean_reward_ffn",
+OVERLAY_METRICS = {
+    "val_correctness": [
+        ("val_correctness_ffn", "FFN (Q)", "--"),
+        ("val_correctness_cluster", "cluster (Q)", "-."),
+        ("val_correctness_logz", "raw (logZ)", ":"),
+        ("val_correctness_cluster_logz", "cluster (logZ)", (0, (3, 1, 1, 1))),
+        ("val_correctness_ffn_logz", "FFN (logZ)", (0, (1, 1))),
+    ],
+    "val_mean_reward": [
+        ("val_mean_reward_ffn", "FFN (Q)", "--"),
+        ("val_mean_reward_cluster", "cluster (Q)", "-."),
+        ("val_mean_reward_logz", "raw (logZ)", ":"),
+        ("val_mean_reward_cluster_logz", "cluster (logZ)", (0, (3, 1, 1, 1))),
+        ("val_mean_reward_ffn_logz", "FFN (logZ)", (0, (1, 1))),
+    ],
 }
 
 # Additional diagnostics when available
@@ -34,6 +50,19 @@ EXTRA_METRICS = [
     "mean_gen_length", "policy_entropy", "mean_log_prob",
     "grad_norm", "update_norm", "frac_hit_cap", "param_norm",
 ]
+
+
+_X_COL = "cumulative_reward_evals"
+_X_LABEL = "Cumulative reward evaluations"
+_X_COL_FALLBACK = "step"
+_X_LABEL_FALLBACK = "Step"
+
+
+def _x_axis(df: pd.DataFrame) -> tuple[str, str]:
+    """Return (column_name, axis_label) for the x-axis."""
+    if _X_COL in df.columns:
+        return _X_COL, _X_LABEL
+    return _X_COL_FALLBACK, _X_LABEL_FALLBACK
 
 
 def _read_metrics(path: str) -> pd.DataFrame:
@@ -57,7 +86,7 @@ PGFPLOTS_TEMPLATE = r"""\documentclass[border=5pt]{{standalone}}
 SINGLE_PLOT_TEMPLATE = r"""
 \begin{{axis}}[
     title={{{title}}},
-    xlabel={{Step}},
+    xlabel={{{xlabel}}},
     ylabel={{{ylabel}}},
     width=8cm, height=5cm,
     at={{{position}}},
@@ -91,7 +120,7 @@ class PlotWriter:
         self._write_pgfplots_tex(df)
 
     def _write_matplotlib_pdf(self, df: pd.DataFrame) -> None:
-        """Generate PDF using matplotlib. Paired metrics share a subplot."""
+        """Generate PDF using matplotlib. Overlay metrics share a subplot."""
         try:
             import matplotlib
             matplotlib.use("Agg")
@@ -100,14 +129,20 @@ class PlotWriter:
             log.warning("matplotlib not available, skipping PDF plot")
             return
 
-        paired_secondaries = set(PAIRED_METRICS.values())
+        overlay_secondaries: set[str] = set()
+        for overlays in OVERLAY_METRICS.values():
+            for col, _label, _ls in overlays:
+                overlay_secondaries.add(col)
+
         available = [
             m for m in CORE_METRICS + EXTRA_METRICS
-            if m in df.columns and m not in paired_secondaries
+            if m in df.columns and m not in overlay_secondaries
         ]
         n = len(available)
         if n == 0:
             return
+
+        x_col, x_label = _x_axis(df)
 
         cols = min(3, n)
         rows = (n + cols - 1) // cols
@@ -116,15 +151,21 @@ class PlotWriter:
         for i, metric in enumerate(available):
             r, c = divmod(i, cols)
             ax = axes[r][c]
-            ax.plot(df["step"], df[metric], linewidth=0.8, label="raw delta")
-            paired = PAIRED_METRICS.get(metric)
-            if paired and paired in df.columns:
-                ax.plot(df["step"], df[paired], linewidth=0.8, linestyle="--", label="FFN delta")
+            ax.plot(df[x_col], df[metric], linewidth=0.8, label="raw (Q)")
+
+            overlays = OVERLAY_METRICS.get(metric, [])
+            has_overlay = False
+            for col, label, linestyle in overlays:
+                if col in df.columns:
+                    ax.plot(df[x_col], df[col], linewidth=0.8,
+                            linestyle=linestyle, label=label)
+                    has_overlay = True
+            if has_overlay:
                 ax.legend(fontsize=7)
                 ax.set_title(metric.replace("val_", "val: "))
             else:
                 ax.set_title(metric)
-            ax.set_xlabel("Step")
+            ax.set_xlabel(x_label)
             ax.set_ylabel(metric)
             ax.grid(True, alpha=0.3)
 
@@ -138,6 +179,7 @@ class PlotWriter:
 
     def _write_pgfplots_tex(self, df: pd.DataFrame) -> None:
         """Write canonical pgfplots TeX source."""
+        x_col, x_label = _x_axis(df)
         plots = []
         y_offset = 0
 
@@ -145,12 +187,13 @@ class PlotWriter:
             if metric not in df.columns:
                 continue
             coords = " ".join(
-                f"({int(row.step)},{row[metric]:.6f})"
+                f"({int(row[x_col])},{row[metric]:.6f})"
                 for _, row in df.iterrows()
                 if pd.notna(row.get(metric))
             )
             plots.append(SINGLE_PLOT_TEMPLATE.format(
                 title=metric,
+                xlabel=x_label,
                 ylabel=metric,
                 position=f"(0cm, {y_offset}cm)",
                 coords=coords,
