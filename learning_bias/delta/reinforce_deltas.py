@@ -11,6 +11,7 @@ Update: delta <- delta + eta * grad_hat
 
 from __future__ import annotations
 
+import bisect
 import logging
 import os
 import random
@@ -27,7 +28,13 @@ from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
-from checkpoint_utils import compute_checkpoint_schedule, prune_checkpoints, save_checkpoint, save_metadata
+from checkpoint_utils import (
+    compute_checkpoint_schedule,
+    discover_latest_state,
+    prune_checkpoints,
+    save_checkpoint,
+    save_metadata,
+)
 from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import build_prompt
@@ -143,7 +150,8 @@ def main() -> None:
         raise ValueError(f"Unknown init mode: {init_mode}")
 
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-    run_dir = Path(output_dir) / f"reinforce_deltas_{timestamp}"
+    run_name = get_str(cfg, "RUN_NAME", "") or f"reinforce_deltas_{timestamp}"
+    run_dir = Path(output_dir) / run_name
     ckpt_dir = run_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
@@ -210,19 +218,97 @@ def main() -> None:
 
     best_val_correctness = -1.0
     cumulative_reward_evals = 0
-    t0 = time.time()
+    start_step = 1
 
     steps_per_epoch = (len(problems) + B - 1) // B
-    step = 0
 
     total_planned_evals = num_epochs * len(problems) * N_traj
     checkpoint_thresholds = compute_checkpoint_schedule(total_planned_evals, num_checkpoints)
-    checkpoint_idx = 0
-    next_checkpoint_at = checkpoint_thresholds[0] if checkpoint_thresholds else float("inf")
+
+    # ---- Auto-resume from latest state checkpoint ----
+    # DELTA_RESUME_PATH with init_mode="from_file" is for seeding, not resuming.
+    resume_state_path = ""
+    if init_mode != "from_file":
+        resume_state_path = get_str(cfg, "DELTA_RESUME_PATH", "")
+    if not resume_state_path:
+        latest = discover_latest_state(ckpt_dir)
+        if latest is not None:
+            resume_state_path = str(latest)
+            log.info(f"Auto-discovered resume checkpoint: {resume_state_path}")
+
+    if resume_state_path and Path(resume_state_path).exists():
+        log.info(f"Resuming from {resume_state_path}")
+        ckpt = torch.load(resume_state_path, map_location="cpu", weights_only=False)
+        start_step = int(ckpt["step"]) + 1
+        cumulative_reward_evals = int(ckpt.get("cumulative_reward_evals", 0))
+        best_val_correctness = float(ckpt.get("best_val_correctness", -1.0))
+        if cluster_tied:
+            if "beta" in ckpt:
+                beta = ckpt["beta"].float()
+                delta = beta[cluster_map_tensor]
+            if raw_vector_enable and "delta_raw" in ckpt:
+                delta_raw = ckpt["delta_raw"].float()
+        elif "delta" in ckpt:
+            delta = ckpt["delta"].float()
+        log.info(f"Resumed: start_step={start_step}, "
+                 f"cumulative_reward_evals={cumulative_reward_evals}, "
+                 f"best_val_correctness={best_val_correctness:.4f}")
+
+    checkpoint_idx = bisect.bisect_right(checkpoint_thresholds, cumulative_reward_evals)
+    next_checkpoint_at = (
+        checkpoint_thresholds[checkpoint_idx]
+        if checkpoint_idx < len(checkpoint_thresholds)
+        else float("inf")
+    )
     log.info(f"Training: {num_epochs} epochs, {steps_per_epoch} steps/epoch, "
              f"{len(problems)} problems, B={B}")
     log.info(f"Checkpoint schedule: {num_checkpoints} checkpoints at evals "
              f"{checkpoint_thresholds} (total_planned={total_planned_evals})")
+
+    # ---- Startup validation: baseline + resumed checkpoint ----
+    if val_enable and val_problems:
+        from val_evaluator import evaluate_validation
+
+        zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
+        baseline_metrics = evaluate_validation(
+            model, tokenizer, zero_bias, val_problems,
+            max_gen_tokens=max_gen, reward_mode=reward_fn,
+            max_length=max_gen,
+            lambda_correctness=lambda_c, lambda_length=lambda_l,
+        )
+        log.info(
+            f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
+            f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
+        )
+        baseline_entry = {"step": 0, "epoch": 0, "cumulative_reward_evals": 0,
+                          "tag": "baseline"}
+        baseline_entry.update(baseline_metrics)
+        metrics_writer.write(baseline_entry)
+        metrics_writer._fp.flush()
+
+        if start_step > 1:
+            resumed_bias = delta_raw if (cluster_tied and raw_vector_enable) else delta
+            resumed_metrics = evaluate_validation(
+                model, tokenizer, resumed_bias, val_problems,
+                max_gen_tokens=max_gen, reward_mode=reward_fn,
+                max_length=max_gen,
+                lambda_correctness=lambda_c, lambda_length=lambda_l,
+            )
+            resumed_step = start_step - 1
+            log.info(
+                f"Step {resumed_step} val (resumed raw): "
+                f"correctness={resumed_metrics['val_correctness']:.4f} "
+                f"({resumed_metrics['val_num_correct']}/{resumed_metrics['val_total']})"
+            )
+            resumed_entry = {"step": resumed_step, "epoch": 0,
+                             "cumulative_reward_evals": cumulative_reward_evals,
+                             "tag": "resumed"}
+            resumed_entry.update(resumed_metrics)
+            metrics_writer.write(resumed_entry)
+            metrics_writer._fp.flush()
+
+    t0 = time.time()
+    step = 0
 
     for epoch in range(1, num_epochs + 1):
         epoch_problems = list(problems)
@@ -231,6 +317,8 @@ def main() -> None:
         pbar = tqdm(range(steps_per_epoch), desc=f"epoch {epoch}/{num_epochs}")
         for step_in_epoch in pbar:
             step += 1
+            if step < start_step:
+                continue
             start = step_in_epoch * B
             batch_problems = epoch_problems[start : start + B]
             if not batch_problems:
@@ -341,6 +429,20 @@ def main() -> None:
                                 "cumulative_reward_evals": evals_tag,
                                 "delta_raw": delta_raw},
                                ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_raw.pt")
+                state_dict = {
+                    "step": step, "epoch": epoch,
+                    "cumulative_reward_evals": evals_tag,
+                    "best_val_correctness": best_val_correctness,
+                }
+                if cluster_tied:
+                    state_dict["beta"] = beta
+                    state_dict["K"] = K
+                    if raw_vector_enable:
+                        state_dict["delta_raw"] = delta_raw
+                else:
+                    state_dict["delta"] = delta
+                torch.save(state_dict,
+                           ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_state.pt")
                 log.info(f"Step {step} (evals={evals_tag}): reward={mean_reward:.4f}, "
                          f"correctness={correctness_rate:.4f}")
 
@@ -451,6 +553,11 @@ def main() -> None:
                     if plot_writer:
                         plot_writer.update_tex(str(metrics_path), step)
                         plot_writer.compile_pdf(step)
+
+                    # Re-save state with updated best_val_correctness
+                    state_dict["best_val_correctness"] = best_val_correctness
+                    torch.save(state_dict,
+                               ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_state.pt")
 
                 if val_keep_last > 0:
                     prune_checkpoints(ckpt_dir, val_keep_last)

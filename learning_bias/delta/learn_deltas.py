@@ -28,7 +28,13 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 sys.path.insert(0, os.path.dirname(__file__))
 import bisect
 
-from checkpoint_utils import compute_checkpoint_schedule, prune_checkpoints, save_checkpoint, save_metadata
+from checkpoint_utils import (
+    compute_checkpoint_schedule,
+    discover_latest_state,
+    prune_checkpoints,
+    save_checkpoint,
+    save_metadata,
+)
 from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import STOP_STRING, build_prompt
@@ -280,6 +286,13 @@ def main() -> None:
     cumulative_reward_evals = 0
     start_step = 1
 
+    # Auto-discover latest state checkpoint when no explicit path is set
+    if not resume_path:
+        latest = discover_latest_state(ckpt_dir)
+        if latest is not None:
+            resume_path = str(latest)
+            log.info(f"Auto-discovered resume checkpoint: {resume_path}")
+
     if resume_path and Path(resume_path).exists():
         log.info(f"Resuming from {resume_path}")
         ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
@@ -305,6 +318,49 @@ def main() -> None:
 
     log_path = run_dir / "train_log.jsonl"
     log_writer = jsonlines.open(str(log_path), mode="a")
+
+    # ---- Startup validation: baseline + resumed checkpoint ----
+    if val_enable and val_problems:
+        from val_evaluator import evaluate_validation
+
+        zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
+        baseline_metrics = evaluate_validation(
+            model, tokenizer, zero_bias, val_problems,
+            max_gen_tokens=max_length, reward_mode=reward_mode,
+            max_length=max_length,
+            lambda_correctness=lambda_c, lambda_length=lambda_l,
+        )
+        log.info(
+            f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
+            f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
+        )
+        baseline_entry = {"step": 0, "epoch": 0, "cumulative_reward_evals": 0,
+                          "tag": "baseline"}
+        baseline_entry.update(baseline_metrics)
+        log_writer.write(baseline_entry)
+        log_writer._fp.flush()
+
+        if start_step > 1:
+            delta_raw_current = numerator / (tau * max(total_T, 1))
+            resumed_bias = torch.from_numpy(delta_raw_current).float()
+            resumed_metrics = evaluate_validation(
+                model, tokenizer, resumed_bias, val_problems,
+                max_gen_tokens=max_length, reward_mode=reward_mode,
+                max_length=max_length,
+                lambda_correctness=lambda_c, lambda_length=lambda_l,
+            )
+            resumed_step = start_step - 1
+            log.info(
+                f"Step {resumed_step} val (resumed raw Q): "
+                f"correctness={resumed_metrics['val_correctness']:.4f} "
+                f"({resumed_metrics['val_num_correct']}/{resumed_metrics['val_total']})"
+            )
+            resumed_entry = {"step": resumed_step, "epoch": 0,
+                             "cumulative_reward_evals": cumulative_reward_evals,
+                             "tag": "resumed"}
+            resumed_entry.update(resumed_metrics)
+            log_writer.write(resumed_entry)
+            log_writer._fp.flush()
 
     step = 0
     t0 = time.time()

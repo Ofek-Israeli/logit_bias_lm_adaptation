@@ -167,6 +167,18 @@ def compute_checkpoint_schedule(total_planned_evals: int, num_checkpoints: int) 
     return thresholds
 
 
+def discover_latest_state(ckpt_dir: str | Path) -> Path | None:
+    """Find the latest ``*_state.pt`` in a checkpoint directory."""
+    ckpt_dir = Path(ckpt_dir)
+    if not ckpt_dir.exists():
+        return None
+    candidates = sorted(
+        ckpt_dir.glob("checkpoint_evals_*_state.pt"),
+        key=lambda p: extract_checkpoint_number(p.name) or 0,
+    )
+    return candidates[-1] if candidates else None
+
+
 def save_metadata(path: str | Path, metadata: dict) -> None:
     """Save metadata as JSON."""
     path = Path(path)
