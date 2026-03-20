@@ -258,19 +258,25 @@ config DELTA_RESUME_PATH
       total_T, visited mask, and step counter. The loop resumes
       from the next step after the checkpoint.
 
+config DELTA_Q_ENABLE
+    bool "Compute Q/tau bias estimator"
+    default y
+    help
+      The standard bias estimator: accumulates (1/M)*sum(r_m) per
+      (context, token) and scales by 1/tau.  Enabled by default.
+      At least one of DELTA_Q_ENABLE and DELTA_LOGZ_ENABLE must be set.
+
 config DELTA_LOGZ_ENABLE
-    bool "Also compute direct logZ bias estimator"
+    bool "Compute direct logZ bias estimator"
     default n
     help
-      When enabled, the learn-deltas script computes a second bias
-      estimator alongside the standard Q/tau estimator.  For each
-      (context, token) and M continuations with rewards r_1..r_M,
-      the standard estimator accumulates (1/M)*sum(r_m) and then
-      scales by 1/tau.  The logZ estimator instead accumulates
-      log((1/M)*sum(exp(r_m/tau))).  Both bias vectors are saved in
-      every checkpoint and (if validation is enabled) evaluated in
-      parallel.  This option reuses the same continuations, reward
-      mode, and tau already configured; no extra rollouts are needed.
+      When enabled, the learn-deltas script computes a logZ bias
+      estimator.  For each (context, token) and M continuations with
+      rewards r_1..r_M, it accumulates log((1/M)*sum(exp(r_m/tau))).
+      Can be enabled alongside or instead of DELTA_Q_ENABLE.
+      At least one of DELTA_Q_ENABLE and DELTA_LOGZ_ENABLE must be set.
+      This option reuses the same continuations, reward mode, and tau
+      already configured; no extra rollouts are needed.
 
 endmenu
 

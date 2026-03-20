@@ -108,6 +108,7 @@ def main() -> None:
     encoder_enable = get_bool(cfg, "ENCODER_ENABLE", False)
     cluster_tied = get_bool(cfg, "CLUSTER_TIED", False)
     cluster_map_path = get_str(cfg, "CLUSTER_MAP_PATH", "")
+    q_enable = get_bool(cfg, "DELTA_Q_ENABLE", True)
     logz_enable = get_bool(cfg, "DELTA_LOGZ_ENABLE", False)
 
     if tau <= 0:
@@ -120,6 +121,8 @@ def main() -> None:
         raise ValueError(f"Unsupported reward mode: {reward_mode}")
     if max_length <= 0:
         raise ValueError(f"DELTA_MAX_LENGTH must be > 0, got {max_length}")
+    if not q_enable and not logz_enable:
+        raise ValueError("At least one of DELTA_Q_ENABLE and DELTA_LOGZ_ENABLE must be set")
 
     # Load training problems
     if split_yaml and Path(split_yaml).exists():
@@ -194,11 +197,11 @@ def main() -> None:
             val_problems = all_val
             log.info(f"Validation curve: {len(val_problems)} problems, eval at each checkpoint")
 
-    # Encoder setup (if enabled)
+    # Encoder setup (if enabled and the corresponding estimator is on)
     ffn = None
     ffn_optimizer = None
     reduced_t = None
-    if encoder_enable:
+    if encoder_enable and (q_enable or logz_enable):
         from encoder_model import TokenBiasFFN, materialize_bias_vector, parse_hidden_dims
         from pca_embeddings import extract_and_reduce
 
@@ -227,14 +230,15 @@ def main() -> None:
         log.info(f"Embeddings truncated to vocab_size={vocab_size}, input_dim={input_dim}")
 
         hidden_dims = parse_hidden_dims(hidden_dims_str)
-        ffn = TokenBiasFFN(input_dim, hidden_dims, activation, dropout, use_layernorm).to(device)
-        OptimizerClass = getattr(torch.optim, enc_optimizer_name)
-        ffn_optimizer = OptimizerClass(ffn.parameters(), lr=enc_lr, weight_decay=enc_weight_decay)
-        log.info(f"Encoder FFN (Q): {ffn}")
+        if q_enable:
+            ffn = TokenBiasFFN(input_dim, hidden_dims, activation, dropout, use_layernorm).to(device)
+            OptimizerClass = getattr(torch.optim, enc_optimizer_name)
+            ffn_optimizer = OptimizerClass(ffn.parameters(), lr=enc_lr, weight_decay=enc_weight_decay)
+            log.info(f"Encoder FFN (Q): {ffn}")
 
     ffn_logz = None
     ffn_logz_optimizer = None
-    if encoder_enable and logz_enable:
+    if encoder_enable and logz_enable and reduced_t is not None:
         from encoder_model import TokenBiasFFN, materialize_bias_vector, parse_hidden_dims
         hidden_dims = parse_hidden_dims(hidden_dims_str)
         ffn_logz = TokenBiasFFN(input_dim, hidden_dims, activation, dropout, use_layernorm).to(device)
@@ -259,7 +263,7 @@ def main() -> None:
         "model_name": model_name,
         "raw_vector_enable": raw_vector_enable, "encoder_enable": encoder_enable,
         "cluster_tied": cluster_tied, "K": K, "cluster_map_path": cluster_map_path,
-        "logz_enable": logz_enable, "timestamp": timestamp,
+        "q_enable": q_enable, "logz_enable": logz_enable, "timestamp": timestamp,
     }
     save_metadata(run_dir / "metadata.json", meta)
 
@@ -279,7 +283,7 @@ def main() -> None:
              f"{checkpoint_thresholds} (total_planned={total_planned_evals})")
 
     # Accumulator for the estimator: numerator[a] and total_T
-    numerator = np.zeros(vocab_size, dtype=np.float64)
+    numerator = np.zeros(vocab_size, dtype=np.float64) if q_enable else None
     logz_numerator = np.zeros(vocab_size, dtype=np.float64) if logz_enable else None
     visited = np.zeros(vocab_size, dtype=np.bool_)
     total_T = 0
@@ -296,10 +300,15 @@ def main() -> None:
     if resume_path and Path(resume_path).exists():
         log.info(f"Resuming from {resume_path}")
         ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
-        numerator = ckpt["numerator"].copy() if isinstance(ckpt["numerator"], np.ndarray) else ckpt["numerator"]
         total_T = int(ckpt["total_T"])
         visited = ckpt["visited"].copy() if isinstance(ckpt["visited"], np.ndarray) else np.ones(vocab_size, dtype=np.bool_)
         start_step = int(ckpt["step"]) + 1
+        if q_enable:
+            if "numerator" in ckpt:
+                numerator = ckpt["numerator"].copy() if isinstance(ckpt["numerator"], np.ndarray) else ckpt["numerator"]
+            else:
+                log.warning("Resuming with DELTA_Q_ENABLE=y but state file has no numerator; starting Q from zeros")
+                numerator = np.zeros(vocab_size, dtype=np.float64)
         if logz_enable:
             if "logz_numerator" in ckpt:
                 logz_numerator = ckpt["logz_numerator"].copy() if isinstance(ckpt["logz_numerator"], np.ndarray) else ckpt["logz_numerator"]
@@ -341,8 +350,13 @@ def main() -> None:
         log_writer._fp.flush()
 
         if start_step > 1:
-            delta_raw_current = numerator / (tau * max(total_T, 1))
-            resumed_bias = torch.from_numpy(delta_raw_current).float()
+            if q_enable:
+                resumed_delta = numerator / (tau * max(total_T, 1))
+                label = "resumed raw Q"
+            else:
+                resumed_delta = logz_numerator / max(total_T, 1)
+                label = "resumed raw logZ"
+            resumed_bias = torch.from_numpy(resumed_delta).float()
             resumed_metrics = evaluate_validation(
                 model, tokenizer, resumed_bias, val_problems,
                 max_gen_tokens=max_length, reward_mode=reward_mode,
@@ -351,7 +365,7 @@ def main() -> None:
             )
             resumed_step = start_step - 1
             log.info(
-                f"Step {resumed_step} val (resumed raw Q): "
+                f"Step {resumed_step} val ({label}): "
                 f"correctness={resumed_metrics['val_correctness']:.4f} "
                 f"({resumed_metrics['val_num_correct']}/{resumed_metrics['val_total']})"
             )
@@ -421,7 +435,8 @@ def main() -> None:
                     )
                     attention_mask = torch.ones_like(input_ids)
 
-                    if logz_enable:
+                    need_buffer = logz_enable or (q_enable and M > 1 and logz_enable)
+                    if need_buffer:
                         reward_buf = np.zeros((batch_size_a, M), dtype=np.float64)
 
                     for _m in range(M):
@@ -442,24 +457,26 @@ def main() -> None:
                                 lambda_c, lambda_l,
                             )
                             cumulative_reward_evals += 1
-                            if logz_enable:
+                            if need_buffer:
                                 reward_buf[j, _m] = r
                             else:
                                 numerator[chunk_ids[j]] += weight * r / M
 
-                    if logz_enable:
+                    if need_buffer:
                         for j in range(batch_size_a):
                             tok = chunk_ids[j]
-                            mean_r = np.mean(reward_buf[j])
-                            numerator[tok] += weight * mean_r
-                            scaled_r = reward_buf[j] / tau
-                            max_sr = np.max(scaled_r)
-                            logz_val = max_sr + np.log(np.mean(np.exp(scaled_r - max_sr)))
-                            logz_numerator[tok] += weight * logz_val
+                            if q_enable:
+                                mean_r = np.mean(reward_buf[j])
+                                numerator[tok] += weight * mean_r
+                            if logz_enable:
+                                scaled_r = reward_buf[j] / tau
+                                max_sr = np.max(scaled_r)
+                                logz_val = max_sr + np.log(np.mean(np.exp(scaled_r - max_sr)))
+                                logz_numerator[tok] += weight * logz_val
 
             total_T += traj_len
 
-            delta_raw = numerator / (tau * max(total_T, 1))
+            delta_raw = numerator / (tau * max(total_T, 1)) if q_enable else None
 
             delta_logz_raw = None
             delta_logz_cluster = None
@@ -468,10 +485,10 @@ def main() -> None:
 
             beta = None
             delta_cluster = None
-            if cluster_tied:
+            if cluster_tied and q_enable and delta_raw is not None:
                 beta, delta_cluster = _cluster_aggregate(delta_raw, cluster_map_np, K)
-                if logz_enable and delta_logz_raw is not None:
-                    _, delta_logz_cluster = _cluster_aggregate(delta_logz_raw, cluster_map_np, K)
+            if cluster_tied and logz_enable and delta_logz_raw is not None:
+                _, delta_logz_cluster = _cluster_aggregate(delta_logz_raw, cluster_map_np, K)
 
             elapsed = time.time() - t0
             log_entry = {
@@ -481,16 +498,17 @@ def main() -> None:
                 "traj_len": traj_len,
                 "positions_sampled": len(S_i),
                 "total_T": total_T,
-                "delta_mean": float(np.mean(delta_raw)),
-                "delta_std": float(np.std(delta_raw)),
-                "delta_max_abs": float(np.max(np.abs(delta_raw))),
                 "elapsed_s": elapsed,
             }
-            if cluster_tied:
-                log_entry["delta_cluster_mean"] = float(np.mean(delta_cluster))
-                log_entry["delta_cluster_std"] = float(np.std(delta_cluster))
-                log_entry["beta_norm"] = float(np.linalg.norm(beta))
-                log_entry["beta_max_abs"] = float(np.max(np.abs(beta)))
+            if q_enable and delta_raw is not None:
+                log_entry["delta_mean"] = float(np.mean(delta_raw))
+                log_entry["delta_std"] = float(np.std(delta_raw))
+                log_entry["delta_max_abs"] = float(np.max(np.abs(delta_raw)))
+                if cluster_tied and delta_cluster is not None:
+                    log_entry["delta_cluster_mean"] = float(np.mean(delta_cluster))
+                    log_entry["delta_cluster_std"] = float(np.std(delta_cluster))
+                    log_entry["beta_norm"] = float(np.linalg.norm(beta))
+                    log_entry["beta_max_abs"] = float(np.max(np.abs(beta)))
             if logz_enable and delta_logz_raw is not None:
                 log_entry["delta_logz_mean"] = float(np.mean(delta_logz_raw))
                 log_entry["delta_logz_std"] = float(np.std(delta_logz_raw))
@@ -503,32 +521,36 @@ def main() -> None:
             if cumulative_reward_evals >= next_checkpoint_at:
                 evals_tag = cumulative_reward_evals
                 cp_path = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}.pt"
-                logz_tensor = torch.from_numpy(delta_logz_raw).float() if logz_enable and delta_logz_raw is not None else None
+                primary_delta = delta_raw if q_enable else delta_logz_raw
+                logz_tensor = torch.from_numpy(delta_logz_raw).float() if logz_enable and q_enable and delta_logz_raw is not None else None
                 save_checkpoint(
                     cp_path, step=step,
-                    delta=torch.from_numpy(delta_raw).float(),
+                    delta=torch.from_numpy(primary_delta).float(),
                     metadata=meta | {"step": step, "elapsed_s": elapsed, "total_T": total_T},
                     delta_logz=logz_tensor,
                 )
-                if cluster_tied and delta_cluster is not None:
-                    logz_cluster_tensor = torch.from_numpy(delta_logz_cluster).float() if logz_enable and delta_logz_cluster is not None else None
-                    cluster_cp = cp_path.with_name(cp_path.stem + "_cluster.pt")
-                    save_checkpoint(
-                        cluster_cp, step=step,
-                        delta=torch.from_numpy(delta_cluster).float(),
-                        metadata=meta | {"step": step, "elapsed_s": elapsed,
-                                         "total_T": total_T, "model_class": "cluster",
-                                         "K": K, "cluster_map_path": cluster_map_path},
-                        delta_logz=logz_cluster_tensor,
-                    )
+                if cluster_tied:
+                    primary_cluster = delta_cluster if q_enable else delta_logz_cluster
+                    if primary_cluster is not None:
+                        logz_cluster_tensor = torch.from_numpy(delta_logz_cluster).float() if logz_enable and q_enable and delta_logz_cluster is not None else None
+                        cluster_cp = cp_path.with_name(cp_path.stem + "_cluster.pt")
+                        save_checkpoint(
+                            cluster_cp, step=step,
+                            delta=torch.from_numpy(primary_cluster).float(),
+                            metadata=meta | {"step": step, "elapsed_s": elapsed,
+                                             "total_T": total_T, "model_class": "cluster",
+                                             "K": K, "cluster_map_path": cluster_map_path},
+                            delta_logz=logz_cluster_tensor,
+                        )
                 state_path = cp_path.with_name(cp_path.stem + "_state.pt")
                 state_dict = {
                     "step": step,
-                    "numerator": numerator,
                     "total_T": total_T,
                     "cumulative_reward_evals": cumulative_reward_evals,
                     "visited": visited,
                 }
+                if q_enable and numerator is not None:
+                    state_dict["numerator"] = numerator
                 if cluster_tied and beta is not None:
                     state_dict["beta"] = beta
                 if logz_enable and logz_numerator is not None:
@@ -536,9 +558,9 @@ def main() -> None:
                 torch.save(state_dict, state_path)
                 log.info(f"Saved checkpoint at step {step} (evals={evals_tag}): {cp_path}")
 
-                # Train FFN on raw Q deltas (if encoder enabled)
+                # Train FFN on raw Q deltas (if encoder and Q enabled)
                 ffn_delta_tensor = None
-                if encoder_enable and ffn is not None:
+                if encoder_enable and q_enable and ffn is not None and delta_raw is not None:
                     targets_t = torch.from_numpy(delta_raw).float().to(device)
                     visited_mask = torch.from_numpy(visited).float().to(device)
                     enc_loss = _train_ffn_to_convergence(
@@ -580,7 +602,7 @@ def main() -> None:
                     from val_evaluator import evaluate_validation
 
                     # Validation: raw Q deltas
-                    if raw_vector_enable:
+                    if raw_vector_enable and q_enable and delta_raw is not None:
                         bias_tensor = torch.from_numpy(delta_raw).float()
                         val_metrics = evaluate_validation(
                             model, tokenizer, bias_tensor, val_problems,
@@ -598,7 +620,7 @@ def main() -> None:
                             best_val_correctness = val_metrics["val_correctness"]
                             save_checkpoint(
                                 ckpt_dir / "checkpoint_best.pt", step=step,
-                                delta=torch.from_numpy(delta_raw).float(),
+                                delta=torch.from_numpy(primary_delta).float(),
                                 metadata=meta | {"step": step, "val_correctness": best_val_correctness},
                                 delta_logz=logz_tensor,
                             )
@@ -623,7 +645,7 @@ def main() -> None:
                         )
 
                     # Validation: cluster-tied deltas (Q)
-                    if cluster_tied and delta_cluster is not None:
+                    if cluster_tied and q_enable and delta_cluster is not None:
                         val_metrics_cluster = evaluate_validation(
                             model, tokenizer,
                             torch.from_numpy(delta_cluster).float(),
@@ -712,44 +734,53 @@ def main() -> None:
                 log_writer.write(log_entry)
                 log_writer._fp.flush()
 
-    # Final checkpoint (raw always, cluster if enabled)
+    # Final checkpoint
     final_path = ckpt_dir / "checkpoint_final.pt"
-    delta_raw_final = numerator / (tau * max(total_T, 1))
+    delta_raw_final = numerator / (tau * max(total_T, 1)) if q_enable and numerator is not None else None
     delta_logz_raw_final = None
     logz_final_tensor = None
     if logz_enable and logz_numerator is not None:
         delta_logz_raw_final = logz_numerator / max(total_T, 1)
         logz_final_tensor = torch.from_numpy(delta_logz_raw_final).float()
+    primary_delta_final = delta_raw_final if q_enable else delta_logz_raw_final
     save_checkpoint(
         final_path, step=step,
-        delta=torch.from_numpy(delta_raw_final).float(),
+        delta=torch.from_numpy(primary_delta_final).float(),
         metadata=meta | {"step": step, "elapsed_s": time.time() - t0, "total_T": total_T},
-        delta_logz=logz_final_tensor,
+        delta_logz=logz_final_tensor if logz_enable and q_enable else None,
     )
 
     beta_final = None
     if cluster_tied:
-        beta_final, delta_cluster_final = _cluster_aggregate(delta_raw_final, cluster_map_np, K)
+        primary_cluster_final = None
         logz_cluster_final_tensor = None
+        if q_enable and delta_raw_final is not None:
+            beta_final, delta_cluster_final = _cluster_aggregate(delta_raw_final, cluster_map_np, K)
+            primary_cluster_final = delta_cluster_final
         if logz_enable and delta_logz_raw_final is not None:
             _, delta_logz_cluster_final = _cluster_aggregate(delta_logz_raw_final, cluster_map_np, K)
-            logz_cluster_final_tensor = torch.from_numpy(delta_logz_cluster_final).float()
-        save_checkpoint(
-            ckpt_dir / "checkpoint_final_cluster.pt", step=step,
-            delta=torch.from_numpy(delta_cluster_final).float(),
-            metadata=meta | {"step": step, "elapsed_s": time.time() - t0,
-                             "total_T": total_T, "model_class": "cluster",
-                             "K": K, "cluster_map_path": cluster_map_path},
-            delta_logz=logz_cluster_final_tensor,
-        )
+            if q_enable:
+                logz_cluster_final_tensor = torch.from_numpy(delta_logz_cluster_final).float()
+            else:
+                primary_cluster_final = delta_logz_cluster_final
+        if primary_cluster_final is not None:
+            save_checkpoint(
+                ckpt_dir / "checkpoint_final_cluster.pt", step=step,
+                delta=torch.from_numpy(primary_cluster_final).float(),
+                metadata=meta | {"step": step, "elapsed_s": time.time() - t0,
+                                 "total_T": total_T, "model_class": "cluster",
+                                 "K": K, "cluster_map_path": cluster_map_path},
+                delta_logz=logz_cluster_final_tensor,
+            )
 
     final_state = {
         "step": step,
-        "numerator": numerator,
         "total_T": total_T,
         "cumulative_reward_evals": cumulative_reward_evals,
         "visited": visited,
     }
+    if q_enable and numerator is not None:
+        final_state["numerator"] = numerator
     if cluster_tied and beta_final is not None:
         final_state["beta"] = beta_final
     if logz_enable and logz_numerator is not None:

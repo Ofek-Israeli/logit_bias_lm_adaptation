@@ -46,13 +46,13 @@ class TokenBiasFFN(nn.Module):
 
         layers.append(nn.Linear(prev_dim, 1))
         self.net = nn.Sequential(*layers)
-        self._init_zeros()
+        self._init_weights()
 
-    def _init_zeros(self) -> None:
-        """Initialize all weights and biases to zero so the FFN starts as the identity-to-zero map."""
+    def _init_weights(self) -> None:
+        """Kaiming Normal for weights (suitable for ReLU/GELU), zero for biases."""
         for m in self.net:
             if isinstance(m, nn.Linear):
-                nn.init.zeros_(m.weight)
+                nn.init.kaiming_normal_(m.weight, nonlinearity="relu")
                 if m.bias is not None:
                     nn.init.zeros_(m.bias)
 
