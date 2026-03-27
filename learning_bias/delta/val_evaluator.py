@@ -34,7 +34,8 @@ def evaluate_validation(
     """Evaluate current bias on validation problems via batched greedy generation.
 
     Returns dict with keys:
-      val_correctness, val_mean_reward, val_num_correct, val_total
+      val_correctness, val_mean_reward, val_mean_gen_length,
+      val_num_correct, val_total
     """
     device = next(model.parameters()).device
     bias_proc = BiasLogitsProcessor(bias.to(device))
@@ -53,6 +54,7 @@ def evaluate_validation(
     total = len(val_problems)
     correct = 0
     total_reward = 0.0
+    total_gen_length = 0
 
     prompts = [build_prompt(p["problem"]) for p in val_problems]
 
@@ -87,12 +89,14 @@ def evaluate_validation(
             )
             correct += int(c)
             total_reward += r
+            total_gen_length += num_tokens
 
     tokenizer.padding_side = orig_padding_side
 
     return {
         "val_correctness": correct / max(total, 1),
         "val_mean_reward": total_reward / max(total, 1),
+        "val_mean_gen_length": total_gen_length / max(total, 1),
         "val_num_correct": correct,
         "val_total": total,
     }

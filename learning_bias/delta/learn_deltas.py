@@ -85,6 +85,8 @@ def main() -> None:
     num_sampled_pos = get_int(cfg, "DELTA_NUM_SAMPLED_POSITIONS", 2)
     num_candidate_tok = get_int(cfg, "DELTA_NUM_CANDIDATE_TOKENS", 0)
     M = get_int(cfg, "DELTA_NUM_CONTINUATIONS", 1)
+    cont_batch_size = get_int(cfg, "DELTA_CONTINUATION_BATCH_SIZE", 8)
+    traj_batch_size = get_int(cfg, "DELTA_TRAJ_BATCH_SIZE", 4)
     continuation_temp = get_float(cfg, "REINFORCE_TEMPERATURE", 1.0)
     reward_mode = get_reward_mode(cfg)
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
@@ -328,28 +330,48 @@ def main() -> None:
     log_path = run_dir / "train_log.jsonl"
     log_writer = jsonlines.open(str(log_path), mode="a")
 
-    # ---- Startup validation: baseline + resumed checkpoint ----
+    # ---- Startup validation: baseline (fresh) or resumed checkpoint ----
     if val_enable and val_problems:
         from val_evaluator import evaluate_validation
 
-        zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
-        baseline_metrics = evaluate_validation(
-            model, tokenizer, zero_bias, val_problems,
-            max_gen_tokens=max_length, reward_mode=reward_mode,
-            max_length=max_length,
-            lambda_correctness=lambda_c, lambda_length=lambda_l,
-        )
-        log.info(
-            f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
-            f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
-        )
-        baseline_entry = {"step": 0, "epoch": 0, "cumulative_reward_evals": 0,
-                          "tag": "baseline"}
-        baseline_entry.update(baseline_metrics)
-        log_writer.write(baseline_entry)
-        log_writer._fp.flush()
-
-        if start_step > 1:
+        if start_step == 1:
+            zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
+            baseline_metrics = evaluate_validation(
+                model, tokenizer, zero_bias, val_problems,
+                max_gen_tokens=max_length, reward_mode=reward_mode,
+                max_length=max_length,
+                lambda_correctness=lambda_c, lambda_length=lambda_l,
+            )
+            log.info(
+                f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
+                f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
+            )
+            baseline_entry = {"step": 0, "epoch": 0, "cumulative_reward_evals": 0,
+                              "tag": "baseline"}
+            baseline_entry.update(baseline_metrics)
+            _bv = baseline_metrics["val_correctness"]
+            _br = baseline_metrics["val_mean_reward"]
+            _bl = baseline_metrics["val_mean_gen_length"]
+            _bn = baseline_metrics["val_num_correct"]
+            _active_suffixes = []
+            if logz_enable and raw_vector_enable:
+                _active_suffixes.append("_logz")
+            if logz_enable and cluster_tied:
+                _active_suffixes.append("_cluster_logz")
+            if logz_enable and encoder_enable:
+                _active_suffixes.append("_ffn_logz")
+            if q_enable and cluster_tied:
+                _active_suffixes.append("_cluster")
+            if q_enable and encoder_enable:
+                _active_suffixes.append("_ffn")
+            for _sfx in _active_suffixes:
+                baseline_entry[f"val_correctness{_sfx}"] = _bv
+                baseline_entry[f"val_mean_reward{_sfx}"] = _br
+                baseline_entry[f"val_mean_gen_length{_sfx}"] = _bl
+                baseline_entry[f"val_num_correct{_sfx}"] = _bn
+            log_writer.write(baseline_entry)
+            log_writer._fp.flush()
+        else:
             if q_enable:
                 resumed_delta = numerator / (tau * max(total_T, 1))
                 label = "resumed raw Q"
@@ -369,102 +391,149 @@ def main() -> None:
                 f"correctness={resumed_metrics['val_correctness']:.4f} "
                 f"({resumed_metrics['val_num_correct']}/{resumed_metrics['val_total']})"
             )
-            resumed_entry = {"step": resumed_step, "epoch": 0,
-                             "cumulative_reward_evals": cumulative_reward_evals,
-                             "tag": "resumed"}
-            resumed_entry.update(resumed_metrics)
-            log_writer.write(resumed_entry)
-            log_writer._fp.flush()
 
     step = 0
     t0 = time.time()
+
+    orig_padding_side = tokenizer.padding_side
+    need_buffer = logz_enable or (q_enable and M > 1 and logz_enable)
 
     for epoch in range(1, num_epochs + 1):
         epoch_problems = list(problems)
         random.shuffle(epoch_problems)
 
-        pbar = tqdm(enumerate(epoch_problems), total=N, desc=f"epoch {epoch}/{num_epochs}")
-        for step_in_epoch, problem in pbar:
-            step += 1
-            if step < start_step:
+        pbar = tqdm(range(0, N, traj_batch_size), desc=f"epoch {epoch}/{num_epochs}")
+        for batch_start in pbar:
+            batch_problems = epoch_problems[batch_start:batch_start + traj_batch_size]
+            batch_steps = []
+            for _bi in range(len(batch_problems)):
+                step += 1
+                batch_steps.append(step)
+
+            if batch_steps[-1] < start_step:
                 continue
-            prompt_text = build_prompt(problem["problem"])
-            prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+            skip_until = max(start_step, batch_steps[0])
+
+            # --- Batched trajectory generation ---
+            prompt_texts = [build_prompt(p["problem"]) for p in batch_problems]
+            tokenizer.padding_side = "left"
+            encoded = tokenizer(
+                prompt_texts, return_tensors="pt", padding=True, truncation=False,
+            ).to(device)
+            tokenizer.padding_side = orig_padding_side
 
             with torch.no_grad():
-                trajectory = model.generate(
-                    prompt_ids, generation_config=gen_config_traj,
+                traj_outputs = model.generate(
+                    **encoded, generation_config=gen_config_traj,
                     pad_token_id=tokenizer.pad_token_id,
                     stop_strings=[STOP_STRING], tokenizer=tokenizer,
                 )
-            gen_ids = trajectory[0, prompt_ids.shape[1]:]
-            traj_len = gen_ids.shape[0]
 
-            if traj_len < 1:
-                log.warning(f"Step {step}: empty trajectory, skipping")
-                continue
+            prompt_lens = encoded["attention_mask"].sum(dim=1)
 
-            # Position selection with importance weighting
-            if num_sampled_pos > 0 and num_sampled_pos < traj_len:
-                S_i = sorted(random.sample(range(traj_len), num_sampled_pos))
-                weight = traj_len / len(S_i)
-            else:
-                S_i = list(range(traj_len))
-                weight = 1.0
+            # --- Process each problem individually ---
+            for bi, (prob, s) in enumerate(zip(batch_problems, batch_steps)):
+                if s < skip_until:
+                    continue
+                plen = int(prompt_lens[bi])
+                gen_ids = traj_outputs[bi, plen:]
+                gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
+                traj_len = gen_ids.shape[0]
 
-            for pos in S_i:
-                context_ids = torch.cat([prompt_ids[0], gen_ids[:pos]]).unsqueeze(0)
+                if traj_len < 1:
+                    log.warning(f"Step {s}: empty trajectory, skipping")
+                    continue
 
-                if num_candidate_tok > 0 and num_candidate_tok < vocab_size:
-                    sampled_tokens = sorted(random.sample(range(vocab_size), num_candidate_tok))
+                prompt_ids_i = encoded["input_ids"][bi, -plen:].unsqueeze(0)
+
+                if num_sampled_pos > 0 and num_sampled_pos < traj_len:
+                    S_i = sorted(random.sample(range(traj_len), num_sampled_pos))
+                    weight = traj_len / len(S_i)
                 else:
-                    sampled_tokens = list(range(vocab_size))
+                    S_i = list(range(traj_len))
+                    weight = 1.0
 
-                for tok_id in sampled_tokens:
-                    visited[tok_id] = True
+                # --- Collect all (position, candidate) pairs for batched continuation ---
+                all_input_rows = []
+                row_meta = []
+                for pos in S_i:
+                    context_ids = torch.cat([prompt_ids_i[0], gen_ids[:pos]])
 
-                chunk_size = 8
-                for chunk_start in range(0, len(sampled_tokens), chunk_size):
-                    chunk_ids = sampled_tokens[chunk_start:chunk_start + chunk_size]
-                    batch_size_a = len(chunk_ids)
+                    if num_candidate_tok > 0 and num_candidate_tok < vocab_size:
+                        sampled_tokens = sorted(random.sample(range(vocab_size), num_candidate_tok))
+                    else:
+                        sampled_tokens = list(range(vocab_size))
 
-                    forced_tokens = torch.tensor(chunk_ids, device=device)
-                    context_expanded = context_ids.expand(batch_size_a, -1)
-                    input_ids = torch.cat(
-                        [context_expanded, forced_tokens.unsqueeze(1)], dim=1
-                    )
-                    attention_mask = torch.ones_like(input_ids)
+                    for tok_id in sampled_tokens:
+                        visited[tok_id] = True
 
-                    need_buffer = logz_enable or (q_enable and M > 1 and logz_enable)
+                    for tok_id in sampled_tokens:
+                        row = torch.cat([context_ids, torch.tensor([tok_id], device=device)])
+                        all_input_rows.append(row)
+                        row_meta.append(tok_id)
+
+                if not all_input_rows:
+                    total_T += traj_len
+                    traj_len_for_log = traj_len
+                    S_i_for_log = S_i
+                    # fall through to log_entry with empty work
+                else:
+                    max_row_len = max(r.shape[0] for r in all_input_rows)
+                    padded_rows = []
+                    mask_rows = []
+                    pad_id = tokenizer.pad_token_id
+                    for row in all_input_rows:
+                        pad_len = max_row_len - row.shape[0]
+                        if pad_len > 0:
+                            padded_rows.append(torch.cat([
+                                torch.full((pad_len,), pad_id, device=device, dtype=row.dtype),
+                                row,
+                            ]))
+                            mask_rows.append(torch.cat([
+                                torch.zeros(pad_len, device=device, dtype=torch.long),
+                                torch.ones(row.shape[0], device=device, dtype=torch.long),
+                            ]))
+                        else:
+                            padded_rows.append(row)
+                            mask_rows.append(torch.ones(row.shape[0], device=device, dtype=torch.long))
+
+                    total_rows = len(padded_rows)
                     if need_buffer:
-                        reward_buf = np.zeros((batch_size_a, M), dtype=np.float64)
+                        reward_buf = np.zeros((total_rows, M), dtype=np.float64)
 
-                    for _m in range(M):
-                        with torch.no_grad():
-                            continuations = model.generate(
-                                input_ids, generation_config=gen_config_cont,
-                                attention_mask=attention_mask,
-                                pad_token_id=tokenizer.pad_token_id,
-                                stop_strings=[STOP_STRING], tokenizer=tokenizer,
-                            )
-                        for j in range(batch_size_a):
-                            gen_part = continuations[j, input_ids.shape[1]:]
-                            gen_text = tokenizer.decode(gen_part, skip_special_tokens=True)
-                            num_tokens = gen_part.shape[0]
-                            r = compute_reward(
-                                gen_text, problem["solution"],
-                                reward_mode, max_length, num_tokens,
-                                lambda_c, lambda_l,
-                            )
-                            cumulative_reward_evals += 1
-                            if need_buffer:
-                                reward_buf[j, _m] = r
-                            else:
-                                numerator[chunk_ids[j]] += weight * r / M
+                    for chunk_start in range(0, total_rows, cont_batch_size):
+                        chunk_end = min(chunk_start + cont_batch_size, total_rows)
+                        input_ids = torch.stack(padded_rows[chunk_start:chunk_end])
+                        attention_mask = torch.stack(mask_rows[chunk_start:chunk_end])
+                        batch_size_a = input_ids.shape[0]
+
+                        for _m in range(M):
+                            with torch.no_grad():
+                                continuations = model.generate(
+                                    input_ids, generation_config=gen_config_cont,
+                                    attention_mask=attention_mask,
+                                    pad_token_id=tokenizer.pad_token_id,
+                                    stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                                )
+                            for j in range(batch_size_a):
+                                abs_j = chunk_start + j
+                                gen_part = continuations[j, input_ids.shape[1]:]
+                                gen_text = tokenizer.decode(gen_part, skip_special_tokens=True)
+                                num_tokens = gen_part.shape[0]
+                                r = compute_reward(
+                                    gen_text, prob["solution"],
+                                    reward_mode, max_length, num_tokens,
+                                    lambda_c, lambda_l,
+                                )
+                                cumulative_reward_evals += 1
+                                if need_buffer:
+                                    reward_buf[abs_j, _m] = r
+                                else:
+                                    numerator[row_meta[abs_j]] += weight * r / M
 
                     if need_buffer:
-                        for j in range(batch_size_a):
-                            tok = chunk_ids[j]
+                        for j in range(total_rows):
+                            tok = row_meta[j]
                             if q_enable:
                                 mean_r = np.mean(reward_buf[j])
                                 numerator[tok] += weight * mean_r
@@ -474,265 +543,275 @@ def main() -> None:
                                 logz_val = max_sr + np.log(np.mean(np.exp(scaled_r - max_sr)))
                                 logz_numerator[tok] += weight * logz_val
 
-            total_T += traj_len
+                total_T += traj_len
 
-            delta_raw = numerator / (tau * max(total_T, 1)) if q_enable else None
+                delta_raw = numerator / (tau * max(total_T, 1)) if q_enable else None
 
-            delta_logz_raw = None
-            delta_logz_cluster = None
-            if logz_enable:
-                delta_logz_raw = logz_numerator / max(total_T, 1)
+                delta_logz_raw = None
+                delta_logz_cluster = None
+                if logz_enable:
+                    delta_logz_raw = logz_numerator / max(total_T, 1)
 
-            beta = None
-            delta_cluster = None
-            if cluster_tied and q_enable and delta_raw is not None:
-                beta, delta_cluster = _cluster_aggregate(delta_raw, cluster_map_np, K)
-            if cluster_tied and logz_enable and delta_logz_raw is not None:
-                _, delta_logz_cluster = _cluster_aggregate(delta_logz_raw, cluster_map_np, K)
+                beta = None
+                delta_cluster = None
+                if cluster_tied and q_enable and delta_raw is not None:
+                    beta, delta_cluster = _cluster_aggregate(delta_raw, cluster_map_np, K)
+                if cluster_tied and logz_enable and delta_logz_raw is not None:
+                    _, delta_logz_cluster = _cluster_aggregate(delta_logz_raw, cluster_map_np, K)
 
-            elapsed = time.time() - t0
-            log_entry = {
-                "step": step,
-                "epoch": epoch,
-                "cumulative_reward_evals": cumulative_reward_evals,
-                "traj_len": traj_len,
-                "positions_sampled": len(S_i),
-                "total_T": total_T,
-                "elapsed_s": elapsed,
-            }
-            if q_enable and delta_raw is not None:
-                log_entry["delta_mean"] = float(np.mean(delta_raw))
-                log_entry["delta_std"] = float(np.std(delta_raw))
-                log_entry["delta_max_abs"] = float(np.max(np.abs(delta_raw)))
-                if cluster_tied and delta_cluster is not None:
-                    log_entry["delta_cluster_mean"] = float(np.mean(delta_cluster))
-                    log_entry["delta_cluster_std"] = float(np.std(delta_cluster))
-                    log_entry["beta_norm"] = float(np.linalg.norm(beta))
-                    log_entry["beta_max_abs"] = float(np.max(np.abs(beta)))
-            if logz_enable and delta_logz_raw is not None:
-                log_entry["delta_logz_mean"] = float(np.mean(delta_logz_raw))
-                log_entry["delta_logz_std"] = float(np.std(delta_logz_raw))
-                log_entry["delta_logz_max_abs"] = float(np.max(np.abs(delta_logz_raw)))
-                if cluster_tied and delta_logz_cluster is not None:
-                    log_entry["delta_cluster_logz_mean"] = float(np.mean(delta_logz_cluster))
-                    log_entry["delta_cluster_logz_std"] = float(np.std(delta_logz_cluster))
-
-            # Checkpoint + validation + encoder (tied together)
-            if cumulative_reward_evals >= next_checkpoint_at:
-                evals_tag = cumulative_reward_evals
-                cp_path = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}.pt"
-                primary_delta = delta_raw if q_enable else delta_logz_raw
-                logz_tensor = torch.from_numpy(delta_logz_raw).float() if logz_enable and q_enable and delta_logz_raw is not None else None
-                save_checkpoint(
-                    cp_path, step=step,
-                    delta=torch.from_numpy(primary_delta).float(),
-                    metadata=meta | {"step": step, "elapsed_s": elapsed, "total_T": total_T},
-                    delta_logz=logz_tensor,
-                )
-                if cluster_tied:
-                    primary_cluster = delta_cluster if q_enable else delta_logz_cluster
-                    if primary_cluster is not None:
-                        logz_cluster_tensor = torch.from_numpy(delta_logz_cluster).float() if logz_enable and q_enable and delta_logz_cluster is not None else None
-                        cluster_cp = cp_path.with_name(cp_path.stem + "_cluster.pt")
-                        save_checkpoint(
-                            cluster_cp, step=step,
-                            delta=torch.from_numpy(primary_cluster).float(),
-                            metadata=meta | {"step": step, "elapsed_s": elapsed,
-                                             "total_T": total_T, "model_class": "cluster",
-                                             "K": K, "cluster_map_path": cluster_map_path},
-                            delta_logz=logz_cluster_tensor,
-                        )
-                state_path = cp_path.with_name(cp_path.stem + "_state.pt")
-                state_dict = {
-                    "step": step,
-                    "total_T": total_T,
+                elapsed = time.time() - t0
+                log_entry = {
+                    "step": s,
+                    "epoch": epoch,
                     "cumulative_reward_evals": cumulative_reward_evals,
-                    "visited": visited,
+                    "traj_len": traj_len,
+                    "positions_sampled": len(S_i),
+                    "total_T": total_T,
+                    "elapsed_s": elapsed,
                 }
-                if q_enable and numerator is not None:
-                    state_dict["numerator"] = numerator
-                if cluster_tied and beta is not None:
-                    state_dict["beta"] = beta
-                if logz_enable and logz_numerator is not None:
-                    state_dict["logz_numerator"] = logz_numerator
-                torch.save(state_dict, state_path)
-                log.info(f"Saved checkpoint at step {step} (evals={evals_tag}): {cp_path}")
+                if q_enable and delta_raw is not None:
+                    log_entry["delta_mean"] = float(np.mean(delta_raw))
+                    log_entry["delta_std"] = float(np.std(delta_raw))
+                    log_entry["delta_max_abs"] = float(np.max(np.abs(delta_raw)))
+                    if cluster_tied and delta_cluster is not None:
+                        log_entry["delta_cluster_mean"] = float(np.mean(delta_cluster))
+                        log_entry["delta_cluster_std"] = float(np.std(delta_cluster))
+                        log_entry["beta_norm"] = float(np.linalg.norm(beta))
+                        log_entry["beta_max_abs"] = float(np.max(np.abs(beta)))
+                if logz_enable and delta_logz_raw is not None:
+                    log_entry["delta_logz_mean"] = float(np.mean(delta_logz_raw))
+                    log_entry["delta_logz_std"] = float(np.std(delta_logz_raw))
+                    log_entry["delta_logz_max_abs"] = float(np.max(np.abs(delta_logz_raw)))
+                    if cluster_tied and delta_logz_cluster is not None:
+                        log_entry["delta_cluster_logz_mean"] = float(np.mean(delta_logz_cluster))
+                        log_entry["delta_cluster_logz_std"] = float(np.std(delta_logz_cluster))
 
-                # Train FFN on raw Q deltas (if encoder and Q enabled)
-                ffn_delta_tensor = None
-                if encoder_enable and q_enable and ffn is not None and delta_raw is not None:
-                    targets_t = torch.from_numpy(delta_raw).float().to(device)
-                    visited_mask = torch.from_numpy(visited).float().to(device)
-                    enc_loss = _train_ffn_to_convergence(
-                        ffn, ffn_optimizer, reduced_t, targets_t, visited_mask, device,
-                        enc_max_epochs, enc_convergence,
+                # Checkpoint + validation + encoder (tied together)
+                if cumulative_reward_evals >= next_checkpoint_at:
+                    evals_tag = cumulative_reward_evals
+                    cp_path = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}.pt"
+                    primary_delta = delta_raw if q_enable else delta_logz_raw
+                    logz_tensor = torch.from_numpy(delta_logz_raw).float() if logz_enable and q_enable and delta_logz_raw is not None else None
+                    save_checkpoint(
+                        cp_path, step=s,
+                        delta=torch.from_numpy(primary_delta).float(),
+                        metadata=meta | {"step": s, "elapsed_s": elapsed, "total_T": total_T},
+                        delta_logz=logz_tensor,
                     )
-                    ffn.eval()
-                    ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t)
-                    ffn_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn.pt"
-                    torch.save({
-                        "step": step, "model_state": ffn.state_dict(),
-                        "ffn_delta": ffn_delta_tensor,
-                        "encoder_loss": enc_loss,
-                    }, ffn_cp)
-                    log_entry["encoder_loss"] = enc_loss
-                    log.info(f"  FFN (Q) trained (loss={enc_loss:.6f})")
-
-                # Train FFN on raw logZ deltas (if both encoder and logZ enabled)
-                ffn_logz_delta_tensor = None
-                if encoder_enable and logz_enable and ffn_logz is not None and delta_logz_raw is not None:
-                    targets_logz_t = torch.from_numpy(delta_logz_raw).float().to(device)
-                    visited_mask = torch.from_numpy(visited).float().to(device)
-                    enc_logz_loss = _train_ffn_to_convergence(
-                        ffn_logz, ffn_logz_optimizer, reduced_t, targets_logz_t, visited_mask, device,
-                        enc_max_epochs, enc_convergence,
-                    )
-                    ffn_logz.eval()
-                    ffn_logz_delta_tensor = materialize_bias_vector(ffn_logz, reduced_t)
-                    ffn_logz_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn_logz.pt"
-                    torch.save({
-                        "step": step, "model_state": ffn_logz.state_dict(),
-                        "ffn_delta_logz": ffn_logz_delta_tensor,
-                        "encoder_logz_loss": enc_logz_loss,
-                    }, ffn_logz_cp)
-                    log_entry["encoder_logz_loss"] = enc_logz_loss
-                    log.info(f"  FFN (logZ) trained (loss={enc_logz_loss:.6f})")
-
-                if val_enable and val_problems:
-                    from val_evaluator import evaluate_validation
-
-                    # Validation: raw Q deltas
-                    if raw_vector_enable and q_enable and delta_raw is not None:
-                        bias_tensor = torch.from_numpy(delta_raw).float()
-                        val_metrics = evaluate_validation(
-                            model, tokenizer, bias_tensor, val_problems,
-                            max_gen_tokens=max_length, reward_mode=reward_mode,
-                            max_length=max_length,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
-                        )
-                        log_entry.update(val_metrics)
-                        log.info(
-                            f"Step {step} val (raw Q): correctness={val_metrics['val_correctness']:.4f} "
-                            f"({val_metrics['val_num_correct']}/{val_metrics['val_total']})"
-                        )
-
-                        if val_save_best and val_metrics["val_correctness"] > best_val_correctness:
-                            best_val_correctness = val_metrics["val_correctness"]
+                    if cluster_tied:
+                        primary_cluster = delta_cluster if q_enable else delta_logz_cluster
+                        if primary_cluster is not None:
+                            logz_cluster_tensor = torch.from_numpy(delta_logz_cluster).float() if logz_enable and q_enable and delta_logz_cluster is not None else None
+                            cluster_cp = cp_path.with_name(cp_path.stem + "_cluster.pt")
                             save_checkpoint(
-                                ckpt_dir / "checkpoint_best.pt", step=step,
-                                delta=torch.from_numpy(primary_delta).float(),
-                                metadata=meta | {"step": step, "val_correctness": best_val_correctness},
-                                delta_logz=logz_tensor,
+                                cluster_cp, step=s,
+                                delta=torch.from_numpy(primary_cluster).float(),
+                                metadata=meta | {"step": s, "elapsed_s": elapsed,
+                                                 "total_T": total_T, "model_class": "cluster",
+                                                 "K": K, "cluster_map_path": cluster_map_path},
+                                delta_logz=logz_cluster_tensor,
                             )
-                            log.info(f"New best checkpoint at step {step} (val_correctness={best_val_correctness:.4f})")
+                    state_path = cp_path.with_name(cp_path.stem + "_state.pt")
+                    state_dict = {
+                        "step": s,
+                        "total_T": total_T,
+                        "cumulative_reward_evals": cumulative_reward_evals,
+                        "visited": visited,
+                    }
+                    if q_enable and numerator is not None:
+                        state_dict["numerator"] = numerator
+                    if cluster_tied and beta is not None:
+                        state_dict["beta"] = beta
+                    if logz_enable and logz_numerator is not None:
+                        state_dict["logz_numerator"] = logz_numerator
+                    torch.save(state_dict, state_path)
+                    log.info(f"Saved checkpoint at step {s} (evals={evals_tag}): {cp_path}")
 
-                    # Validation: raw logZ
-                    if raw_vector_enable and logz_enable and delta_logz_raw is not None:
-                        val_metrics_logz = evaluate_validation(
-                            model, tokenizer,
-                            torch.from_numpy(delta_logz_raw).float(),
-                            val_problems,
-                            max_gen_tokens=max_length, reward_mode=reward_mode,
-                            max_length=max_length,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
+                    ffn_delta_tensor = None
+                    if encoder_enable and q_enable and ffn is not None and delta_raw is not None:
+                        targets_t = torch.from_numpy(delta_raw).float().to(device)
+                        visited_mask = torch.from_numpy(visited).float().to(device)
+                        enc_loss = _train_ffn_to_convergence(
+                            ffn, ffn_optimizer, reduced_t, targets_t, visited_mask, device,
+                            enc_max_epochs, enc_convergence,
                         )
-                        log_entry["val_correctness_logz"] = val_metrics_logz["val_correctness"]
-                        log_entry["val_mean_reward_logz"] = val_metrics_logz["val_mean_reward"]
-                        log_entry["val_num_correct_logz"] = val_metrics_logz["val_num_correct"]
-                        log.info(
-                            f"Step {step} val (raw logZ): correctness={val_metrics_logz['val_correctness']:.4f} "
-                            f"({val_metrics_logz['val_num_correct']}/{val_metrics_logz['val_total']})"
-                        )
+                        ffn.eval()
+                        ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t)
+                        ffn_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn.pt"
+                        torch.save({
+                            "step": s, "model_state": ffn.state_dict(),
+                            "ffn_delta": ffn_delta_tensor,
+                            "encoder_loss": enc_loss,
+                        }, ffn_cp)
+                        log_entry["encoder_loss"] = enc_loss
+                        log.info(f"  FFN (Q) trained (loss={enc_loss:.6f})")
 
-                    # Validation: cluster-tied deltas (Q)
-                    if cluster_tied and q_enable and delta_cluster is not None:
-                        val_metrics_cluster = evaluate_validation(
-                            model, tokenizer,
-                            torch.from_numpy(delta_cluster).float(),
-                            val_problems,
-                            max_gen_tokens=max_length, reward_mode=reward_mode,
-                            max_length=max_length,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
+                    ffn_logz_delta_tensor = None
+                    if encoder_enable and logz_enable and ffn_logz is not None and delta_logz_raw is not None:
+                        targets_logz_t = torch.from_numpy(delta_logz_raw).float().to(device)
+                        visited_mask = torch.from_numpy(visited).float().to(device)
+                        enc_logz_loss = _train_ffn_to_convergence(
+                            ffn_logz, ffn_logz_optimizer, reduced_t, targets_logz_t, visited_mask, device,
+                            enc_max_epochs, enc_convergence,
                         )
-                        log_entry["val_correctness_cluster"] = val_metrics_cluster["val_correctness"]
-                        log_entry["val_mean_reward_cluster"] = val_metrics_cluster["val_mean_reward"]
-                        log_entry["val_num_correct_cluster"] = val_metrics_cluster["val_num_correct"]
-                        log.info(
-                            f"Step {step} val (cluster Q): correctness={val_metrics_cluster['val_correctness']:.4f} "
-                            f"({val_metrics_cluster['val_num_correct']}/{val_metrics_cluster['val_total']})"
-                        )
+                        ffn_logz.eval()
+                        ffn_logz_delta_tensor = materialize_bias_vector(ffn_logz, reduced_t)
+                        ffn_logz_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn_logz.pt"
+                        torch.save({
+                            "step": s, "model_state": ffn_logz.state_dict(),
+                            "ffn_delta_logz": ffn_logz_delta_tensor,
+                            "encoder_logz_loss": enc_logz_loss,
+                        }, ffn_logz_cp)
+                        log_entry["encoder_logz_loss"] = enc_logz_loss
+                        log.info(f"  FFN (logZ) trained (loss={enc_logz_loss:.6f})")
 
-                    # Validation: cluster-tied logZ
-                    if cluster_tied and logz_enable and delta_logz_cluster is not None:
-                        val_metrics_cluster_logz = evaluate_validation(
-                            model, tokenizer,
-                            torch.from_numpy(delta_logz_cluster).float(),
-                            val_problems,
-                            max_gen_tokens=max_length, reward_mode=reward_mode,
-                            max_length=max_length,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
-                        )
-                        log_entry["val_correctness_cluster_logz"] = val_metrics_cluster_logz["val_correctness"]
-                        log_entry["val_mean_reward_cluster_logz"] = val_metrics_cluster_logz["val_mean_reward"]
-                        log_entry["val_num_correct_cluster_logz"] = val_metrics_cluster_logz["val_num_correct"]
-                        log.info(
-                            f"Step {step} val (cluster logZ): correctness={val_metrics_cluster_logz['val_correctness']:.4f} "
-                            f"({val_metrics_cluster_logz['val_num_correct']}/{val_metrics_cluster_logz['val_total']})"
-                        )
+                    if val_enable and val_problems:
+                        from val_evaluator import evaluate_validation
 
-                    # Validation: FFN (Q) deltas
-                    if encoder_enable and ffn_delta_tensor is not None:
-                        val_metrics_ffn = evaluate_validation(
-                            model, tokenizer, ffn_delta_tensor, val_problems,
-                            max_gen_tokens=max_length, reward_mode=reward_mode,
-                            max_length=max_length,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
-                        )
-                        log_entry["val_correctness_ffn"] = val_metrics_ffn["val_correctness"]
-                        log_entry["val_mean_reward_ffn"] = val_metrics_ffn["val_mean_reward"]
-                        log_entry["val_num_correct_ffn"] = val_metrics_ffn["val_num_correct"]
-                        log.info(
-                            f"Step {step} val (FFN Q): correctness={val_metrics_ffn['val_correctness']:.4f} "
-                            f"({val_metrics_ffn['val_num_correct']}/{val_metrics_ffn['val_total']})"
-                        )
+                        if raw_vector_enable and q_enable and delta_raw is not None:
+                            bias_tensor = torch.from_numpy(delta_raw).float()
+                            val_metrics = evaluate_validation(
+                                model, tokenizer, bias_tensor, val_problems,
+                                max_gen_tokens=max_length, reward_mode=reward_mode,
+                                max_length=max_length,
+                                lambda_correctness=lambda_c, lambda_length=lambda_l,
+                            )
+                            log_entry.update(val_metrics)
+                            log.info(
+                                f"Step {s} val (raw Q): correctness={val_metrics['val_correctness']:.4f} "
+                                f"({val_metrics['val_num_correct']}/{val_metrics['val_total']})"
+                            )
 
-                    # Validation: FFN (logZ) deltas
-                    if encoder_enable and logz_enable and ffn_logz_delta_tensor is not None:
-                        val_metrics_ffn_logz = evaluate_validation(
-                            model, tokenizer, ffn_logz_delta_tensor, val_problems,
-                            max_gen_tokens=max_length, reward_mode=reward_mode,
-                            max_length=max_length,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
-                        )
-                        log_entry["val_correctness_ffn_logz"] = val_metrics_ffn_logz["val_correctness"]
-                        log_entry["val_mean_reward_ffn_logz"] = val_metrics_ffn_logz["val_mean_reward"]
-                        log_entry["val_num_correct_ffn_logz"] = val_metrics_ffn_logz["val_num_correct"]
-                        log.info(
-                            f"Step {step} val (FFN logZ): correctness={val_metrics_ffn_logz['val_correctness']:.4f} "
-                            f"({val_metrics_ffn_logz['val_num_correct']}/{val_metrics_ffn_logz['val_total']})"
-                        )
+                            if val_save_best and val_metrics["val_correctness"] > best_val_correctness:
+                                best_val_correctness = val_metrics["val_correctness"]
+                                save_checkpoint(
+                                    ckpt_dir / "checkpoint_best.pt", step=s,
+                                    delta=torch.from_numpy(primary_delta).float(),
+                                    metadata=meta | {"step": s, "val_correctness": best_val_correctness},
+                                    delta_logz=logz_tensor,
+                                )
+                                log.info(f"New best checkpoint at step {s} (val_correctness={best_val_correctness:.4f})")
 
-                    log_writer.write(log_entry)
-                    log_writer._fp.flush()
+                        if raw_vector_enable and logz_enable and delta_logz_raw is not None:
+                            val_metrics_logz = evaluate_validation(
+                                model, tokenizer,
+                                torch.from_numpy(delta_logz_raw).float(),
+                                val_problems,
+                                max_gen_tokens=max_length, reward_mode=reward_mode,
+                                max_length=max_length,
+                                lambda_correctness=lambda_c, lambda_length=lambda_l,
+                            )
+                            log_entry["val_correctness_logz"] = val_metrics_logz["val_correctness"]
+                            log_entry["val_mean_reward_logz"] = val_metrics_logz["val_mean_reward"]
+                            log_entry["val_mean_gen_length_logz"] = val_metrics_logz["val_mean_gen_length"]
+                            log_entry["val_num_correct_logz"] = val_metrics_logz["val_num_correct"]
+                            log.info(
+                                f"Step {s} val (raw logZ): correctness={val_metrics_logz['val_correctness']:.4f} "
+                                f"({val_metrics_logz['val_num_correct']}/{val_metrics_logz['val_total']})"
+                            )
 
-                    plot_writer.update_tex(str(log_path), step)
-                    plot_writer.compile_pdf(step)
+                        if cluster_tied and q_enable and delta_cluster is not None:
+                            val_metrics_cluster = evaluate_validation(
+                                model, tokenizer,
+                                torch.from_numpy(delta_cluster).float(),
+                                val_problems,
+                                max_gen_tokens=max_length, reward_mode=reward_mode,
+                                max_length=max_length,
+                                lambda_correctness=lambda_c, lambda_length=lambda_l,
+                            )
+                            log_entry["val_correctness_cluster"] = val_metrics_cluster["val_correctness"]
+                            log_entry["val_mean_reward_cluster"] = val_metrics_cluster["val_mean_reward"]
+                            log_entry["val_mean_gen_length_cluster"] = val_metrics_cluster["val_mean_gen_length"]
+                            log_entry["val_num_correct_cluster"] = val_metrics_cluster["val_num_correct"]
+                            log.info(
+                                f"Step {s} val (cluster Q): correctness={val_metrics_cluster['val_correctness']:.4f} "
+                                f"({val_metrics_cluster['val_num_correct']}/{val_metrics_cluster['val_total']})"
+                            )
+
+                        if cluster_tied and logz_enable and delta_logz_cluster is not None:
+                            val_metrics_cluster_logz = evaluate_validation(
+                                model, tokenizer,
+                                torch.from_numpy(delta_logz_cluster).float(),
+                                val_problems,
+                                max_gen_tokens=max_length, reward_mode=reward_mode,
+                                max_length=max_length,
+                                lambda_correctness=lambda_c, lambda_length=lambda_l,
+                            )
+                            log_entry["val_correctness_cluster_logz"] = val_metrics_cluster_logz["val_correctness"]
+                            log_entry["val_mean_reward_cluster_logz"] = val_metrics_cluster_logz["val_mean_reward"]
+                            log_entry["val_mean_gen_length_cluster_logz"] = val_metrics_cluster_logz["val_mean_gen_length"]
+                            log_entry["val_num_correct_cluster_logz"] = val_metrics_cluster_logz["val_num_correct"]
+                            log.info(
+                                f"Step {s} val (cluster logZ): correctness={val_metrics_cluster_logz['val_correctness']:.4f} "
+                                f"({val_metrics_cluster_logz['val_num_correct']}/{val_metrics_cluster_logz['val_total']})"
+                            )
+
+                        if encoder_enable and ffn_delta_tensor is not None:
+                            val_metrics_ffn = evaluate_validation(
+                                model, tokenizer, ffn_delta_tensor, val_problems,
+                                max_gen_tokens=max_length, reward_mode=reward_mode,
+                                max_length=max_length,
+                                lambda_correctness=lambda_c, lambda_length=lambda_l,
+                            )
+                            log_entry["val_correctness_ffn"] = val_metrics_ffn["val_correctness"]
+                            log_entry["val_mean_reward_ffn"] = val_metrics_ffn["val_mean_reward"]
+                            log_entry["val_mean_gen_length_ffn"] = val_metrics_ffn["val_mean_gen_length"]
+                            log_entry["val_num_correct_ffn"] = val_metrics_ffn["val_num_correct"]
+                            log.info(
+                                f"Step {s} val (FFN Q): correctness={val_metrics_ffn['val_correctness']:.4f} "
+                                f"({val_metrics_ffn['val_num_correct']}/{val_metrics_ffn['val_total']})"
+                            )
+
+                        if encoder_enable and logz_enable and ffn_logz_delta_tensor is not None:
+                            val_metrics_ffn_logz = evaluate_validation(
+                                model, tokenizer, ffn_logz_delta_tensor, val_problems,
+                                max_gen_tokens=max_length, reward_mode=reward_mode,
+                                max_length=max_length,
+                                lambda_correctness=lambda_c, lambda_length=lambda_l,
+                            )
+                            log_entry["val_correctness_ffn_logz"] = val_metrics_ffn_logz["val_correctness"]
+                            log_entry["val_mean_reward_ffn_logz"] = val_metrics_ffn_logz["val_mean_reward"]
+                            log_entry["val_mean_gen_length_ffn_logz"] = val_metrics_ffn_logz["val_mean_gen_length"]
+                            log_entry["val_num_correct_ffn_logz"] = val_metrics_ffn_logz["val_num_correct"]
+                            log.info(
+                                f"Step {s} val (FFN logZ): correctness={val_metrics_ffn_logz['val_correctness']:.4f} "
+                                f"({val_metrics_ffn_logz['val_num_correct']}/{val_metrics_ffn_logz['val_total']})"
+                            )
+
+                        if "val_correctness" not in log_entry:
+                            for suffix in ("_logz", "_cluster_logz", "_ffn_logz",
+                                           "_cluster", "_ffn"):
+                                key = f"val_correctness{suffix}"
+                                if key in log_entry:
+                                    log_entry["val_correctness"] = log_entry[key]
+                                    log_entry["val_mean_reward"] = log_entry[f"val_mean_reward{suffix}"]
+                                    log_entry["val_mean_gen_length"] = log_entry[f"val_mean_gen_length{suffix}"]
+                                    log_entry["val_num_correct"] = log_entry[f"val_num_correct{suffix}"]
+                                    break
+
+                        log_writer.write(log_entry)
+                        log_writer._fp.flush()
+
+                        plot_writer.update_tex(str(log_path), s)
+                        plot_writer.compile_pdf(s)
+                    else:
+                        log_writer.write(log_entry)
+                        log_writer._fp.flush()
+
+                    if val_keep_last > 0:
+                        prune_checkpoints(ckpt_dir, val_keep_last)
+
+                    checkpoint_idx += 1
+                    next_checkpoint_at = (
+                        checkpoint_thresholds[checkpoint_idx]
+                        if checkpoint_idx < len(checkpoint_thresholds)
+                        else float("inf")
+                    )
                 else:
                     log_writer.write(log_entry)
                     log_writer._fp.flush()
 
-                if val_keep_last > 0:
-                    prune_checkpoints(ckpt_dir, val_keep_last)
-
-                checkpoint_idx += 1
-                next_checkpoint_at = (
-                    checkpoint_thresholds[checkpoint_idx]
-                    if checkpoint_idx < len(checkpoint_thresholds)
-                    else float("inf")
-                )
-            else:
-                log_writer.write(log_entry)
-                log_writer._fp.flush()
+            pbar.set_postfix(step=step, evals=cumulative_reward_evals)
 
     # Final checkpoint
     final_path = ckpt_dir / "checkpoint_final.pt"

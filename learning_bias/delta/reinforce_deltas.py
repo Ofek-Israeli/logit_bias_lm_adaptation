@@ -265,28 +265,42 @@ def main() -> None:
     log.info(f"Checkpoint schedule: {num_checkpoints} checkpoints at evals "
              f"{checkpoint_thresholds} (total_planned={total_planned_evals})")
 
-    # ---- Startup validation: baseline + resumed checkpoint ----
+    # ---- Startup validation: baseline (fresh) or resumed checkpoint ----
     if val_enable and val_problems:
         from val_evaluator import evaluate_validation
 
-        zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
-        baseline_metrics = evaluate_validation(
-            model, tokenizer, zero_bias, val_problems,
-            max_gen_tokens=max_gen, reward_mode=reward_fn,
-            max_length=max_gen,
-            lambda_correctness=lambda_c, lambda_length=lambda_l,
-        )
-        log.info(
-            f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
-            f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
-        )
-        baseline_entry = {"step": 0, "epoch": 0, "cumulative_reward_evals": 0,
-                          "tag": "baseline"}
-        baseline_entry.update(baseline_metrics)
-        metrics_writer.write(baseline_entry)
-        metrics_writer._fp.flush()
-
-        if start_step > 1:
+        if start_step == 1:
+            zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
+            baseline_metrics = evaluate_validation(
+                model, tokenizer, zero_bias, val_problems,
+                max_gen_tokens=max_gen, reward_mode=reward_fn,
+                max_length=max_gen,
+                lambda_correctness=lambda_c, lambda_length=lambda_l,
+            )
+            log.info(
+                f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
+                f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
+            )
+            baseline_entry = {"step": 0, "epoch": 0, "cumulative_reward_evals": 0,
+                              "tag": "baseline"}
+            baseline_entry.update(baseline_metrics)
+            _bv = baseline_metrics["val_correctness"]
+            _br = baseline_metrics["val_mean_reward"]
+            _bl = baseline_metrics["val_mean_gen_length"]
+            _bn = baseline_metrics["val_num_correct"]
+            _active_suffixes = []
+            if cluster_tied:
+                _active_suffixes.append("_cluster")
+            if encoder_enable:
+                _active_suffixes.append("_ffn")
+            for _sfx in _active_suffixes:
+                baseline_entry[f"val_correctness{_sfx}"] = _bv
+                baseline_entry[f"val_mean_reward{_sfx}"] = _br
+                baseline_entry[f"val_mean_gen_length{_sfx}"] = _bl
+                baseline_entry[f"val_num_correct{_sfx}"] = _bn
+            metrics_writer.write(baseline_entry)
+            metrics_writer._fp.flush()
+        else:
             resumed_bias = delta_raw if (cluster_tied and raw_vector_enable) else delta
             resumed_metrics = evaluate_validation(
                 model, tokenizer, resumed_bias, val_problems,
@@ -300,12 +314,6 @@ def main() -> None:
                 f"correctness={resumed_metrics['val_correctness']:.4f} "
                 f"({resumed_metrics['val_num_correct']}/{resumed_metrics['val_total']})"
             )
-            resumed_entry = {"step": resumed_step, "epoch": 0,
-                             "cumulative_reward_evals": cumulative_reward_evals,
-                             "tag": "resumed"}
-            resumed_entry.update(resumed_metrics)
-            metrics_writer.write(resumed_entry)
-            metrics_writer._fp.flush()
 
     t0 = time.time()
     step = 0
@@ -502,6 +510,7 @@ def main() -> None:
                         )
                         val_entry["val_correctness_cluster"] = val_metrics_cluster["val_correctness"]
                         val_entry["val_mean_reward_cluster"] = val_metrics_cluster["val_mean_reward"]
+                        val_entry["val_mean_gen_length_cluster"] = val_metrics_cluster["val_mean_gen_length"]
                         val_entry["val_num_correct_cluster"] = val_metrics_cluster["val_num_correct"]
                         best_candidate_correctness = max(best_candidate_correctness, val_metrics_cluster["val_correctness"])
                         log.info(
@@ -541,6 +550,7 @@ def main() -> None:
                         )
                         val_entry["val_correctness_ffn"] = val_metrics_ffn["val_correctness"]
                         val_entry["val_mean_reward_ffn"] = val_metrics_ffn["val_mean_reward"]
+                        val_entry["val_mean_gen_length_ffn"] = val_metrics_ffn["val_mean_gen_length"]
                         val_entry["val_num_correct_ffn"] = val_metrics_ffn["val_num_correct"]
                         log.info(
                             f"Step {step} val (FFN): correctness={val_metrics_ffn['val_correctness']:.4f} "

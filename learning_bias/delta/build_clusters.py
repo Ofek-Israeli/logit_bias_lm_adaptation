@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -20,6 +21,7 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 import joblib
 import numpy as np
 import torch
+import torch.multiprocessing as mp
 from sklearn.cluster import KMeans
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
@@ -72,6 +74,64 @@ def _generate_answers(
     return answers
 
 
+def _generate_worker(
+    rank: int,
+    model_name: str,
+    trust_remote: bool,
+    problems_shard: list[dict],
+    max_gen_tokens: int,
+    batch_size: int,
+    result_dict: dict,
+) -> None:
+    """Worker that loads the model on cuda:<rank> and generates answers for its shard."""
+    device = f"cuda:{rank}"
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name, trust_remote_code=trust_remote,
+        torch_dtype=torch.float16, device_map=device,
+    )
+    model.eval()
+    answers = _generate_answers(model, tokenizer, problems_shard, max_gen_tokens,
+                                batch_size, device)
+    result_dict[rank] = answers
+    del model
+    torch.cuda.empty_cache()
+
+
+def _generate_answers_multi_gpu(
+    model_name: str,
+    trust_remote: bool,
+    problems: list[dict],
+    max_gen_tokens: int,
+    batch_size: int,
+    num_gpus: int,
+) -> list[str]:
+    """Data-parallel generation: one model copy per GPU, problems split evenly."""
+    shard_size = math.ceil(len(problems) / num_gpus)
+    shards = [problems[i * shard_size : (i + 1) * shard_size] for i in range(num_gpus)]
+    shards = [s for s in shards if s]
+
+    manager = mp.Manager()
+    result_dict = manager.dict()
+    processes = []
+    for rank, shard in enumerate(shards):
+        p = mp.Process(
+            target=_generate_worker,
+            args=(rank, model_name, trust_remote, shard, max_gen_tokens,
+                  batch_size, result_dict),
+        )
+        p.start()
+        processes.append(p)
+
+    for p in processes:
+        p.join()
+
+    answers: list[str] = []
+    for rank in range(len(shards)):
+        answers.extend(result_dict[rank])
+    return answers
+
+
 def _build_corpus(answers: list[str], tokenizer=None) -> list[str]:
     """Split answers by whitespace and deduplicate, preserving order.
 
@@ -104,14 +164,27 @@ def _build_corpus(answers: list[str], tokenizer=None) -> list[str]:
 
 def _embed_strings(strings: list[str], model_name: str, batch_size: int,
                    normalize: bool) -> np.ndarray:
-    """Embed a list of strings with a sentence-transformers model."""
+    """Embed a list of strings with a sentence-transformers model.
+
+    Automatically uses multi-process encoding when more than one GPU is available.
+    """
     from sentence_transformers import SentenceTransformer
 
     st_model = SentenceTransformer(model_name)
-    embeddings = st_model.encode(
-        strings, batch_size=batch_size, show_progress_bar=True,
-        normalize_embeddings=normalize,
-    )
+    num_gpus = torch.cuda.device_count()
+    if num_gpus > 1 and len(strings) > batch_size:
+        devices = [f"cuda:{i}" for i in range(num_gpus)]
+        pool = st_model.start_multi_process_pool(target_devices=devices)
+        embeddings = st_model.encode_multi_process(
+            strings, pool, batch_size=batch_size,
+            normalize_embeddings=normalize,
+        )
+        st_model.stop_multi_process_pool(pool)
+    else:
+        embeddings = st_model.encode(
+            strings, batch_size=batch_size, show_progress_bar=True,
+            normalize_embeddings=normalize,
+        )
     return np.asarray(embeddings, dtype=np.float32)
 
 
@@ -149,6 +222,9 @@ def main() -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
 
+    num_gpus = torch.cuda.device_count()
+    log.info(f"Detected {num_gpus} GPU(s)")
+
     # --- Step 1: Load cluster problems ---
     problems = load_problems_from_yaml(split_yaml, "cluster")
     if max_samples > 0:
@@ -156,24 +232,33 @@ def main() -> None:
     log.info(f"Loaded {len(problems)} cluster problems")
 
     # --- Step 2: Generate answers ---
-    log.info(f"Loading LLM: {model_name}")
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
-    model = AutoModelForCausalLM.from_pretrained(
-        model_name, trust_remote_code=trust_remote,
-        torch_dtype=torch.float16, device_map=device,
-    )
-    model.eval()
     vocab_size = tokenizer.vocab_size
 
     t0 = time.time()
-    answers = _generate_answers(model, tokenizer, problems, max_gen_tokens,
-                                gen_batch, device)
+    if num_gpus > 1:
+        log.info(f"Multi-GPU generation: splitting {len(problems)} problems across {num_gpus} GPUs")
+        try:
+            mp.set_start_method("spawn", force=True)
+        except RuntimeError:
+            pass
+        answers = _generate_answers_multi_gpu(
+            model_name, trust_remote, problems, max_gen_tokens, gen_batch, num_gpus,
+        )
+    else:
+        log.info(f"Loading LLM: {model_name}")
+        model = AutoModelForCausalLM.from_pretrained(
+            model_name, trust_remote_code=trust_remote,
+            torch_dtype=torch.float16, device_map=device,
+        )
+        model.eval()
+        answers = _generate_answers(model, tokenizer, problems, max_gen_tokens,
+                                    gen_batch, device)
+        del model
+        torch.cuda.empty_cache()
     log.info(f"Generated {len(answers)} answers in {time.time() - t0:.1f}s")
-
-    del model
-    torch.cuda.empty_cache()
 
     # --- Step 3: Build corpus ---
     corpus = _build_corpus(answers, tokenizer)

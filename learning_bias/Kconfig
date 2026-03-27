@@ -226,6 +226,23 @@ config DELTA_NUM_CANDIDATE_TOKENS
       sampled position. Set to 0 to evaluate all tokens (expensive).
       A value like 256 or 512 makes each step tractable.
 
+config DELTA_CONTINUATION_BATCH_SIZE
+    int "Batch size for continuation generation"
+    default 8
+    help
+      Number of (position, candidate_token) pairs to generate
+      continuations for in a single model.generate() call.
+      Larger values use more GPU memory but reduce the number
+      of sequential generate calls.
+
+config DELTA_TRAJ_BATCH_SIZE
+    int "Number of trajectories to generate in parallel"
+    default 4
+    help
+      Number of problem trajectories to generate in a single
+      batched model.generate() call. Prompts are left-padded
+      to the longest in the batch.
+
 config DELTA_NUM_CONTINUATIONS
     int "M: continuations per (position, token)"
     default 1

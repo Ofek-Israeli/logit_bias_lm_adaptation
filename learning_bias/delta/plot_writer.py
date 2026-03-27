@@ -17,39 +17,23 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
-# Core metrics to always plot (secondaries are folded into the base via OVERLAY_METRICS)
+# One subplot per (strategy x metric) — 9 subplots total per run.
+# Both Q and logZ column variants are listed; only those present in the
+# DataFrame will be plotted (at most 9 of 15).
 CORE_METRICS = [
-    "mean_reward", "correctness_rate", "length_rate",
-    "val_correctness", "val_mean_reward",
-    "val_correctness_ffn", "val_mean_reward_ffn",
-    "val_correctness_cluster", "val_mean_reward_cluster",
-    "val_correctness_logz", "val_mean_reward_logz",
-    "val_correctness_cluster_logz", "val_mean_reward_cluster_logz",
-    "val_correctness_ffn_logz", "val_mean_reward_ffn_logz",
+    "val_correctness", "val_mean_gen_length", "val_mean_reward",
+    "val_correctness_cluster", "val_correctness_cluster_logz",
+    "val_mean_gen_length_cluster", "val_mean_gen_length_cluster_logz",
+    "val_mean_reward_cluster", "val_mean_reward_cluster_logz",
+    "val_correctness_ffn", "val_correctness_ffn_logz",
+    "val_mean_gen_length_ffn", "val_mean_gen_length_ffn_logz",
+    "val_mean_reward_ffn", "val_mean_reward_ffn_logz",
 ]
 
-OVERLAY_METRICS = {
-    "val_correctness": [
-        ("val_correctness_ffn", "FFN (Q)", "--"),
-        ("val_correctness_cluster", "cluster (Q)", "-."),
-        ("val_correctness_logz", "raw (logZ)", ":"),
-        ("val_correctness_cluster_logz", "cluster (logZ)", (0, (3, 1, 1, 1))),
-        ("val_correctness_ffn_logz", "FFN (logZ)", (0, (1, 1))),
-    ],
-    "val_mean_reward": [
-        ("val_mean_reward_ffn", "FFN (Q)", "--"),
-        ("val_mean_reward_cluster", "cluster (Q)", "-."),
-        ("val_mean_reward_logz", "raw (logZ)", ":"),
-        ("val_mean_reward_cluster_logz", "cluster (logZ)", (0, (3, 1, 1, 1))),
-        ("val_mean_reward_ffn_logz", "FFN (logZ)", (0, (1, 1))),
-    ],
-}
+OVERLAY_METRICS: dict = {}
 
-# Additional diagnostics when available
-EXTRA_METRICS = [
-    "mean_gen_length", "policy_entropy", "mean_log_prob",
-    "grad_norm", "update_norm", "frac_hit_cap", "param_norm",
-]
+# Additional diagnostics (not plotted by default; kept for programmatic access)
+EXTRA_METRICS: list[str] = []
 
 
 _X_COL = "cumulative_reward_evals"
@@ -63,6 +47,35 @@ def _x_axis(df: pd.DataFrame) -> tuple[str, str]:
     if _X_COL in df.columns:
         return _X_COL, _X_LABEL
     return _X_COL_FALLBACK, _X_LABEL_FALLBACK
+
+
+_DISPLAY_NAMES = {
+    "val_correctness": "raw: correctness",
+    "val_mean_reward": "raw: reward",
+    "val_mean_gen_length": "raw: gen length",
+    "val_correctness_cluster": "cluster: correctness",
+    "val_correctness_cluster_logz": "cluster: correctness",
+    "val_mean_reward_cluster": "cluster: reward",
+    "val_mean_reward_cluster_logz": "cluster: reward",
+    "val_mean_gen_length_cluster": "cluster: gen length",
+    "val_mean_gen_length_cluster_logz": "cluster: gen length",
+    "val_correctness_ffn": "FFN: correctness",
+    "val_correctness_ffn_logz": "FFN: correctness",
+    "val_mean_reward_ffn": "FFN: reward",
+    "val_mean_reward_ffn_logz": "FFN: reward",
+    "val_mean_gen_length_ffn": "FFN: gen length",
+    "val_mean_gen_length_ffn_logz": "FFN: gen length",
+}
+
+
+def _display_name(metric: str) -> str:
+    """Human-readable metric name for matplotlib labels."""
+    return _DISPLAY_NAMES.get(metric, metric.replace("_", " "))
+
+
+def _tex_escape(s: str) -> str:
+    """Escape special TeX characters in label strings."""
+    return s.replace("_", r"\_")
 
 
 def _read_metrics(path: str) -> pd.DataFrame:
@@ -120,7 +133,7 @@ class PlotWriter:
         self._write_pgfplots_tex(df)
 
     def _write_matplotlib_pdf(self, df: pd.DataFrame) -> None:
-        """Generate PDF using matplotlib. Overlay metrics share a subplot."""
+        """Generate PDF with one subplot per (strategy x metric)."""
         try:
             import matplotlib
             matplotlib.use("Agg")
@@ -129,15 +142,7 @@ class PlotWriter:
             log.warning("matplotlib not available, skipping PDF plot")
             return
 
-        overlay_secondaries: set[str] = set()
-        for overlays in OVERLAY_METRICS.values():
-            for col, _label, _ls in overlays:
-                overlay_secondaries.add(col)
-
-        available = [
-            m for m in CORE_METRICS + EXTRA_METRICS
-            if m in df.columns and m not in overlay_secondaries
-        ]
+        available = [m for m in CORE_METRICS if m in df.columns]
         n = len(available)
         if n == 0:
             return
@@ -151,22 +156,13 @@ class PlotWriter:
         for i, metric in enumerate(available):
             r, c = divmod(i, cols)
             ax = axes[r][c]
-            ax.plot(df[x_col], df[metric], linewidth=0.8, label="raw (Q)")
-
-            overlays = OVERLAY_METRICS.get(metric, [])
-            has_overlay = False
-            for col, label, linestyle in overlays:
-                if col in df.columns:
-                    ax.plot(df[x_col], df[col], linewidth=0.8,
-                            linestyle=linestyle, label=label)
-                    has_overlay = True
-            if has_overlay:
-                ax.legend(fontsize=7)
-                ax.set_title(metric.replace("val_", "val: "))
-            else:
-                ax.set_title(metric)
+            sub = df[[x_col, metric]].dropna()
+            if not sub.empty:
+                ax.plot(sub[x_col], sub[metric], linewidth=0.8,
+                        marker="o", markersize=3)
+            ax.set_title(_display_name(metric))
             ax.set_xlabel(x_label)
-            ax.set_ylabel(metric)
+            ax.set_ylabel(_display_name(metric))
             ax.grid(True, alpha=0.3)
 
         for i in range(n, rows * cols):
@@ -192,9 +188,9 @@ class PlotWriter:
                 if pd.notna(row.get(metric))
             )
             plots.append(SINGLE_PLOT_TEMPLATE.format(
-                title=metric,
-                xlabel=x_label,
-                ylabel=metric,
+                title=_tex_escape(_display_name(metric)),
+                xlabel=_tex_escape(x_label),
+                ylabel=_tex_escape(_display_name(metric)),
                 position=f"(0cm, {y_offset}cm)",
                 coords=coords,
             ))
