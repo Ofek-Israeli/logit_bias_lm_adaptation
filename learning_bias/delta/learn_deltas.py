@@ -38,6 +38,7 @@ from checkpoint_utils import (
 from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import STOP_STRING, build_prompt
+from reinforce_common import center_delta
 from reward import SUPPORTED_REWARD_MODES, compute_reward
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -112,6 +113,7 @@ def main() -> None:
     cluster_map_path = get_str(cfg, "CLUSTER_MAP_PATH", "")
     q_enable = get_bool(cfg, "DELTA_Q_ENABLE", True)
     logz_enable = get_bool(cfg, "DELTA_LOGZ_ENABLE", False)
+    mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
 
     if tau <= 0:
         raise ValueError(f"DELTA_TAU must be > 0, got {tau}")
@@ -379,6 +381,7 @@ def main() -> None:
                 resumed_delta = logz_numerator / max(total_T, 1)
                 label = "resumed raw logZ"
             resumed_bias = torch.from_numpy(resumed_delta).float()
+            resumed_bias = center_delta(resumed_bias) if mean_zero else resumed_bias
             resumed_metrics = evaluate_validation(
                 model, tokenizer, resumed_bias, val_problems,
                 max_gen_tokens=max_length, reward_mode=reward_mode,
@@ -636,7 +639,7 @@ def main() -> None:
                             enc_max_epochs, enc_convergence,
                         )
                         ffn.eval()
-                        ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t)
+                        ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
                         ffn_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn.pt"
                         torch.save({
                             "step": s, "model_state": ffn.state_dict(),
@@ -655,7 +658,7 @@ def main() -> None:
                             enc_max_epochs, enc_convergence,
                         )
                         ffn_logz.eval()
-                        ffn_logz_delta_tensor = materialize_bias_vector(ffn_logz, reduced_t)
+                        ffn_logz_delta_tensor = materialize_bias_vector(ffn_logz, reduced_t, center=mean_zero)
                         ffn_logz_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn_logz.pt"
                         torch.save({
                             "step": s, "model_state": ffn_logz.state_dict(),
@@ -670,6 +673,7 @@ def main() -> None:
 
                         if raw_vector_enable and q_enable and delta_raw is not None:
                             bias_tensor = torch.from_numpy(delta_raw).float()
+                            bias_tensor = center_delta(bias_tensor) if mean_zero else bias_tensor
                             val_metrics = evaluate_validation(
                                 model, tokenizer, bias_tensor, val_problems,
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
@@ -693,9 +697,11 @@ def main() -> None:
                                 log.info(f"New best checkpoint at step {s} (val_correctness={best_val_correctness:.4f})")
 
                         if raw_vector_enable and logz_enable and delta_logz_raw is not None:
+                            logz_bias = torch.from_numpy(delta_logz_raw).float()
+                            logz_bias = center_delta(logz_bias) if mean_zero else logz_bias
                             val_metrics_logz = evaluate_validation(
                                 model, tokenizer,
-                                torch.from_numpy(delta_logz_raw).float(),
+                                logz_bias,
                                 val_problems,
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,
@@ -711,9 +717,11 @@ def main() -> None:
                             )
 
                         if cluster_tied and q_enable and delta_cluster is not None:
+                            cluster_bias = torch.from_numpy(delta_cluster).float()
+                            cluster_bias = center_delta(cluster_bias) if mean_zero else cluster_bias
                             val_metrics_cluster = evaluate_validation(
                                 model, tokenizer,
-                                torch.from_numpy(delta_cluster).float(),
+                                cluster_bias,
                                 val_problems,
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,
@@ -729,9 +737,11 @@ def main() -> None:
                             )
 
                         if cluster_tied and logz_enable and delta_logz_cluster is not None:
+                            cluster_logz_bias = torch.from_numpy(delta_logz_cluster).float()
+                            cluster_logz_bias = center_delta(cluster_logz_bias) if mean_zero else cluster_logz_bias
                             val_metrics_cluster_logz = evaluate_validation(
                                 model, tokenizer,
-                                torch.from_numpy(delta_logz_cluster).float(),
+                                cluster_logz_bias,
                                 val_problems,
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,

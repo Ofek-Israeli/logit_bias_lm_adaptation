@@ -551,6 +551,15 @@ config CLUSTER_OUTPUT_DIR
 
 endmenu
 
+config DELTA_MEAN_ZERO
+    bool "Enforce mean-zero deltas (reparameterization)"
+    default n
+    help
+      When enabled, the effective delta bias vector is centered
+      (mean subtracted) in the forward/materialization path.
+      Stored parameters remain unconstrained; only the bias
+      vector actually applied to logits is mean-zero.
+
 endmenu
 
 menu "Validation & Checkpoints"

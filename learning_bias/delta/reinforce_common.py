@@ -140,6 +140,11 @@ def sample_trajectories(
     return results
 
 
+def center_delta(delta: torch.Tensor) -> torch.Tensor:
+    """Subtract mean for hard mean-zero reparameterization."""
+    return delta - delta.mean()
+
+
 def export_bias_vector(bias: torch.Tensor, path: str) -> None:
     """Save bias vector in canonical token order as numpy."""
     np.save(path, bias.detach().cpu().numpy())

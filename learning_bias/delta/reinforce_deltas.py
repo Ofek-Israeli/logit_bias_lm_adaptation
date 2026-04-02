@@ -38,7 +38,7 @@ from checkpoint_utils import (
 from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import build_prompt
-from reinforce_common import export_bias_vector, sample_trajectories
+from reinforce_common import center_delta, export_bias_vector, sample_trajectories
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -78,6 +78,7 @@ def main() -> None:
 
     cluster_tied = get_bool(cfg, "CLUSTER_TIED", False)
     cluster_map_path = get_str(cfg, "CLUSTER_MAP_PATH", "")
+    mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
 
     random.seed(seed)
     np.random.seed(seed)
@@ -302,6 +303,7 @@ def main() -> None:
             metrics_writer._fp.flush()
         else:
             resumed_bias = delta_raw if (cluster_tied and raw_vector_enable) else delta
+            resumed_bias = center_delta(resumed_bias) if mean_zero else resumed_bias
             resumed_metrics = evaluate_validation(
                 model, tokenizer, resumed_bias, val_problems,
                 max_gen_tokens=max_gen, reward_mode=reward_fn,
@@ -343,8 +345,9 @@ def main() -> None:
                 prompt_text = build_prompt(problem["problem"])
                 prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
 
+                effective_delta = (center_delta(delta) if mean_zero else delta).to(device)
                 trajectories = sample_trajectories(
-                    model, tokenizer, prompt_ids, delta.to(device),
+                    model, tokenizer, prompt_ids, effective_delta,
                     N_traj, max_gen, temperature, top_p, top_k,
                     problem["solution"], reward_fn, max_gen,
                     lambda_c, lambda_l,
@@ -469,7 +472,7 @@ def main() -> None:
                             break
                     enc_loss = loss.item()
                     ffn.eval()
-                    ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t)
+                    ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
                     ffn_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn.pt"
                     torch.save({
                         "step": step, "epoch": epoch,
@@ -488,6 +491,7 @@ def main() -> None:
 
                     if raw_vector_enable:
                         raw_bias = delta_raw if cluster_tied else delta
+                        raw_bias = center_delta(raw_bias) if mean_zero else raw_bias
                         val_metrics = evaluate_validation(
                             model, tokenizer, raw_bias, val_problems,
                             max_gen_tokens=max_gen, reward_mode=reward_fn,
@@ -502,8 +506,9 @@ def main() -> None:
                         )
 
                     if cluster_tied:
+                        cluster_bias = center_delta(delta) if mean_zero else delta
                         val_metrics_cluster = evaluate_validation(
-                            model, tokenizer, delta, val_problems,
+                            model, tokenizer, cluster_bias, val_problems,
                             max_gen_tokens=max_gen, reward_mode=reward_fn,
                             max_length=max_gen,
                             lambda_correctness=lambda_c, lambda_length=lambda_l,

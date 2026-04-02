@@ -72,10 +72,13 @@ def materialize_bias_vector(
     ffn: TokenBiasFFN,
     embeddings: torch.Tensor,
     batch_size: int = 4096,
+    center: bool = False,
 ) -> torch.Tensor:
     """Run FFN over all token embeddings to produce [vocab_size] bias vector.
 
     Processes in batches to manage memory on RTX 4090.
+    When *center* is True the result is mean-subtracted (hard mean-zero
+    reparameterization).
     """
     ffn.eval()
     device = next(ffn.parameters()).device
@@ -87,4 +90,7 @@ def materialize_bias_vector(
             out = ffn(batch).squeeze(-1)
             outputs.append(out.cpu())
 
-    return torch.cat(outputs, dim=0)
+    result = torch.cat(outputs, dim=0)
+    if center:
+        result = result - result.mean()
+    return result
