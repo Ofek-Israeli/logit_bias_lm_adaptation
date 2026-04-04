@@ -659,7 +659,6 @@ config CLUSTER_VOCAB_METRIC_SAMPLE_SIZE
       0 means evaluate on all tokens.
 
 endmenu
-
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas (reparameterization)"
     default n
@@ -677,7 +676,6 @@ config RESUME_RUN_DIR
       When set, the script reuses that directory for logs, checkpoints,
       and plots instead of creating a new one. The latest state
       checkpoint is auto-discovered. Leave empty for a fresh run.
-
 endmenu
 
 menu "Validation & Checkpoints"

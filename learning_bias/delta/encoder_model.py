@@ -94,8 +94,6 @@ def materialize_bias_vector(
     if center:
         result = result - result.mean()
     return result
-
-
 def materialize_bias_vector_differentiable(
     ffn: TokenBiasFFN,
     embeddings: torch.Tensor,
