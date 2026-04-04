@@ -21,6 +21,7 @@ def extract_embeddings(
     device: str = "cpu",
     trust_remote_code: bool = True,
     source: str = "input_embedding",
+    model_device_map: str | None = None,
 ) -> np.ndarray:
     """Extract the token embedding matrix from a HuggingFace model.
 
@@ -28,11 +29,12 @@ def extract_embeddings(
     """
     from transformers import AutoModelForCausalLM
 
+    device_map = model_device_map if model_device_map else device
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
         trust_remote_code=trust_remote_code,
         torch_dtype=torch.float32,
-        device_map=device,
+        device_map=device_map,
     )
 
     if source == "input_embedding":
@@ -86,12 +88,13 @@ def extract_and_reduce(
     device: str = "cpu",
     trust_remote_code: bool = True,
     source: str = "input_embedding",
+    model_device_map: str | None = None,
 ) -> tuple[np.ndarray, PCA | None, np.ndarray]:
     """Extract embeddings and optionally PCA-reduce.
 
     Returns (reduced_or_raw, pca_or_None, raw_embeddings).
     """
-    raw = extract_embeddings(model_name, device, trust_remote_code, source)
+    raw = extract_embeddings(model_name, device, trust_remote_code, source, model_device_map)
     if pca_enable:
         pca = fit_pca(raw, pca_dim, pca_whiten, pca_random_state)
         reduced = reduce_embeddings(pca, raw)

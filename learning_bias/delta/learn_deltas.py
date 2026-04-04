@@ -179,10 +179,18 @@ def main() -> None:
                 f"CLUSTER_TIED=y but cluster map not found: {cluster_map_path!r}"
             )
         cluster_map_np = np.load(cluster_map_path).astype(np.int64)
-        if cluster_map_np.shape[0] != vocab_size:
+        if cluster_map_np.shape[0] < vocab_size:
             raise ValueError(
                 f"Cluster map size {cluster_map_np.shape[0]} != vocab_size {vocab_size}"
             )
+        if cluster_map_np.shape[0] > vocab_size:
+            log.warning(
+                "Cluster map has %s entries but tokenizer vocab_size is %s; "
+                "trimming cluster map to first vocab_size entries.",
+                cluster_map_np.shape[0],
+                vocab_size,
+            )
+            cluster_map_np = cluster_map_np[:vocab_size]
         K = int(cluster_map_np.max()) + 1
         log.info(f"Cluster-tied mode: K={K} clusters from {cluster_map_path}")
 

@@ -582,6 +582,57 @@ config CLUSTER_VOCAB_EMBED_SOURCE
     help
       Which LLM weight matrix to treat as token embeddings.
 
+choice
+    prompt "Vocab-cluster KMeans backend"
+    default CLUSTER_VOCAB_BACKEND_SKLEARN
+    help
+      Select implementation backend for KMeans in build-vocab-clusters.
+
+config CLUSTER_VOCAB_BACKEND_SKLEARN
+    bool "sklearn (CPU)"
+    help
+      Use scikit-learn KMeans and metric computation on CPU.
+
+config CLUSTER_VOCAB_BACKEND_CUML
+    bool "cuml (GPU)"
+    help
+      Use RAPIDS cuML KMeans on GPU. Supports multi-GPU K-sweep by
+      dispatching K values across worker processes pinned to GPU ids.
+
+endchoice
+
+config CLUSTER_VOCAB_GPU_IDS
+    string "GPU ids for cuML workers (comma-separated)"
+    default "0,1,2,3"
+    depends on CLUSTER_VOCAB_BACKEND_CUML
+    help
+      GPU ordinals used by build-vocab-clusters in cuML mode.
+      Example: "0,1,2,3" to use four GPUs.
+
+config CLUSTER_VOCAB_WORKERS
+    int "Worker process count (0 = number of GPU ids)"
+    default 0
+    depends on CLUSTER_VOCAB_BACKEND_CUML
+    help
+      Number of worker processes in cuML mode. Each worker runs one KMeans
+      fit at a time on one assigned GPU. 0 means one worker per GPU id.
+
+config CLUSTER_VOCAB_USE_GPU_METRICS
+    bool "Compute metrics on GPU (experimental)"
+    default n
+    depends on CLUSTER_VOCAB_BACKEND_CUML
+    help
+      When enabled, silhouette and Calinski-Harabasz are computed with cuML.
+      If disabled, labels are moved to CPU and sklearn metrics are used.
+
+config CLUSTER_VOCAB_MODEL_DEVICE_MAP
+    string "HF model device_map override (empty = use DEVICE)"
+    default ""
+    help
+      Optional override passed to transformers `device_map` when loading
+      the source model to extract embeddings. Use "auto" to shard model
+      loading across multiple GPUs on large checkpoints.
+
 config CLUSTER_VOCAB_K
     int "Single-K fallback (used when K list/range is not set)"
     default 256
@@ -650,11 +701,30 @@ config CLUSTER_VOCAB_PLOT_ENABLE
     help
       Save metric-vs-K plots for WCSS, Silhouette, and Calinski-Harabasz.
 
+config CLUSTER_VOCAB_METRIC_WCSS
+    bool "Compute WCSS metric"
+    default y
+    help
+      Include WCSS (within-cluster sum of squares) in sweep artifacts.
+      WCSS tends to decrease as K grows and is best used with other metrics.
+
+config CLUSTER_VOCAB_METRIC_SILHOUETTE
+    bool "Compute Silhouette metric"
+    default y
+    help
+      Include Silhouette score in sweep artifacts and auto-K selection.
+
+config CLUSTER_VOCAB_METRIC_CALINSKI_HARABASZ
+    bool "Compute Calinski-Harabasz metric"
+    default y
+    help
+      Include Calinski-Harabasz score in sweep artifacts and auto-K selection.
+
 config CLUSTER_VOCAB_METRIC_SAMPLE_SIZE
     int "Silhouette sample size (0 = use all embeddings)"
     default 10000
     help
-      silhouette_score can be expensive on very large vocabularies.
+      Silhouette computation can be expensive on very large vocabularies.
       Use this many sampled tokens for silhouette scoring in K-sweep mode.
       0 means evaluate on all tokens.
 

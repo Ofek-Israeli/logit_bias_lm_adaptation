@@ -16,6 +16,12 @@ scikit-learn
 joblib
 safetensors
 sentence-transformers
+# Optional GPU clustering stack (install versions matching your CUDA toolkit):
+# - cupy-cuda12x
+# - cuml-cu12  (often: pip install --extra-index-url=https://pypi.nvidia.com cuml-cu12)
+# If import cuml fails with undefined symbol __nvJitLink* on libcusparse, upgrade:
+# - pip install -U 'nvidia-nvjitlink-cu12>=12.9'
+# build_vocab_clusters.py prepends libcuml/nvidia lib dirs to LD_LIBRARY_PATH when using cuML.
 # minerva_math requires these (also via pip install -e ".[math]" from parent):
 sympy>=1.12
 antlr4-python3-runtime==4.11
