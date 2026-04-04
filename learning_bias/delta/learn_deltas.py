@@ -38,6 +38,7 @@ from checkpoint_utils import (
 from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import STOP_STRING, build_prompt
+from reinforce_common import center_delta
 from reward import SUPPORTED_REWARD_MODES, compute_reward
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -53,6 +54,13 @@ def _cluster_aggregate(scaled: np.ndarray, cluster_map: np.ndarray, K: int) -> t
             beta[k] = np.mean(scaled[mask])
     delta = beta[cluster_map]
     return beta, delta
+
+
+def _write_predictions(predictions: list[dict], path) -> None:
+    """Write per-problem prediction dicts to a JSONL file."""
+    with jsonlines.open(str(path), mode="w") as w:
+        for p in predictions:
+            w.write(p)
 
 
 def _train_ffn_to_convergence(
@@ -112,6 +120,7 @@ def main() -> None:
     cluster_map_path = get_str(cfg, "CLUSTER_MAP_PATH", "")
     q_enable = get_bool(cfg, "DELTA_Q_ENABLE", True)
     logz_enable = get_bool(cfg, "DELTA_LOGZ_ENABLE", False)
+    mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
 
     if tau <= 0:
         raise ValueError(f"DELTA_TAU must be > 0, got {tau}")
@@ -249,9 +258,15 @@ def main() -> None:
         log.info(f"Encoder FFN (logZ): {ffn_logz}")
 
     # Setup output
-    timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-    run_name = get_str(cfg, "RUN_NAME", "") or f"learn_deltas_{timestamp}"
-    run_dir = Path(output_dir) / run_name
+    resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "")
+    if resume_run_dir and Path(resume_run_dir).exists():
+        run_dir = Path(resume_run_dir)
+        timestamp = run_dir.name
+        log.info(f"Resuming into existing run directory: {run_dir}")
+    else:
+        timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+        run_name = get_str(cfg, "RUN_NAME", "") or "learn_deltas"
+        run_dir = Path(output_dir) / run_name / timestamp
     ckpt_dir = run_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
@@ -328,7 +343,8 @@ def main() -> None:
     )
 
     log_path = run_dir / "train_log.jsonl"
-    log_writer = jsonlines.open(str(log_path), mode="a")
+    jsonl_mode = "a" if resume_run_dir and Path(resume_run_dir).exists() else "w"
+    log_writer = jsonlines.open(str(log_path), mode=jsonl_mode)
 
     # ---- Startup validation: baseline (fresh) or resumed checkpoint ----
     if val_enable and val_problems:
@@ -341,7 +357,9 @@ def main() -> None:
                 max_gen_tokens=max_length, reward_mode=reward_mode,
                 max_length=max_length,
                 lambda_correctness=lambda_c, lambda_length=lambda_l,
+                collect_predictions=True,
             )
+            _write_predictions(baseline_metrics.pop("predictions"), run_dir / "val_predictions_step_0_baseline.jsonl")
             log.info(
                 f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
                 f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
@@ -379,13 +397,16 @@ def main() -> None:
                 resumed_delta = logz_numerator / max(total_T, 1)
                 label = "resumed raw logZ"
             resumed_bias = torch.from_numpy(resumed_delta).float()
+            resumed_bias = center_delta(resumed_bias) if mean_zero else resumed_bias
             resumed_metrics = evaluate_validation(
                 model, tokenizer, resumed_bias, val_problems,
                 max_gen_tokens=max_length, reward_mode=reward_mode,
                 max_length=max_length,
                 lambda_correctness=lambda_c, lambda_length=lambda_l,
+                collect_predictions=True,
             )
             resumed_step = start_step - 1
+            _write_predictions(resumed_metrics.pop("predictions"), run_dir / f"val_predictions_step_{resumed_step}_resumed.jsonl")
             log.info(
                 f"Step {resumed_step} val ({label}): "
                 f"correctness={resumed_metrics['val_correctness']:.4f} "
@@ -636,7 +657,7 @@ def main() -> None:
                             enc_max_epochs, enc_convergence,
                         )
                         ffn.eval()
-                        ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t)
+                        ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
                         ffn_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn.pt"
                         torch.save({
                             "step": s, "model_state": ffn.state_dict(),
@@ -655,7 +676,7 @@ def main() -> None:
                             enc_max_epochs, enc_convergence,
                         )
                         ffn_logz.eval()
-                        ffn_logz_delta_tensor = materialize_bias_vector(ffn_logz, reduced_t)
+                        ffn_logz_delta_tensor = materialize_bias_vector(ffn_logz, reduced_t, center=mean_zero)
                         ffn_logz_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn_logz.pt"
                         torch.save({
                             "step": s, "model_state": ffn_logz.state_dict(),
@@ -670,12 +691,15 @@ def main() -> None:
 
                         if raw_vector_enable and q_enable and delta_raw is not None:
                             bias_tensor = torch.from_numpy(delta_raw).float()
+                            bias_tensor = center_delta(bias_tensor) if mean_zero else bias_tensor
                             val_metrics = evaluate_validation(
                                 model, tokenizer, bias_tensor, val_problems,
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,
                                 lambda_correctness=lambda_c, lambda_length=lambda_l,
+                                collect_predictions=True,
                             )
+                            _write_predictions(val_metrics.pop("predictions"), run_dir / f"val_predictions_step_{s}_raw_q.jsonl")
                             log_entry.update(val_metrics)
                             log.info(
                                 f"Step {s} val (raw Q): correctness={val_metrics['val_correctness']:.4f} "
@@ -693,14 +717,18 @@ def main() -> None:
                                 log.info(f"New best checkpoint at step {s} (val_correctness={best_val_correctness:.4f})")
 
                         if raw_vector_enable and logz_enable and delta_logz_raw is not None:
+                            logz_bias = torch.from_numpy(delta_logz_raw).float()
+                            logz_bias = center_delta(logz_bias) if mean_zero else logz_bias
                             val_metrics_logz = evaluate_validation(
                                 model, tokenizer,
-                                torch.from_numpy(delta_logz_raw).float(),
+                                logz_bias,
                                 val_problems,
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,
                                 lambda_correctness=lambda_c, lambda_length=lambda_l,
+                                collect_predictions=True,
                             )
+                            _write_predictions(val_metrics_logz.pop("predictions"), run_dir / f"val_predictions_step_{s}_raw_logz.jsonl")
                             log_entry["val_correctness_logz"] = val_metrics_logz["val_correctness"]
                             log_entry["val_mean_reward_logz"] = val_metrics_logz["val_mean_reward"]
                             log_entry["val_mean_gen_length_logz"] = val_metrics_logz["val_mean_gen_length"]
@@ -711,14 +739,18 @@ def main() -> None:
                             )
 
                         if cluster_tied and q_enable and delta_cluster is not None:
+                            cluster_bias = torch.from_numpy(delta_cluster).float()
+                            cluster_bias = center_delta(cluster_bias) if mean_zero else cluster_bias
                             val_metrics_cluster = evaluate_validation(
                                 model, tokenizer,
-                                torch.from_numpy(delta_cluster).float(),
+                                cluster_bias,
                                 val_problems,
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,
                                 lambda_correctness=lambda_c, lambda_length=lambda_l,
+                                collect_predictions=True,
                             )
+                            _write_predictions(val_metrics_cluster.pop("predictions"), run_dir / f"val_predictions_step_{s}_cluster_q.jsonl")
                             log_entry["val_correctness_cluster"] = val_metrics_cluster["val_correctness"]
                             log_entry["val_mean_reward_cluster"] = val_metrics_cluster["val_mean_reward"]
                             log_entry["val_mean_gen_length_cluster"] = val_metrics_cluster["val_mean_gen_length"]
@@ -729,14 +761,18 @@ def main() -> None:
                             )
 
                         if cluster_tied and logz_enable and delta_logz_cluster is not None:
+                            cluster_logz_bias = torch.from_numpy(delta_logz_cluster).float()
+                            cluster_logz_bias = center_delta(cluster_logz_bias) if mean_zero else cluster_logz_bias
                             val_metrics_cluster_logz = evaluate_validation(
                                 model, tokenizer,
-                                torch.from_numpy(delta_logz_cluster).float(),
+                                cluster_logz_bias,
                                 val_problems,
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,
                                 lambda_correctness=lambda_c, lambda_length=lambda_l,
+                                collect_predictions=True,
                             )
+                            _write_predictions(val_metrics_cluster_logz.pop("predictions"), run_dir / f"val_predictions_step_{s}_cluster_logz.jsonl")
                             log_entry["val_correctness_cluster_logz"] = val_metrics_cluster_logz["val_correctness"]
                             log_entry["val_mean_reward_cluster_logz"] = val_metrics_cluster_logz["val_mean_reward"]
                             log_entry["val_mean_gen_length_cluster_logz"] = val_metrics_cluster_logz["val_mean_gen_length"]
@@ -752,7 +788,9 @@ def main() -> None:
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,
                                 lambda_correctness=lambda_c, lambda_length=lambda_l,
+                                collect_predictions=True,
                             )
+                            _write_predictions(val_metrics_ffn.pop("predictions"), run_dir / f"val_predictions_step_{s}_ffn_q.jsonl")
                             log_entry["val_correctness_ffn"] = val_metrics_ffn["val_correctness"]
                             log_entry["val_mean_reward_ffn"] = val_metrics_ffn["val_mean_reward"]
                             log_entry["val_mean_gen_length_ffn"] = val_metrics_ffn["val_mean_gen_length"]
@@ -768,7 +806,9 @@ def main() -> None:
                                 max_gen_tokens=max_length, reward_mode=reward_mode,
                                 max_length=max_length,
                                 lambda_correctness=lambda_c, lambda_length=lambda_l,
+                                collect_predictions=True,
                             )
+                            _write_predictions(val_metrics_ffn_logz.pop("predictions"), run_dir / f"val_predictions_step_{s}_ffn_logz.jsonl")
                             log_entry["val_correctness_ffn_logz"] = val_metrics_ffn_logz["val_correctness"]
                             log_entry["val_mean_reward_ffn_logz"] = val_metrics_ffn_logz["val_mean_reward"]
                             log_entry["val_mean_gen_length_ffn_logz"] = val_metrics_ffn_logz["val_mean_gen_length"]

@@ -59,9 +59,9 @@ def sample_trajectories(
 ) -> list[TrajectoryResult]:
     """Sample N trajectories from the biased policy for a single prompt.
 
-    Uses a generate-then-score pattern: model.generate() with KV caching
-    for fast sampling, then a single forward pass to extract logits for
-    the REINFORCE gradient.
+    Uses a generate-then-score pattern: batched model.generate() with KV
+    caching for fast sampling, then per-trajectory forward passes to
+    extract logits for the REINFORCE gradient.
     """
     results = []
     device = prompt_ids.device
@@ -82,38 +82,50 @@ def sample_trajectories(
 
     bias_proc = BiasLogitsProcessor(bias)
 
-    for _ in range(num_trajectories):
-        # Phase 1: Generate trajectory with KV-cached model.generate()
-        with torch.no_grad():
-            output = model.generate(
-                prompt_ids,
-                generation_config=gen_config,
-                logits_processor=[bias_proc],
-                pad_token_id=tokenizer.pad_token_id,
-                stop_strings=[STOP_STRING],
-                tokenizer=tokenizer,
-            )
+    # Phase 1: Batched generation -- all N trajectories in one call
+    expanded_ids = prompt_ids.expand(num_trajectories, -1)
+    expanded_mask = torch.ones_like(expanded_ids)
+    with torch.no_grad():
+        all_outputs = model.generate(
+            expanded_ids,
+            attention_mask=expanded_mask,
+            generation_config=gen_config,
+            logits_processor=[bias_proc],
+            pad_token_id=tokenizer.pad_token_id,
+            stop_strings=[STOP_STRING],
+            tokenizer=tokenizer,
+        )
 
-        gen_ids = output[0, prompt_len:]
+    # Phase 2: Score each trajectory and collect results
+    padded_bias = None
+
+    for i in range(num_trajectories):
+        gen_ids = all_outputs[i, prompt_len:]
         gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
         num_tokens = gen_ids.shape[0]
 
         if num_tokens == 0:
             continue
 
-        # Phase 2: Single scoring forward pass to get logits at all positions
-        score_input = output[:, : prompt_len + num_tokens]
+        score_input = all_outputs[i : i + 1, : prompt_len + num_tokens]
         with torch.no_grad():
             score_output = model(score_input)
         all_logits = score_output.logits[0]  # [seq_len, full_vocab]
+
+        if padded_bias is None:
+            full_logit_dim = all_logits.shape[-1]
+            if full_logit_dim > vocab_size:
+                padded_bias = torch.cat([bias_device, bias_device.new_zeros(full_logit_dim - vocab_size)])
+            else:
+                padded_bias = bias_device
 
         step_logits = []
         token_log_probs = []
 
         for t in range(num_tokens):
-            raw_t = all_logits[prompt_len + t - 1, :vocab_size].float()
-            biased_t = raw_t + bias_device
-            step_logits.append(biased_t.detach().cpu())
+            raw_t = all_logits[prompt_len + t - 1].float()
+            biased_t = raw_t + padded_bias
+            step_logits.append(biased_t[:vocab_size].detach().cpu())
 
             log_probs_t = F.log_softmax(biased_t, dim=-1)
             token_log_probs.append(log_probs_t[gen_ids[t]].item())
@@ -138,6 +150,11 @@ def sample_trajectories(
         ))
 
     return results
+
+
+def center_delta(delta: torch.Tensor) -> torch.Tensor:
+    """Subtract mean for hard mean-zero reparameterization."""
+    return delta - delta.mean()
 
 
 def export_bias_vector(bias: torch.Tensor, path: str) -> None:

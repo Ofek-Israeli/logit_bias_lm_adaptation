@@ -20,10 +20,10 @@ class DeltaLogitsProcessor:
       __call__(token_ids: List[int], logits: torch.Tensor) -> torch.Tensor
     """
 
-    def __init__(self, delta: torch.Tensor):
+    def __init__(self, delta: torch.Tensor, center: bool = False):
         if delta.dim() != 1:
             raise ValueError(f"Delta must be 1-D, got shape {delta.shape}")
-        self.delta = delta.float()
+        self.delta = (delta.float() - delta.float().mean()) if center else delta.float()
         self.vocab_size = delta.shape[0]
 
     def __call__(self, token_ids: List[int], logits: torch.Tensor) -> torch.Tensor:
@@ -40,6 +40,7 @@ class DeltaLogitsProcessor:
         checkpoint_path: str | Path,
         model_name: str | None = None,
         tokenizer_vocab_size: int | None = None,
+        center: bool = False,
     ) -> "DeltaLogitsProcessor":
         """Load a delta checkpoint and validate vocab alignment."""
         path = Path(checkpoint_path)
@@ -65,7 +66,7 @@ class DeltaLogitsProcessor:
                 f"tokenizer has {tokenizer_vocab_size}"
             )
 
-        return cls(delta.float())
+        return cls(delta.float(), center=center)
 
     @classmethod
     def from_encoder_checkpoint(
@@ -74,6 +75,7 @@ class DeltaLogitsProcessor:
         pca_path: str | Path,
         model_name: str,
         tokenizer_vocab_size: int | None = None,
+        center: bool = False,
     ) -> "DeltaLogitsProcessor":
         """Load an encoder checkpoint, materialize bias, and wrap as processor."""
         import joblib
@@ -94,7 +96,7 @@ class DeltaLogitsProcessor:
 
         ffn = TokenBiasFFN(input_dim=reduced.shape[1], hidden_dims=[256, 64])
         ffn.load_state_dict(state)
-        bias = materialize_bias_vector(ffn, reduced_t)
+        bias = materialize_bias_vector(ffn, reduced_t, center=center)
 
         if tokenizer_vocab_size is not None and bias.shape[0] != tokenizer_vocab_size:
             raise ValueError(
@@ -102,4 +104,4 @@ class DeltaLogitsProcessor:
                 f"tokenizer has {tokenizer_vocab_size}"
             )
 
-        return cls(bias.float())
+        return cls(bias.float(), center=False)

@@ -30,12 +30,15 @@ def evaluate_validation(
     lambda_correctness: float = 1.0,
     lambda_length: float = 1.0,
     batch_size: int = 8,
+    collect_predictions: bool = False,
 ) -> dict:
     """Evaluate current bias on validation problems via batched greedy generation.
 
     Returns dict with keys:
       val_correctness, val_mean_reward, val_mean_gen_length,
       val_num_correct, val_total
+    When *collect_predictions* is True, also includes a ``"predictions"``
+    key with a list of per-problem dicts.
     """
     device = next(model.parameters()).device
     bias_proc = BiasLogitsProcessor(bias.to(device))
@@ -55,6 +58,7 @@ def evaluate_validation(
     correct = 0
     total_reward = 0.0
     total_gen_length = 0
+    predictions: list[dict] = []
 
     prompts = [build_prompt(p["problem"]) for p in val_problems]
 
@@ -91,12 +95,24 @@ def evaluate_validation(
             total_reward += r
             total_gen_length += num_tokens
 
+            if collect_predictions:
+                predictions.append({
+                    "index": prob["index"],
+                    "generated": gen_text,
+                    "correct": bool(c),
+                    "reward": r,
+                    "num_tokens": int(num_tokens),
+                })
+
     tokenizer.padding_side = orig_padding_side
 
-    return {
+    result = {
         "val_correctness": correct / max(total, 1),
         "val_mean_reward": total_reward / max(total, 1),
         "val_mean_gen_length": total_gen_length / max(total, 1),
         "val_num_correct": correct,
         "val_total": total,
     }
+    if collect_predictions:
+        result["predictions"] = predictions
+    return result

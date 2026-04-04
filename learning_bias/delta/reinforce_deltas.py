@@ -35,20 +35,29 @@ from checkpoint_utils import (
     save_checkpoint,
     save_metadata,
 )
-from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
+from config_loader import get_bool, get_devices, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import build_prompt
-from reinforce_common import export_bias_vector, sample_trajectories
+from reinforce_common import center_delta, export_bias_vector, sample_trajectories
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
+
+
+def _write_predictions(predictions: list[dict], path) -> None:
+    """Write per-problem prediction dicts to a JSONL file."""
+    with jsonlines.open(str(path), mode="w") as w:
+        for p in predictions:
+            w.write(p)
 
 
 def main() -> None:
     cfg = load_config()
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
-    device = get_str(cfg, "DEVICE", "cuda:0")
+    devices = get_devices(cfg)
+    device = devices[0]
+    multi_gpu = len(devices) > 1
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     N_traj = get_int(cfg, "REINFORCE_NUM_TRAJECTORIES", 4)
     lr = get_float(cfg, "REINFORCE_LR", 0.001)
@@ -78,6 +87,7 @@ def main() -> None:
 
     cluster_tied = get_bool(cfg, "CLUSTER_TIED", False)
     cluster_map_path = get_str(cfg, "CLUSTER_MAP_PATH", "")
+    mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
 
     random.seed(seed)
     np.random.seed(seed)
@@ -95,12 +105,20 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
-    model = AutoModelForCausalLM.from_pretrained(
-        model_name, trust_remote_code=trust_remote,
-        torch_dtype=torch.float16, device_map=device,
-    )
-    model.eval()
     vocab_size = tokenizer.vocab_size
+
+    pool = None
+    model = None
+    if multi_gpu:
+        from gpu_worker_pool import GPUWorkerPool
+        pool = GPUWorkerPool(devices, model_name, trust_remote)
+        log.info(f"Multi-GPU mode: {len(devices)} workers on {devices}")
+    else:
+        model = AutoModelForCausalLM.from_pretrained(
+            model_name, trust_remote_code=trust_remote,
+            torch_dtype=torch.float16, device_map=device,
+        )
+        model.eval()
 
     # Load validation problems
     val_problems: list[dict] = []
@@ -134,7 +152,10 @@ def main() -> None:
 
     # Initialize parameters
     delta_raw = None
-    if cluster_tied:
+    if encoder_enable:
+        delta = torch.zeros(vocab_size, dtype=torch.float32)
+        log.info("FFN-in-loop mode: delta will be derived from FFN after setup")
+    elif cluster_tied:
         beta = torch.zeros(K, dtype=torch.float32)
         delta = beta[cluster_map_tensor]
         if raw_vector_enable:
@@ -149,14 +170,21 @@ def main() -> None:
     else:
         raise ValueError(f"Unknown init mode: {init_mode}")
 
-    timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-    run_name = get_str(cfg, "RUN_NAME", "") or f"reinforce_deltas_{timestamp}"
-    run_dir = Path(output_dir) / run_name
+    resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "")
+    if resume_run_dir and Path(resume_run_dir).exists():
+        run_dir = Path(resume_run_dir)
+        timestamp = run_dir.name
+        log.info(f"Resuming into existing run directory: {run_dir}")
+    else:
+        timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+        run_name = get_str(cfg, "RUN_NAME", "") or "reinforce_deltas"
+        run_dir = Path(output_dir) / run_name / timestamp
     ckpt_dir = run_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     metrics_path = run_dir / "metrics_history.jsonl"
-    metrics_writer = jsonlines.open(str(metrics_path), mode="a")
+    jsonl_mode = "a" if resume_run_dir and Path(resume_run_dir).exists() else "w"
+    metrics_writer = jsonlines.open(str(metrics_path), mode=jsonl_mode)
 
     plot_writer = None
     if plot_enable:
@@ -169,10 +197,8 @@ def main() -> None:
     ffn = None
     ffn_optimizer = None
     reduced_t = None
-    enc_max_epochs = 1000
-    enc_convergence = 1e-6
     if encoder_enable:
-        from encoder_model import TokenBiasFFN, materialize_bias_vector, parse_hidden_dims
+        from encoder_model import TokenBiasFFN, materialize_bias_vector, materialize_bias_vector_differentiable, parse_hidden_dims
         from pca_embeddings import extract_and_reduce
 
         pca_enable = get_bool(cfg, "ENCODER_PCA_ENABLE", True)
@@ -186,8 +212,7 @@ def main() -> None:
         enc_optimizer_name = get_str(cfg, "ENCODER_OPTIMIZER", "Adam")
         enc_lr = get_float(cfg, "ENCODER_LR", 0.001)
         enc_weight_decay = get_float(cfg, "ENCODER_WEIGHT_DECAY", 0.0)
-        enc_convergence = get_float(cfg, "ENCODER_CONVERGENCE_THRESHOLD", 1e-6)
-        enc_max_epochs = get_int(cfg, "ENCODER_MAX_EPOCHS", 1000)
+        grad_clip_norm = get_float(cfg, "ENCODER_GRAD_CLIP_NORM", 1.0)
 
         log.info("Extracting token embeddings for encoder...")
         reduced, pca, raw_emb = extract_and_reduce(
@@ -204,6 +229,10 @@ def main() -> None:
         OptimizerClass = getattr(torch.optim, enc_optimizer_name)
         ffn_optimizer = OptimizerClass(ffn.parameters(), lr=enc_lr, weight_decay=enc_weight_decay)
         log.info(f"Encoder FFN: {ffn}")
+
+    if encoder_enable and ffn is not None:
+        delta = materialize_bias_vector(ffn, reduced_t, center=mean_zero).detach()
+        log.info(f"FFN-in-loop: initial delta materialized, mean={delta.mean().item():.2e}")
 
     save_metadata(run_dir / "metadata.json", {
         "model_name": model_name, "vocab_size": vocab_size,
@@ -242,7 +271,12 @@ def main() -> None:
         start_step = int(ckpt["step"]) + 1
         cumulative_reward_evals = int(ckpt.get("cumulative_reward_evals", 0))
         best_val_correctness = float(ckpt.get("best_val_correctness", -1.0))
-        if cluster_tied:
+        if encoder_enable and "ffn_state" in ckpt:
+            ffn.load_state_dict(ckpt["ffn_state"])
+            if "ffn_optimizer_state" in ckpt:
+                ffn_optimizer.load_state_dict(ckpt["ffn_optimizer_state"])
+            delta = materialize_bias_vector(ffn, reduced_t, center=mean_zero).detach()
+        elif cluster_tied:
             if "beta" in ckpt:
                 beta = ckpt["beta"].float()
                 delta = beta[cluster_map_tensor]
@@ -265,18 +299,30 @@ def main() -> None:
     log.info(f"Checkpoint schedule: {num_checkpoints} checkpoints at evals "
              f"{checkpoint_thresholds} (total_planned={total_planned_evals})")
 
+    # ---- Validation helper (routes to pool or single-GPU) ----
+    from val_evaluator import evaluate_validation
+
+    def _eval_val(bias, problems, collect_preds=False):
+        if pool is not None:
+            return pool.evaluate_validation_distributed(
+                bias, problems, max_gen_tokens=max_gen, reward_mode=reward_fn,
+                max_length=max_gen, lambda_correctness=lambda_c,
+                lambda_length=lambda_l, collect_predictions=collect_preds,
+            )
+        return evaluate_validation(
+            model, tokenizer, bias, problems,
+            max_gen_tokens=max_gen, reward_mode=reward_fn,
+            max_length=max_gen, lambda_correctness=lambda_c,
+            lambda_length=lambda_l, collect_predictions=collect_preds,
+        )
+
     # ---- Startup validation: baseline (fresh) or resumed checkpoint ----
     if val_enable and val_problems:
-        from val_evaluator import evaluate_validation
 
         if start_step == 1:
             zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
-            baseline_metrics = evaluate_validation(
-                model, tokenizer, zero_bias, val_problems,
-                max_gen_tokens=max_gen, reward_mode=reward_fn,
-                max_length=max_gen,
-                lambda_correctness=lambda_c, lambda_length=lambda_l,
-            )
+            baseline_metrics = _eval_val(zero_bias, val_problems, collect_preds=True)
+            _write_predictions(baseline_metrics.pop("predictions"), run_dir / "val_predictions_step_0_baseline.jsonl")
             log.info(
                 f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
                 f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
@@ -302,13 +348,10 @@ def main() -> None:
             metrics_writer._fp.flush()
         else:
             resumed_bias = delta_raw if (cluster_tied and raw_vector_enable) else delta
-            resumed_metrics = evaluate_validation(
-                model, tokenizer, resumed_bias, val_problems,
-                max_gen_tokens=max_gen, reward_mode=reward_fn,
-                max_length=max_gen,
-                lambda_correctness=lambda_c, lambda_length=lambda_l,
-            )
+            resumed_bias = center_delta(resumed_bias) if mean_zero else resumed_bias
+            resumed_metrics = _eval_val(resumed_bias, val_problems, collect_preds=True)
             resumed_step = start_step - 1
+            _write_predictions(resumed_metrics.pop("predictions"), run_dir / f"val_predictions_step_{resumed_step}_resumed.jsonl")
             log.info(
                 f"Step {resumed_step} val (resumed raw): "
                 f"correctness={resumed_metrics['val_correctness']:.4f} "
@@ -339,37 +382,66 @@ def main() -> None:
             all_lengths = []
             all_log_probs = []
 
-            for problem in batch_problems:
-                prompt_text = build_prompt(problem["problem"])
-                prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+            # Materialize effective delta
+            delta_diff = None
+            if encoder_enable:
+                ffn.train()
+                delta_diff = materialize_bias_vector_differentiable(ffn, reduced_t, center=mean_zero)
+                effective_delta = delta_diff.detach().cpu()
+            else:
+                effective_delta = center_delta(delta) if mean_zero else delta
 
-                trajectories = sample_trajectories(
-                    model, tokenizer, prompt_ids, delta.to(device),
+            if pool is not None:
+                pool_results = pool.sample_trajectories_distributed(
+                    batch_problems, effective_delta,
                     N_traj, max_gen, temperature, top_p, top_k,
-                    problem["solution"], reward_fn, max_gen,
-                    lambda_c, lambda_l,
+                    reward_fn, max_gen, lambda_c, lambda_l,
                 )
-                cumulative_reward_evals += len(trajectories)
+                for pr in pool_results:
+                    cumulative_reward_evals += pr["num_trajs"]
+                    grad_accum += pr["grad_contrib"]
+                    for ts in pr["traj_summaries"]:
+                        all_rewards.append(ts["reward"])
+                        all_correctness.append(ts["correctness"])
+                        all_lengths.append(ts["num_tokens"])
+                        all_log_probs.append(ts["mean_log_prob"])
+            else:
+                effective_delta_dev = effective_delta.to(device)
+                for problem in batch_problems:
+                    prompt_text = build_prompt(problem["problem"])
+                    prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+                    trajs = sample_trajectories(
+                        model, tokenizer, prompt_ids, effective_delta_dev,
+                        N_traj, max_gen, temperature, top_p, top_k,
+                        problem["solution"], reward_fn, max_gen,
+                        lambda_c, lambda_l,
+                    )
+                    cumulative_reward_evals += len(trajs)
 
-                for traj in trajectories:
-                    all_rewards.append(traj.reward)
-                    all_correctness.append(traj.correctness)
-                    all_lengths.append(traj.num_tokens)
-                    all_log_probs.append(traj.log_probs.mean().item())
+                    for traj in trajs:
+                        all_rewards.append(traj.reward)
+                        all_correctness.append(traj.correctness)
+                        all_lengths.append(traj.num_tokens)
+                        all_log_probs.append(traj.log_probs.mean().item())
 
-                    # REINFORCE gradient: r * sum_t (e_{y_t} - p(.|h_t))
-                    for t_idx in range(traj.num_tokens):
-                        logits_t = traj.full_logits[t_idx]
-                        p_t = F.softmax(logits_t, dim=-1).double()
-                        e_yt = torch.zeros(vocab_size, dtype=torch.float64)
-                        e_yt[traj.token_ids[t_idx].item()] = 1.0
-                        grad_accum += traj.reward * (e_yt - p_t.cpu())
+                        logits_stack = torch.stack(traj.full_logits)  # [T, V]
+                        p_all = F.softmax(logits_stack, dim=-1).double()  # [T, V]
+                        e_all = torch.zeros(traj.num_tokens, vocab_size, dtype=torch.float64)
+                        e_all[torch.arange(traj.num_tokens), traj.token_ids[:traj.num_tokens].long()] = 1.0
+                        grad_accum += traj.reward * (e_all - p_all.cpu()).sum(dim=0)
 
             # Average over B*N
             grad_accum /= len(batch_problems) * N_traj
 
-            # Gradient ascent
-            if cluster_tied:
+            # Parameter update
+            if encoder_enable:
+                ffn_optimizer.zero_grad()
+                delta_diff.backward(gradient=grad_accum.float().to(device))
+                if grad_clip_norm > 0:
+                    torch.nn.utils.clip_grad_norm_(ffn.parameters(), grad_clip_norm)
+                ffn_optimizer.step()
+                delta = materialize_bias_vector(ffn, reduced_t, center=mean_zero).detach()
+            elif cluster_tied:
                 grad_beta = torch.zeros(K, dtype=torch.float64)
                 grad_beta.scatter_add_(0, cluster_map_tensor.long(), grad_accum)
                 beta += lr * grad_beta.float()
@@ -442,7 +514,11 @@ def main() -> None:
                     "cumulative_reward_evals": evals_tag,
                     "best_val_correctness": best_val_correctness,
                 }
-                if cluster_tied:
+                if encoder_enable:
+                    state_dict["ffn_state"] = ffn.state_dict()
+                    state_dict["ffn_optimizer_state"] = ffn_optimizer.state_dict()
+                    state_dict["delta"] = delta
+                elif cluster_tied:
                     state_dict["beta"] = beta
                     state_dict["K"] = K
                     if raw_vector_enable:
@@ -456,31 +532,18 @@ def main() -> None:
 
                 ffn_delta_tensor = None
                 if encoder_enable and ffn is not None:
-                    targets_t = delta.float().to(device)
-                    criterion = torch.nn.MSELoss()
-                    ffn.train()
-                    for _ep in range(enc_max_epochs):
-                        pred = ffn(reduced_t).squeeze(-1)
-                        loss = criterion(pred, targets_t)
-                        ffn_optimizer.zero_grad()
-                        loss.backward()
-                        ffn_optimizer.step()
-                        if loss.item() < enc_convergence:
-                            break
-                    enc_loss = loss.item()
                     ffn.eval()
-                    ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t)
+                    ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
                     ffn_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn.pt"
                     torch.save({
                         "step": step, "epoch": epoch,
                         "cumulative_reward_evals": evals_tag,
                         "model_state": ffn.state_dict(),
-                        "ffn_delta": ffn_delta_tensor, "encoder_loss": enc_loss,
+                        "ffn_delta": ffn_delta_tensor,
                     }, ffn_cp)
-                    log.info(f"  FFN trained (loss={enc_loss:.6f})")
+                    log.info(f"  FFN checkpoint saved")
 
                 if val_enable and val_problems:
-                    from val_evaluator import evaluate_validation
 
                     best_candidate_correctness = -1.0
                     val_entry = {"step": step, "epoch": epoch,
@@ -488,12 +551,9 @@ def main() -> None:
 
                     if raw_vector_enable:
                         raw_bias = delta_raw if cluster_tied else delta
-                        val_metrics = evaluate_validation(
-                            model, tokenizer, raw_bias, val_problems,
-                            max_gen_tokens=max_gen, reward_mode=reward_fn,
-                            max_length=max_gen,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
-                        )
+                        raw_bias = center_delta(raw_bias) if mean_zero else raw_bias
+                        val_metrics = _eval_val(raw_bias, val_problems, collect_preds=True)
+                        _write_predictions(val_metrics.pop("predictions"), run_dir / f"val_predictions_step_{step}_raw.jsonl")
                         val_entry.update(val_metrics)
                         best_candidate_correctness = val_metrics["val_correctness"]
                         log.info(
@@ -502,12 +562,9 @@ def main() -> None:
                         )
 
                     if cluster_tied:
-                        val_metrics_cluster = evaluate_validation(
-                            model, tokenizer, delta, val_problems,
-                            max_gen_tokens=max_gen, reward_mode=reward_fn,
-                            max_length=max_gen,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
-                        )
+                        cluster_bias = center_delta(delta) if mean_zero else delta
+                        val_metrics_cluster = _eval_val(cluster_bias, val_problems, collect_preds=True)
+                        _write_predictions(val_metrics_cluster.pop("predictions"), run_dir / f"val_predictions_step_{step}_cluster.jsonl")
                         val_entry["val_correctness_cluster"] = val_metrics_cluster["val_correctness"]
                         val_entry["val_mean_reward_cluster"] = val_metrics_cluster["val_mean_reward"]
                         val_entry["val_mean_gen_length_cluster"] = val_metrics_cluster["val_mean_gen_length"]
@@ -542,12 +599,8 @@ def main() -> None:
                         log.info(f"New best checkpoint (evals={evals_tag}, val_correctness={best_val_correctness:.4f})")
 
                     if encoder_enable and ffn_delta_tensor is not None:
-                        val_metrics_ffn = evaluate_validation(
-                            model, tokenizer, ffn_delta_tensor, val_problems,
-                            max_gen_tokens=max_gen, reward_mode=reward_fn,
-                            max_length=max_gen,
-                            lambda_correctness=lambda_c, lambda_length=lambda_l,
-                        )
+                        val_metrics_ffn = _eval_val(ffn_delta_tensor, val_problems, collect_preds=True)
+                        _write_predictions(val_metrics_ffn.pop("predictions"), run_dir / f"val_predictions_step_{step}_ffn.jsonl")
                         val_entry["val_correctness_ffn"] = val_metrics_ffn["val_correctness"]
                         val_entry["val_mean_reward_ffn"] = val_metrics_ffn["val_mean_reward"]
                         val_entry["val_mean_gen_length_ffn"] = val_metrics_ffn["val_mean_gen_length"]
@@ -601,6 +654,9 @@ def main() -> None:
                     "delta_raw": delta_raw},
                    ckpt_dir / "checkpoint_final_raw.pt")
         export_bias_vector(delta_raw, str(run_dir / "delta_raw_final.npy"))
+    if pool is not None:
+        pool.shutdown()
+
     log.info(f"reinforce-deltas complete ({num_epochs} epochs, {step} steps, "
              f"{cumulative_reward_evals} evals). Artifacts in {run_dir}")
 

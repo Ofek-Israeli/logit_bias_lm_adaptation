@@ -19,6 +19,9 @@ config DEVICE
     default "cuda:0"
     help
       PyTorch device string, e.g. "cuda:0", "cpu".
+      For REINFORCE multi-GPU, use comma-separated devices:
+      "cuda:0,cuda:2,cuda:3". Each GPU gets its own model copy
+      and problems are distributed across them.
 
 config TRUST_REMOTE_CODE
     bool "Trust remote code"
@@ -473,6 +476,15 @@ config ENCODER_MAX_EPOCHS
     help
       Safety cap on FFN training iterations at each checkpoint.
 
+config ENCODER_GRAD_CLIP_NORM
+    string "Gradient clip norm for FFN (0 = disabled)"
+    default "1.0"
+    depends on ENCODER_ENABLE
+    help
+      Max norm for gradient clipping on FFN parameters during
+      REINFORCE training. Prevents parameter divergence.
+      Set to 0 to disable.
+
 endmenu
 
 menu "Cluster-tied vector (beta[K])"
@@ -550,6 +562,24 @@ config CLUSTER_OUTPUT_DIR
       Leave empty to default to <OUTPUT_DIR>/clusters.
 
 endmenu
+
+config DELTA_MEAN_ZERO
+    bool "Enforce mean-zero deltas (reparameterization)"
+    default n
+    help
+      When enabled, the effective delta bias vector is centered
+      (mean subtracted) in the forward/materialization path.
+      Stored parameters remain unconstrained; only the bias
+      vector actually applied to logits is mean-zero.
+
+config RESUME_RUN_DIR
+    string "Resume into existing run directory"
+    default ""
+    help
+      Path to an existing timestamped run directory to resume into.
+      When set, the script reuses that directory for logs, checkpoints,
+      and plots instead of creating a new one. The latest state
+      checkpoint is auto-discovered. Leave empty for a fresh run.
 
 endmenu
 

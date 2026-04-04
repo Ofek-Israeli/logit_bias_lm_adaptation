@@ -14,7 +14,7 @@ export LB_GPU := $(GPU)
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
         learn-deltas reinforce-deltas build-clusters \
-        eval-cp eval-pc test
+        eval-cp eval-pc eval-single test
 
 # ---------------------------------------------------------------------------
 # Help
@@ -45,6 +45,7 @@ help:
 	@echo ""
 	@echo "  Checkpoints & test:"
 	@echo "    make eval-cp / eval-pc - evaluate checkpoints on validation"
+	@echo "    make eval-single CHECKPOINT=path [SPLIT=valid] - evaluate one checkpoint"
 	@echo "    make test              - evaluate best checkpoint on test"
 	@echo ""
 	@echo "  Overrides: CONFIG=path/to.config  GPU=N  (e.g. make learn-deltas GPU=1)"
@@ -125,6 +126,9 @@ eval-cp:
 	$(PYTHON) delta/eval_checkpoints.py
 
 eval-pc: eval-cp
+
+eval-single:
+	$(PYTHON) delta/eval_single_checkpoint.py --checkpoint $(CHECKPOINT) --split $(or $(SPLIT),valid)
 
 test:
 	$(PYTHON) delta/test_best_checkpoint.py

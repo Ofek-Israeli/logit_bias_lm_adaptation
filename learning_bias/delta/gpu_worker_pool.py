@@ -1,0 +1,278 @@
+"""Multi-GPU worker pool for REINFORCE training and validation.
+
+Spawns one persistent process per GPU, each with its own model copy.
+The main process distributes problems and collects results.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from typing import Any
+
+import torch
+import torch.multiprocessing as mp
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+log = logging.getLogger(__name__)
+
+
+def _worker_fn(
+    device: str,
+    model_name: str,
+    trust_remote_code: bool,
+    task_queue: mp.Queue,
+    result_queue: mp.Queue,
+) -> None:
+    """Worker loop: load model on *device*, then process tasks until shutdown."""
+    import torch.nn.functional as F
+
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    from minerva_prompt import build_prompt
+    from reinforce_common import BiasLogitsProcessor, sample_trajectories
+    from val_evaluator import evaluate_validation
+
+    log_w = logging.getLogger(f"worker.{device}")
+    log_w.info(f"Loading model on {device}")
+
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote_code)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name, trust_remote_code=trust_remote_code,
+        torch_dtype=torch.float16, device_map=device,
+    )
+    model.eval()
+    vocab_size = tokenizer.vocab_size
+    log_w.info(f"Model ready on {device}")
+
+    while True:
+        task = task_queue.get()
+        if task is None:
+            break
+
+        try:
+            if task["type"] == "sample":
+                bias = task["bias"].to(device)
+                results = []
+                for problem in task["problems"]:
+                    prompt_text = build_prompt(problem["problem"])
+                    prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+                    trajs = sample_trajectories(
+                        model, tokenizer, prompt_ids, bias,
+                        task["num_trajectories"], task["max_gen_tokens"],
+                        task["temperature"], task["top_p"], task["top_k"],
+                        problem["solution"], task["reward_mode"],
+                        task["max_length_for_reward"],
+                        task["lambda_correctness"], task["lambda_length"],
+                    )
+                    grad_contrib = torch.zeros(vocab_size, dtype=torch.float64)
+                    traj_summaries = []
+                    for traj in trajs:
+                        traj_summaries.append({
+                            "reward": traj.reward,
+                            "correctness": traj.correctness,
+                            "num_tokens": traj.num_tokens,
+                            "mean_log_prob": traj.log_probs.mean().item(),
+                        })
+                        logits_stack = torch.stack(traj.full_logits)
+                        p_all = F.softmax(logits_stack, dim=-1).double()
+                        e_all = torch.zeros(traj.num_tokens, vocab_size, dtype=torch.float64)
+                        e_all[torch.arange(traj.num_tokens), traj.token_ids[:traj.num_tokens].long()] = 1.0
+                        grad_contrib += traj.reward * (e_all - p_all.cpu()).sum(dim=0)
+                    results.append({
+                        "problem": problem,
+                        "grad_contrib": grad_contrib,
+                        "traj_summaries": traj_summaries,
+                        "num_trajs": len(trajs),
+                    })
+                result_queue.put({"status": "ok", "results": results})
+
+            elif task["type"] == "evaluate":
+                bias = task["bias"].to(device)
+                metrics = evaluate_validation(
+                    model, tokenizer, bias, task["problems"],
+                    max_gen_tokens=task["max_gen_tokens"],
+                    reward_mode=task["reward_mode"],
+                    max_length=task["max_length"],
+                    lambda_correctness=task["lambda_correctness"],
+                    lambda_length=task["lambda_length"],
+                    batch_size=task.get("batch_size", 8),
+                    collect_predictions=task.get("collect_predictions", False),
+                )
+                result_queue.put({"status": "ok", "metrics": metrics})
+
+        except Exception as e:
+            log_w.error(f"Worker error on {device}: {e}", exc_info=True)
+            result_queue.put({"status": "error", "error": str(e)})
+
+
+class GPUWorkerPool:
+    """Pool of GPU workers for parallel trajectory sampling and validation."""
+
+    def __init__(
+        self,
+        devices: list[str],
+        model_name: str,
+        trust_remote_code: bool = True,
+    ):
+        self.devices = devices
+        self.num_workers = len(devices)
+        self.task_queues: list[mp.Queue] = []
+        self.result_queues: list[mp.Queue] = []
+        self.processes: list[mp.Process] = []
+
+        mp.set_start_method("spawn", force=True)
+
+        log.info(f"Starting {self.num_workers} GPU workers on {devices}")
+        for device in devices:
+            tq: mp.Queue = mp.Queue()
+            rq: mp.Queue = mp.Queue()
+            p = mp.Process(
+                target=_worker_fn,
+                args=(device, model_name, trust_remote_code, tq, rq),
+                daemon=True,
+            )
+            p.start()
+            self.task_queues.append(tq)
+            self.result_queues.append(rq)
+            self.processes.append(p)
+
+        log.info("All GPU workers started")
+
+    def sample_trajectories_distributed(
+        self,
+        problems: list[dict],
+        bias: torch.Tensor,
+        num_trajectories: int,
+        max_gen_tokens: int,
+        temperature: float = 1.0,
+        top_p: float = 1.0,
+        top_k: int = 0,
+        reward_mode: str = "correctness",
+        max_length_for_reward: int = 256,
+        lambda_correctness: float = 1.0,
+        lambda_length: float = 1.0,
+    ) -> list[dict]:
+        """Distribute problems across workers for trajectory sampling.
+
+        Returns a list of per-problem dicts, each containing:
+          - "problem": the problem dict
+          - "grad_contrib": torch.Tensor [vocab_size] gradient contribution
+          - "traj_summaries": list of per-trajectory scalar metrics
+          - "num_trajs": number of trajectories sampled
+        """
+        bias_cpu = bias.detach().cpu()
+        chunks = self._split(problems)
+
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                self.task_queues[i].put({
+                    "type": "sample",
+                    "problems": chunk,
+                    "bias": bias_cpu,
+                    "num_trajectories": num_trajectories,
+                    "max_gen_tokens": max_gen_tokens,
+                    "temperature": temperature,
+                    "top_p": top_p,
+                    "top_k": top_k,
+                    "reward_mode": reward_mode,
+                    "max_length_for_reward": max_length_for_reward,
+                    "lambda_correctness": lambda_correctness,
+                    "lambda_length": lambda_length,
+                })
+
+        all_results: list[dict] = []
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                resp = self.result_queues[i].get()
+                if resp["status"] == "error":
+                    raise RuntimeError(f"Worker {i} ({self.devices[i]}) failed: {resp['error']}")
+                all_results.extend(resp["results"])
+
+        return all_results
+
+    def evaluate_validation_distributed(
+        self,
+        bias: torch.Tensor,
+        val_problems: list[dict],
+        max_gen_tokens: int,
+        reward_mode: str = "correctness",
+        max_length: int = 512,
+        lambda_correctness: float = 1.0,
+        lambda_length: float = 1.0,
+        batch_size: int = 8,
+        collect_predictions: bool = False,
+    ) -> dict:
+        """Distribute validation across workers and aggregate metrics."""
+        bias_cpu = bias.detach().cpu()
+        chunks = self._split(val_problems)
+        active_workers = 0
+
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                self.task_queues[i].put({
+                    "type": "evaluate",
+                    "problems": chunk,
+                    "bias": bias_cpu,
+                    "max_gen_tokens": max_gen_tokens,
+                    "reward_mode": reward_mode,
+                    "max_length": max_length,
+                    "lambda_correctness": lambda_correctness,
+                    "lambda_length": lambda_length,
+                    "batch_size": batch_size,
+                    "collect_predictions": collect_predictions,
+                })
+                active_workers += 1
+
+        total_correct = 0
+        total_reward = 0.0
+        total_gen_length = 0
+        total_problems = 0
+        all_predictions: list[dict] = []
+
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                resp = self.result_queues[i].get()
+                if resp["status"] == "error":
+                    raise RuntimeError(f"Worker {i} ({self.devices[i]}) failed: {resp['error']}")
+                m = resp["metrics"]
+                n = m["val_total"]
+                total_correct += m["val_num_correct"]
+                total_reward += m["val_mean_reward"] * n
+                total_gen_length += m["val_mean_gen_length"] * n
+                total_problems += n
+                if collect_predictions and "predictions" in m:
+                    all_predictions.extend(m["predictions"])
+
+        total = max(total_problems, 1)
+        result = {
+            "val_correctness": total_correct / total,
+            "val_mean_reward": total_reward / total,
+            "val_mean_gen_length": total_gen_length / total,
+            "val_num_correct": total_correct,
+            "val_total": total_problems,
+        }
+        if collect_predictions:
+            result["predictions"] = all_predictions
+        return result
+
+    def shutdown(self) -> None:
+        """Send stop signals and join all workers."""
+        for tq in self.task_queues:
+            tq.put(None)
+        for p in self.processes:
+            p.join(timeout=30)
+            if p.is_alive():
+                p.terminate()
+        log.info("All GPU workers stopped")
+
+    def _split(self, items: list) -> list[list]:
+        """Split items into N roughly equal chunks for N workers."""
+        chunks: list[list] = [[] for _ in range(self.num_workers)]
+        for i, item in enumerate(items):
+            chunks[i % self.num_workers].append(item)
+        return chunks

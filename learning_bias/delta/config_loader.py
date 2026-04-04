@@ -65,6 +65,15 @@ def get_str(cfg: dict[str, str], key: str, default: str = "") -> str:
     return cfg.get(key, default)
 
 
+def get_devices(cfg: dict[str, str]) -> list[str]:
+    """Parse DEVICE config into a list of device strings.
+
+    Supports comma-separated multi-GPU specs like ``"cuda:0,cuda:2,cuda:3"``.
+    """
+    raw = cfg.get("DEVICE", "cuda:0")
+    return [d.strip() for d in raw.split(",") if d.strip()]
+
+
 def get_reward_mode(cfg: dict[str, str]) -> str:
     """Derive reward mode string from Kconfig choice symbols."""
     if get_bool(cfg, "REWARD_MODE_CORRECTNESS_LENGTH", False):
