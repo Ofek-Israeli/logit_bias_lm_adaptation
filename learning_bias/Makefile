@@ -13,7 +13,7 @@ export LB_GPU := $(GPU)
 .PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
-        learn-deltas reinforce-deltas build-clusters \
+        learn-deltas reinforce-deltas build-clusters build-vocab-clusters \
         eval-cp eval-pc eval-single test
 
 # ---------------------------------------------------------------------------
@@ -42,6 +42,7 @@ help:
 	@echo "    make learn-deltas      - Monte Carlo delta estimation (+ FFN if ENCODER_ENABLE=y)"
 	@echo "    make reinforce-deltas  - REINFORCE delta (+ FFN if ENCODER_ENABLE=y)"
 	@echo "    make build-clusters    - build token-to-cluster map for tied REINFORCE"
+	@echo "    make build-vocab-clusters - KMeans on LLM vocab embeddings"
 	@echo ""
 	@echo "  Checkpoints & test:"
 	@echo "    make eval-cp / eval-pc - evaluate checkpoints on validation"
@@ -117,6 +118,9 @@ reinforce-deltas:
 
 build-clusters:
 	$(PYTHON) delta/build_clusters.py
+
+build-vocab-clusters:
+	$(PYTHON) delta/build_vocab_clusters.py
 
 # ---------------------------------------------------------------------------
 # Checkpoint Evaluation & Test

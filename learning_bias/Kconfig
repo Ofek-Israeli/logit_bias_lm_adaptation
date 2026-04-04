@@ -452,9 +452,12 @@ config ENCODER_OPTIMIZER
     depends on ENCODER_ENABLE
 
 config ENCODER_LR
-    string "Learning rate"
+    string "Learning rate (learn-deltas only)"
     default "0.001"
     depends on ENCODER_ENABLE
+    help
+      FFN learning rate for learn-deltas (post-hoc MSE training).
+      In REINFORCE mode the FFN optimizer uses REINFORCE_LR instead.
 
 config ENCODER_WEIGHT_DECAY
     string "Weight decay"
@@ -560,6 +563,100 @@ config CLUSTER_OUTPUT_DIR
       (token_to_cluster.npy, kmeans_model.pkl, etc.).
       Each run creates a timestamped subdirectory under this path.
       Leave empty to default to <OUTPUT_DIR>/clusters.
+
+endmenu
+
+menu "LLM Vocab KMeans Builder"
+
+config CLUSTER_VOCAB_OUTPUT_DIR
+    string "Vocab-cluster output directory (empty = OUTPUT_DIR/clusters_vocab)"
+    default ""
+    help
+      Directory where make build-vocab-clusters writes artifacts.
+      Each run creates a timestamped subdirectory (clusters_YYYYMMDDTHHMMSS).
+      Leave empty to default to <OUTPUT_DIR>/clusters_vocab.
+
+config CLUSTER_VOCAB_EMBED_SOURCE
+    string "Embedding source (input_embedding | lm_head | tied_weights)"
+    default "input_embedding"
+    help
+      Which LLM weight matrix to treat as token embeddings.
+
+config CLUSTER_VOCAB_K
+    int "Single-K fallback (used when K list/range is not set)"
+    default 256
+    help
+      Number of clusters for a single KMeans run.
+
+config CLUSTER_VOCAB_K_LIST
+    string "K list (comma-separated, e.g. 64,128,256)"
+    default ""
+    help
+      Optional explicit list of K values for K sweep mode.
+      Takes precedence over K range fields when non-empty.
+
+config CLUSTER_VOCAB_K_MIN
+    int "K range minimum (used when K list is empty)"
+    default 0
+    help
+      Minimum K for sweep mode. Set to 0 to disable range mode.
+
+config CLUSTER_VOCAB_K_MAX
+    int "K range maximum (inclusive)"
+    default 0
+    help
+      Maximum K for sweep mode. Ignored when K list is provided.
+
+config CLUSTER_VOCAB_K_STEP
+    int "K range step"
+    default 32
+    help
+      Step size for K sweep range mode.
+
+config CLUSTER_VOCAB_CHOSEN_K
+    int "Override chosen K after sweep (0 = auto)"
+    default 0
+    help
+      If >0, use this K as the final output map when that K was evaluated.
+      If 0, auto-select by best silhouette score (tie-breakers apply).
+
+config CLUSTER_VOCAB_SEED
+    int "Random seed for KMeans"
+    default 42
+
+config CLUSTER_VOCAB_NORMALIZE
+    bool "L2-normalize embeddings before KMeans"
+    default y
+
+config CLUSTER_VOCAB_PCA_ENABLE
+    bool "Enable PCA before KMeans"
+    default n
+    help
+      Optional dimensionality reduction before clustering for speed.
+
+config CLUSTER_VOCAB_PCA_DIM
+    int "PCA dimension"
+    default 256
+    depends on CLUSTER_VOCAB_PCA_ENABLE
+
+config CLUSTER_VOCAB_PCA_WHITEN
+    bool "PCA whiten"
+    default n
+    depends on CLUSTER_VOCAB_PCA_ENABLE
+
+config CLUSTER_VOCAB_PLOT_ENABLE
+    bool "Create K-sweep metric plot"
+    default y
+    help
+      Save metric-vs-K plots for WCSS, Silhouette, and Calinski-Harabasz.
+
+config CLUSTER_VOCAB_METRIC_SAMPLE_SIZE
+    int "Silhouette sample size (0 = use all embeddings)"
+    default 10000
+    help
+      silhouette_score can be expensive on very large vocabularies.
+      Use this many sampled tokens for silhouette scoring in K-sweep mode.
+      0 means evaluate on all tokens.
 
 endmenu
 

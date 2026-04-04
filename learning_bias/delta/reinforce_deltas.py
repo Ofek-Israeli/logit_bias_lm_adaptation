@@ -210,7 +210,6 @@ def main() -> None:
         dropout_enc = get_float(cfg, "ENCODER_FFN_DROPOUT", 0.0)
         use_layernorm = get_bool(cfg, "ENCODER_FFN_USE_LAYERNORM", False)
         enc_optimizer_name = get_str(cfg, "ENCODER_OPTIMIZER", "Adam")
-        enc_lr = get_float(cfg, "ENCODER_LR", 0.001)
         enc_weight_decay = get_float(cfg, "ENCODER_WEIGHT_DECAY", 0.0)
         grad_clip_norm = get_float(cfg, "ENCODER_GRAD_CLIP_NORM", 1.0)
 
@@ -227,8 +226,9 @@ def main() -> None:
         hidden_dims = parse_hidden_dims(hidden_dims_str)
         ffn = TokenBiasFFN(input_dim, hidden_dims, activation_enc, dropout_enc, use_layernorm).to(device)
         OptimizerClass = getattr(torch.optim, enc_optimizer_name)
-        ffn_optimizer = OptimizerClass(ffn.parameters(), lr=enc_lr, weight_decay=enc_weight_decay)
+        ffn_optimizer = OptimizerClass(ffn.parameters(), lr=lr, weight_decay=enc_weight_decay)
         log.info(f"Encoder FFN: {ffn}")
+        log.info(f"FFN optimizer: {enc_optimizer_name}, lr={lr} (from REINFORCE_LR), weight_decay={enc_weight_decay}")
 
     if encoder_enable and ffn is not None:
         delta = materialize_bias_vector(ffn, reduced_t, center=mean_zero).detach()
@@ -442,6 +442,8 @@ def main() -> None:
                 ffn_optimizer.step()
                 delta = materialize_bias_vector(ffn, reduced_t, center=mean_zero).detach()
             elif cluster_tied:
+                if mean_zero:
+                    grad_accum -= grad_accum.mean()
                 grad_beta = torch.zeros(K, dtype=torch.float64)
                 grad_beta.scatter_add_(0, cluster_map_tensor.long(), grad_accum)
                 beta += lr * grad_beta.float()
@@ -449,6 +451,8 @@ def main() -> None:
                 if raw_vector_enable:
                     delta_raw += lr * grad_accum.float()
             else:
+                if mean_zero:
+                    grad_accum -= grad_accum.mean()
                 delta += lr * grad_accum.float()
 
             # Metrics

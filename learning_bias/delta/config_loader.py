@@ -65,6 +65,17 @@ def get_str(cfg: dict[str, str], key: str, default: str = "") -> str:
     return cfg.get(key, default)
 
 
+def get_int_list(cfg: dict[str, str], key: str) -> list[int]:
+    """Parse comma-separated integer list from config.
+
+    Returns [] when key is missing or empty.
+    """
+    raw = cfg.get(key, "").strip()
+    if not raw:
+        return []
+    return [int(x.strip()) for x in raw.split(",") if x.strip()]
+
+
 def get_devices(cfg: dict[str, str]) -> list[str]:
     """Parse DEVICE config into a list of device strings.
 

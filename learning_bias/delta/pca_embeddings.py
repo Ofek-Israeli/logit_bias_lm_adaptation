@@ -10,6 +10,12 @@ import torch
 from sklearn.decomposition import PCA
 
 
+def l2_normalize_rows(x: np.ndarray, eps: float = 1e-12) -> np.ndarray:
+    """L2-normalize rows of a 2D array."""
+    norms = np.linalg.norm(x, axis=1, keepdims=True)
+    return x / np.clip(norms, eps, None)
+
+
 def extract_embeddings(
     model_name: str,
     device: str = "cpu",
