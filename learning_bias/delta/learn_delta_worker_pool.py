@@ -1,0 +1,428 @@
+"""Multi-GPU worker pool for learn-deltas continuation estimation and validation."""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+import sys
+from typing import Any
+
+import numpy as np
+import torch
+import torch.multiprocessing as mp
+from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+log = logging.getLogger(__name__)
+
+
+def _worker_fn(
+    device: str,
+    model_name: str,
+    trust_remote_code: bool,
+    task_queue: mp.Queue,
+    result_queue: mp.Queue,
+) -> None:
+    """Worker loop: load model on *device*, then process tasks until shutdown."""
+    from minerva_prompt import STOP_STRING, build_prompt
+    from reward import compute_reward
+    from val_evaluator import evaluate_validation
+
+    log_w = logging.getLogger(f"learn.worker.{device}")
+    log_w.info(f"Loading model on {device}")
+
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote_code)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name,
+        trust_remote_code=trust_remote_code,
+        torch_dtype=torch.float16,
+        device_map=device,
+    )
+    model.eval()
+    vocab_size = tokenizer.vocab_size
+    log_w.info(f"Model ready on {device}")
+
+    while True:
+        task = task_queue.get()
+        if task is None:
+            break
+        try:
+            if task["type"] == "estimate":
+                num_sampled_pos = int(task["num_sampled_pos"])
+                num_candidate_tok = int(task["num_candidate_tok"])
+                num_continuations = int(task["num_continuations"])
+                cont_batch_size = int(task["cont_batch_size"])
+                max_length = int(task["max_length"])
+                continuation_temp = float(task["continuation_temp"])
+                reward_mode = str(task["reward_mode"])
+                lambda_c = float(task["lambda_c"])
+                lambda_l = float(task["lambda_l"])
+                tau = float(task["tau"])
+                q_enable = bool(task["q_enable"])
+                logz_enable = bool(task["logz_enable"])
+                token_weight = (vocab_size / num_candidate_tok) if (0 < num_candidate_tok < vocab_size) else 1.0
+
+                gen_config_traj = GenerationConfig(
+                    max_new_tokens=max_length,
+                    do_sample=False,
+                    temperature=1.0,
+                )
+                gen_config_cont = GenerationConfig(
+                    max_new_tokens=max_length,
+                    do_sample=True,
+                    temperature=continuation_temp,
+                )
+
+                results: list[dict[str, Any]] = []
+                for item in task["items"]:
+                    step = int(item["step"])
+                    prob = item["problem"]
+                    rng = random.Random(int(item["rng_seed"]))
+
+                    prompt_text = build_prompt(prob["problem"])
+                    prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+
+                    with torch.no_grad():
+                        traj_outputs = model.generate(
+                            prompt_ids,
+                            generation_config=gen_config_traj,
+                            pad_token_id=tokenizer.pad_token_id,
+                            stop_strings=[STOP_STRING],
+                            tokenizer=tokenizer,
+                        )
+                    gen_ids = traj_outputs[0, prompt_ids.shape[1] :]
+                    gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
+                    traj_len = int(gen_ids.shape[0])
+
+                    if traj_len < 1:
+                        results.append(
+                            {
+                                "step": step,
+                                "traj_len": 0,
+                                "positions_sampled": 0,
+                                "reward_evals": 0,
+                                "visited_token_ids": np.array([], dtype=np.int64),
+                                "q_token_ids": np.array([], dtype=np.int64),
+                                "q_values": np.array([], dtype=np.float64),
+                                "logz_token_ids": np.array([], dtype=np.int64),
+                                "logz_values": np.array([], dtype=np.float64),
+                            }
+                        )
+                        continue
+
+                    if 0 < num_sampled_pos < traj_len:
+                        positions = sorted(rng.sample(range(traj_len), num_sampled_pos))
+                        weight = traj_len / len(positions)
+                    else:
+                        positions = list(range(traj_len))
+                        weight = 1.0
+
+                    all_input_rows: list[torch.Tensor] = []
+                    row_meta: list[int] = []
+                    visited_set: set[int] = set()
+
+                    for pos in positions:
+                        context_ids = torch.cat([prompt_ids[0], gen_ids[:pos]])
+                        if 0 < num_candidate_tok < vocab_size:
+                            sampled_tokens = sorted(rng.sample(range(vocab_size), num_candidate_tok))
+                        else:
+                            sampled_tokens = list(range(vocab_size))
+                        visited_set.update(sampled_tokens)
+                        for tok_id in sampled_tokens:
+                            all_input_rows.append(
+                                torch.cat([context_ids, torch.tensor([tok_id], device=device)])
+                            )
+                            row_meta.append(tok_id)
+
+                    if not all_input_rows:
+                        results.append(
+                            {
+                                "step": step,
+                                "traj_len": traj_len,
+                                "positions_sampled": len(positions),
+                                "reward_evals": 0,
+                                "visited_token_ids": np.fromiter(visited_set, dtype=np.int64),
+                                "q_token_ids": np.array([], dtype=np.int64),
+                                "q_values": np.array([], dtype=np.float64),
+                                "logz_token_ids": np.array([], dtype=np.int64),
+                                "logz_values": np.array([], dtype=np.float64),
+                            }
+                        )
+                        continue
+
+                    max_row_len = max(r.shape[0] for r in all_input_rows)
+                    padded_rows: list[torch.Tensor] = []
+                    mask_rows: list[torch.Tensor] = []
+                    pad_id = tokenizer.pad_token_id
+                    for row in all_input_rows:
+                        pad_len = max_row_len - row.shape[0]
+                        if pad_len > 0:
+                            padded_rows.append(
+                                torch.cat([torch.full((pad_len,), pad_id, device=device, dtype=row.dtype), row])
+                            )
+                            mask_rows.append(
+                                torch.cat(
+                                    [
+                                        torch.zeros(pad_len, device=device, dtype=torch.long),
+                                        torch.ones(row.shape[0], device=device, dtype=torch.long),
+                                    ]
+                                )
+                            )
+                        else:
+                            padded_rows.append(row)
+                            mask_rows.append(torch.ones(row.shape[0], device=device, dtype=torch.long))
+
+                    total_rows = len(padded_rows)
+                    reward_buf = np.zeros((total_rows, num_continuations), dtype=np.float64)
+
+                    for chunk_start in range(0, total_rows, cont_batch_size):
+                        chunk_end = min(chunk_start + cont_batch_size, total_rows)
+                        input_ids = torch.stack(padded_rows[chunk_start:chunk_end])
+                        attention_mask = torch.stack(mask_rows[chunk_start:chunk_end])
+                        batch_size_a = input_ids.shape[0]
+
+                        for m in range(num_continuations):
+                            with torch.no_grad():
+                                continuations = model.generate(
+                                    input_ids,
+                                    generation_config=gen_config_cont,
+                                    attention_mask=attention_mask,
+                                    pad_token_id=tokenizer.pad_token_id,
+                                    stop_strings=[STOP_STRING],
+                                    tokenizer=tokenizer,
+                                )
+                            for j in range(batch_size_a):
+                                abs_j = chunk_start + j
+                                gen_part = continuations[j, input_ids.shape[1] :]
+                                gen_text = tokenizer.decode(gen_part, skip_special_tokens=True)
+                                num_tokens = int(gen_part.shape[0])
+                                reward_buf[abs_j, m] = compute_reward(
+                                    gen_text,
+                                    prob["solution"],
+                                    reward_mode,
+                                    max_length,
+                                    num_tokens,
+                                    lambda_c,
+                                    lambda_l,
+                                )
+
+                    q_updates: dict[int, float] = {}
+                    logz_updates: dict[int, float] = {}
+                    for j, tok in enumerate(row_meta):
+                        if q_enable:
+                            # Horvitz-Thompson correction for token subsampling.
+                            q_updates[tok] = q_updates.get(tok, 0.0) + (weight * token_weight * float(np.mean(reward_buf[j])))
+                        if logz_enable:
+                            scaled = reward_buf[j] / tau
+                            max_sr = float(np.max(scaled))
+                            logz_val = max_sr + float(np.log(np.mean(np.exp(scaled - max_sr))))
+                            # Horvitz-Thompson correction for token subsampling.
+                            logz_updates[tok] = logz_updates.get(tok, 0.0) + (weight * token_weight * logz_val)
+
+                    q_token_ids = np.fromiter(q_updates.keys(), dtype=np.int64) if q_updates else np.array([], dtype=np.int64)
+                    q_values = np.array([q_updates[int(t)] for t in q_token_ids], dtype=np.float64) if q_updates else np.array([], dtype=np.float64)
+                    logz_token_ids = np.fromiter(logz_updates.keys(), dtype=np.int64) if logz_updates else np.array([], dtype=np.int64)
+                    logz_values = (
+                        np.array([logz_updates[int(t)] for t in logz_token_ids], dtype=np.float64)
+                        if logz_updates
+                        else np.array([], dtype=np.float64)
+                    )
+
+                    results.append(
+                        {
+                            "step": step,
+                            "traj_len": traj_len,
+                            "positions_sampled": len(positions),
+                            "reward_evals": int(total_rows * num_continuations),
+                            "visited_token_ids": np.fromiter(visited_set, dtype=np.int64),
+                            "q_token_ids": q_token_ids,
+                            "q_values": q_values,
+                            "logz_token_ids": logz_token_ids,
+                            "logz_values": logz_values,
+                        }
+                    )
+
+                result_queue.put({"status": "ok", "results": results})
+
+            elif task["type"] == "evaluate":
+                bias = task["bias"].to(device)
+                metrics = evaluate_validation(
+                    model,
+                    tokenizer,
+                    bias,
+                    task["problems"],
+                    max_gen_tokens=task["max_gen_tokens"],
+                    reward_mode=task["reward_mode"],
+                    max_length=task["max_length"],
+                    lambda_correctness=task["lambda_correctness"],
+                    lambda_length=task["lambda_length"],
+                    batch_size=task.get("batch_size", 8),
+                    collect_predictions=task.get("collect_predictions", False),
+                )
+                result_queue.put({"status": "ok", "metrics": metrics})
+
+        except Exception as e:
+            log_w.error(f"Worker error on {device}: {e}", exc_info=True)
+            result_queue.put({"status": "error", "error": str(e)})
+
+
+class LearnDeltaWorkerPool:
+    """Pool of persistent workers for learn-deltas rollout estimation."""
+
+    def __init__(self, devices: list[str], model_name: str, trust_remote_code: bool = True):
+        self.devices = devices
+        self.num_workers = len(devices)
+        self.task_queues: list[mp.Queue] = []
+        self.result_queues: list[mp.Queue] = []
+        self.processes: list[mp.Process] = []
+
+        mp.set_start_method("spawn", force=True)
+
+        log.info(f"Starting {self.num_workers} learn-delta workers on {devices}")
+        for device in devices:
+            tq: mp.Queue = mp.Queue()
+            rq: mp.Queue = mp.Queue()
+            p = mp.Process(
+                target=_worker_fn,
+                args=(device, model_name, trust_remote_code, tq, rq),
+                daemon=True,
+            )
+            p.start()
+            self.task_queues.append(tq)
+            self.result_queues.append(rq)
+            self.processes.append(p)
+        log.info("All learn-delta workers started")
+
+    def estimate_deltas_distributed(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        num_sampled_pos: int,
+        num_candidate_tok: int,
+        num_continuations: int,
+        cont_batch_size: int,
+        max_length: int,
+        continuation_temp: float,
+        reward_mode: str,
+        lambda_c: float,
+        lambda_l: float,
+        tau: float,
+        q_enable: bool,
+        logz_enable: bool,
+    ) -> list[dict[str, Any]]:
+        """Estimate sparse per-token updates across workers for a batch of problems."""
+        chunks = self._split(items)
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                self.task_queues[i].put(
+                    {
+                        "type": "estimate",
+                        "items": chunk,
+                        "num_sampled_pos": num_sampled_pos,
+                        "num_candidate_tok": num_candidate_tok,
+                        "num_continuations": num_continuations,
+                        "cont_batch_size": cont_batch_size,
+                        "max_length": max_length,
+                        "continuation_temp": continuation_temp,
+                        "reward_mode": reward_mode,
+                        "lambda_c": lambda_c,
+                        "lambda_l": lambda_l,
+                        "tau": tau,
+                        "q_enable": q_enable,
+                        "logz_enable": logz_enable,
+                    }
+                )
+
+        all_results: list[dict[str, Any]] = []
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                resp = self.result_queues[i].get()
+                if resp["status"] == "error":
+                    raise RuntimeError(f"Worker {i} ({self.devices[i]}) failed: {resp['error']}")
+                all_results.extend(resp["results"])
+        return all_results
+
+    def evaluate_validation_distributed(
+        self,
+        bias: torch.Tensor,
+        val_problems: list[dict],
+        max_gen_tokens: int,
+        reward_mode: str = "correctness",
+        max_length: int = 512,
+        lambda_correctness: float = 1.0,
+        lambda_length: float = 1.0,
+        batch_size: int = 8,
+        collect_predictions: bool = False,
+    ) -> dict:
+        """Distribute validation across workers and aggregate metrics."""
+        bias_cpu = bias.detach().cpu()
+        chunks = self._split(val_problems)
+
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                self.task_queues[i].put(
+                    {
+                        "type": "evaluate",
+                        "problems": chunk,
+                        "bias": bias_cpu,
+                        "max_gen_tokens": max_gen_tokens,
+                        "reward_mode": reward_mode,
+                        "max_length": max_length,
+                        "lambda_correctness": lambda_correctness,
+                        "lambda_length": lambda_length,
+                        "batch_size": batch_size,
+                        "collect_predictions": collect_predictions,
+                    }
+                )
+
+        total_correct = 0
+        total_reward = 0.0
+        total_gen_length = 0.0
+        total_problems = 0
+        all_predictions: list[dict] = []
+
+        for i, chunk in enumerate(chunks):
+            if chunk:
+                resp = self.result_queues[i].get()
+                if resp["status"] == "error":
+                    raise RuntimeError(f"Worker {i} ({self.devices[i]}) failed: {resp['error']}")
+                metrics = resp["metrics"]
+                n = metrics["val_total"]
+                total_correct += metrics["val_num_correct"]
+                total_reward += metrics["val_mean_reward"] * n
+                total_gen_length += metrics["val_mean_gen_length"] * n
+                total_problems += n
+                if collect_predictions and "predictions" in metrics:
+                    all_predictions.extend(metrics["predictions"])
+
+        denom = max(total_problems, 1)
+        result = {
+            "val_correctness": total_correct / denom,
+            "val_mean_reward": total_reward / denom,
+            "val_mean_gen_length": total_gen_length / denom,
+            "val_num_correct": total_correct,
+            "val_total": total_problems,
+        }
+        if collect_predictions:
+            result["predictions"] = all_predictions
+        return result
+
+    def shutdown(self) -> None:
+        """Stop workers and release processes."""
+        for tq in self.task_queues:
+            tq.put(None)
+        for p in self.processes:
+            p.join(timeout=30)
+            if p.is_alive():
+                p.terminate()
+        log.info("All learn-delta workers stopped")
+
+    def _split(self, items: list[Any]) -> list[list[Any]]:
+        chunks: list[list[Any]] = [[] for _ in range(self.num_workers)]
+        for i, item in enumerate(items):
+            chunks[i % self.num_workers].append(item)
+        return chunks
