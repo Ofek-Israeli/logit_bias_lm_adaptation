@@ -261,6 +261,15 @@ config DELTA_MAX_LENGTH
       Used both as the LLM max output token cap and as the
       max_length denominator in "correctness - length/max_length".
 
+config DELTA_MODEL_DEVICE_MAP
+    string "HF model device_map override for learn-deltas"
+    default ""
+    help
+      Optional override passed to transformers `device_map` when loading
+      the model in learn-deltas. Leave empty to use single-device placement
+      from DEVICE for single-GPU runs, or worker-pool multi-GPU execution
+      when DEVICE is a comma-separated list.
+
 config DELTA_SEED
     int "Random seed"
     default 42
@@ -277,6 +286,9 @@ config DELTA_RESUME_PATH
       Restores the full estimator state: numerator accumulator,
       total_T, visited mask, and step counter. The loop resumes
       from the next step after the checkpoint.
+      Resume state is exact for estimator accumulators.
+      Model-class outputs (raw/ffn/cluster validation) follow the
+      current config from the resume point onward.
 
 config DELTA_Q_ENABLE
     bool "Compute Q/tau bias estimator"
@@ -757,6 +769,9 @@ config RESUME_RUN_DIR
       When set, the script reuses that directory for logs, checkpoints,
       and plots instead of creating a new one. The latest state
       checkpoint is auto-discovered. Leave empty for a fresh run.
+      If no state checkpoint is found, resume fails fast.
+      FFN checkpoints are warm-started only when architecture/config
+      matches the current run; otherwise FFN is reinitialized.
 endmenu
 
 menu "Validation & Checkpoints"

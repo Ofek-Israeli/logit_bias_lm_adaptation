@@ -18,6 +18,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import jsonlines
 import numpy as np
@@ -30,12 +31,13 @@ import bisect
 
 from checkpoint_utils import (
     compute_checkpoint_schedule,
+    discover_latest_variant,
     discover_latest_state,
     prune_checkpoints,
     save_checkpoint,
     save_metadata,
 )
-from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
+from config_loader import get_bool, get_devices, get_float, get_int, get_reward_mode, get_str, load_config
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import STOP_STRING, build_prompt
 from reinforce_common import center_delta
@@ -89,6 +91,71 @@ def _train_ffn_to_convergence(
     return final_loss
 
 
+def _build_ffn_resume_config(
+    *,
+    input_dim: int,
+    hidden_dims: list[int],
+    activation: str,
+    dropout: float,
+    use_layernorm: bool,
+) -> dict[str, Any]:
+    """Return a compact FFN config payload stored in checkpoint metadata."""
+    return {
+        "input_dim": int(input_dim),
+        "hidden_dims": [int(x) for x in hidden_dims],
+        "activation": str(activation),
+        "dropout": float(dropout),
+        "use_layernorm": bool(use_layernorm),
+    }
+
+
+def _try_warmstart_ffn(
+    *,
+    ckpt_path: Path | None,
+    ffn,
+    optimizer,
+    expected_config: dict[str, Any],
+    label: str,
+) -> bool:
+    """Warm-start FFN when checkpoint config is compatible.
+
+    Returns True when weights were restored, False when reinitialized.
+    """
+    if ckpt_path is None:
+        log.info(f"Resume ({label}): no prior FFN checkpoint found; starting with fresh FFN")
+        return False
+
+    payload = torch.load(str(ckpt_path), map_location="cpu", weights_only=False)
+    if not isinstance(payload, dict) or "model_state" not in payload:
+        log.warning(f"Resume ({label}): invalid FFN checkpoint format at {ckpt_path}; reinitializing")
+        return False
+
+    saved_cfg = payload.get("ffn_config")
+    if isinstance(saved_cfg, dict):
+        for key in ("input_dim", "hidden_dims", "activation", "dropout", "use_layernorm"):
+            if saved_cfg.get(key) != expected_config.get(key):
+                log.info(
+                    f"Resume ({label}): FFN config changed ({key}: "
+                    f"{saved_cfg.get(key)!r} -> {expected_config.get(key)!r}); reinitializing"
+                )
+                return False
+
+    try:
+        ffn.load_state_dict(payload["model_state"], strict=True)
+    except Exception as exc:
+        log.info(f"Resume ({label}): FFN checkpoint incompatible ({exc}); reinitializing")
+        return False
+
+    if optimizer is not None and isinstance(payload.get("optimizer_state"), dict):
+        try:
+            optimizer.load_state_dict(payload["optimizer_state"])
+        except Exception as exc:
+            log.warning(f"Resume ({label}): failed to load optimizer state ({exc}); continuing without it")
+
+    log.info(f"Resume ({label}): warm-started FFN from {ckpt_path.name}")
+    return True
+
+
 def main() -> None:
     cfg = load_config()
 
@@ -106,12 +173,17 @@ def main() -> None:
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
     seed = get_int(cfg, "DELTA_SEED", 42)
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
-    device = get_str(cfg, "DEVICE", "cuda:0")
+    devices = get_devices(cfg)
+    compute_device = devices[0] if devices else "cuda:0"
+    multi_gpu = len(devices) > 1
+    delta_model_device_map = get_str(cfg, "DELTA_MODEL_DEVICE_MAP", "").strip()
+    use_worker_pool = multi_gpu and not delta_model_device_map
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     num_checkpoints = get_int(cfg, "VAL_NUM_CHECKPOINTS", 5)
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     num_epochs = get_int(cfg, "DELTA_NUM_EPOCHS", 1)
     resume_path = get_str(cfg, "DELTA_RESUME_PATH", "")
+    resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "").strip()
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
     val_enable = get_bool(cfg, "VAL_CURVE_ENABLE", False)
@@ -138,6 +210,10 @@ def main() -> None:
         raise ValueError(f"DELTA_MAX_LENGTH must be > 0, got {max_length}")
     if not q_enable and not logz_enable:
         raise ValueError("At least one of DELTA_Q_ENABLE and DELTA_LOGZ_ENABLE must be set")
+    if resume_path and not Path(resume_path).exists():
+        raise FileNotFoundError(f"DELTA_RESUME_PATH does not exist: {resume_path}")
+    if resume_run_dir and not Path(resume_run_dir).exists():
+        raise FileNotFoundError(f"RESUME_RUN_DIR does not exist: {resume_run_dir}")
 
     # Load training problems
     if split_yaml and Path(split_yaml).exists():
@@ -166,12 +242,24 @@ def main() -> None:
 
     log.info(f"Loading model: {model_name}")
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
-    model = AutoModelForCausalLM.from_pretrained(
-        model_name, trust_remote_code=trust_remote,
-        torch_dtype=torch.float16, device_map=device,
-    )
-    model.eval()
+    model = None
+    pool = None
+    if use_worker_pool:
+        from learn_delta_worker_pool import LearnDeltaWorkerPool
+
+        pool = LearnDeltaWorkerPool(devices, model_name, trust_remote)
+        log.info(f"Multi-GPU mode (learn-deltas): {len(devices)} workers on {devices}")
+    else:
+        model_device_map = delta_model_device_map or compute_device
+        model = AutoModelForCausalLM.from_pretrained(
+            model_name,
+            trust_remote_code=trust_remote,
+            torch_dtype=torch.float16,
+            device_map=model_device_map,
+        )
+        model.eval()
     vocab_size = tokenizer.vocab_size
+    token_weight = (vocab_size / num_candidate_tok) if (0 < num_candidate_tok < vocab_size) else 1.0
     log.info(f"Vocabulary size: {vocab_size}")
 
     # Cluster-tied setup
@@ -220,9 +308,23 @@ def main() -> None:
             val_problems = all_val
             log.info(f"Validation curve: {len(val_problems)} problems, eval at each checkpoint")
 
+    # Setup output
+    resume_existing_run = bool(resume_run_dir and Path(resume_run_dir).exists())
+    if resume_existing_run:
+        run_dir = Path(resume_run_dir)
+        timestamp = run_dir.name
+        log.info(f"Resuming into existing run directory: {run_dir}")
+    else:
+        timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+        run_name = get_str(cfg, "RUN_NAME", "") or "learn_deltas"
+        run_dir = Path(output_dir) / run_name / timestamp
+    ckpt_dir = run_dir / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
     # Encoder setup (if enabled and the corresponding estimator is on)
     ffn = None
     ffn_optimizer = None
+    ffn_resume_config = None
     reduced_t = None
     if encoder_enable and (q_enable or logz_enable):
         from encoder_model import TokenBiasFFN, materialize_bias_vector, parse_hidden_dims
@@ -249,12 +351,19 @@ def main() -> None:
         )
         reduced = reduced[:vocab_size]
         input_dim = reduced.shape[1]
-        reduced_t = torch.from_numpy(reduced).float().to(device)
+        reduced_t = torch.from_numpy(reduced).float().to(compute_device)
         log.info(f"Embeddings truncated to vocab_size={vocab_size}, input_dim={input_dim}")
 
         hidden_dims = parse_hidden_dims(hidden_dims_str)
+        ffn_resume_config = _build_ffn_resume_config(
+            input_dim=input_dim,
+            hidden_dims=hidden_dims,
+            activation=activation,
+            dropout=dropout,
+            use_layernorm=use_layernorm,
+        )
         if q_enable:
-            ffn = TokenBiasFFN(input_dim, hidden_dims, activation, dropout, use_layernorm).to(device)
+            ffn = TokenBiasFFN(input_dim, hidden_dims, activation, dropout, use_layernorm).to(compute_device)
             OptimizerClass = getattr(torch.optim, enc_optimizer_name)
             ffn_optimizer = OptimizerClass(ffn.parameters(), lr=enc_lr, weight_decay=enc_weight_decay)
             log.info(f"Encoder FFN (Q): {ffn}")
@@ -264,23 +373,10 @@ def main() -> None:
     if encoder_enable and logz_enable and reduced_t is not None:
         from encoder_model import TokenBiasFFN, materialize_bias_vector, parse_hidden_dims
         hidden_dims = parse_hidden_dims(hidden_dims_str)
-        ffn_logz = TokenBiasFFN(input_dim, hidden_dims, activation, dropout, use_layernorm).to(device)
+        ffn_logz = TokenBiasFFN(input_dim, hidden_dims, activation, dropout, use_layernorm).to(compute_device)
         OptimizerClass = getattr(torch.optim, enc_optimizer_name)
         ffn_logz_optimizer = OptimizerClass(ffn_logz.parameters(), lr=enc_lr, weight_decay=enc_weight_decay)
         log.info(f"Encoder FFN (logZ): {ffn_logz}")
-
-    # Setup output
-    resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "")
-    if resume_run_dir and Path(resume_run_dir).exists():
-        run_dir = Path(resume_run_dir)
-        timestamp = run_dir.name
-        log.info(f"Resuming into existing run directory: {run_dir}")
-    else:
-        timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
-        run_name = get_str(cfg, "RUN_NAME", "") or "learn_deltas"
-        run_dir = Path(output_dir) / run_name / timestamp
-    ckpt_dir = run_dir / "checkpoints"
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     meta = {
         "tau": tau, "N": N,
@@ -291,6 +387,10 @@ def main() -> None:
         "delta_l2_coef": delta_l2_coef,
         "max_length": max_length, "seed": seed,
         "model_name": model_name,
+        "devices": devices,
+        "multi_gpu": multi_gpu,
+        "delta_model_device_map": delta_model_device_map,
+        "use_worker_pool": use_worker_pool,
         "raw_vector_enable": raw_vector_enable, "encoder_enable": encoder_enable,
         "cluster_tied": cluster_tied, "K": K, "cluster_map_path": cluster_map_path,
         "q_enable": q_enable, "logz_enable": logz_enable, "timestamp": timestamp,
@@ -312,6 +412,34 @@ def main() -> None:
     log.info(f"Checkpoint schedule: {num_checkpoints} checkpoints at evals "
              f"{checkpoint_thresholds} (total_planned={total_planned_evals})")
 
+    # Validation helper (routes to worker pool or single model)
+    from val_evaluator import evaluate_validation
+
+    def _eval_val(bias, problems, collect_preds=False):
+        if pool is not None:
+            return pool.evaluate_validation_distributed(
+                bias,
+                problems,
+                max_gen_tokens=max_length,
+                reward_mode=reward_mode,
+                max_length=max_length,
+                lambda_correctness=lambda_c,
+                lambda_length=lambda_l,
+                collect_predictions=collect_preds,
+            )
+        return evaluate_validation(
+            model,
+            tokenizer,
+            bias,
+            problems,
+            max_gen_tokens=max_length,
+            reward_mode=reward_mode,
+            max_length=max_length,
+            lambda_correctness=lambda_c,
+            lambda_length=lambda_l,
+            collect_predictions=collect_preds,
+        )
+
     # Accumulator for the estimator: numerator[a] and total_T
     numerator = np.zeros(vocab_size, dtype=np.float64) if q_enable else None
     logz_numerator = np.zeros(vocab_size, dtype=np.float64) if logz_enable else None
@@ -320,12 +448,19 @@ def main() -> None:
     cumulative_reward_evals = 0
     start_step = 1
 
-    # Auto-discover latest state checkpoint when no explicit path is set
+    # Auto-discover latest state checkpoint when no explicit path is set.
+    # Resume contract: estimator accumulators must continue exactly from a
+    # state checkpoint; model-class outputs may follow current config.
     if not resume_path:
         latest = discover_latest_state(ckpt_dir)
         if latest is not None:
             resume_path = str(latest)
             log.info(f"Auto-discovered resume checkpoint: {resume_path}")
+        elif resume_existing_run:
+            raise FileNotFoundError(
+                "RESUME_RUN_DIR is set but no checkpoint_evals_*_state.pt was found. "
+                "Set DELTA_RESUME_PATH explicitly or ensure the run has state checkpoints."
+            )
 
     if resume_path and Path(resume_path).exists():
         log.info(f"Resuming from {resume_path}")
@@ -347,6 +482,30 @@ def main() -> None:
                 logz_numerator = np.zeros(vocab_size, dtype=np.float64)
         cumulative_reward_evals = int(ckpt.get("cumulative_reward_evals", 0))
         log.info(f"Resumed: start_step={start_step}, total_T={total_T}, cumulative_reward_evals={cumulative_reward_evals}, visited={visited.sum()}/{vocab_size}")
+    elif resume_existing_run:
+        raise FileNotFoundError(
+            "RESUME_RUN_DIR was provided but no valid resume state was loaded."
+        )
+
+    if start_step > 1 and encoder_enable and ffn_resume_config is not None:
+        if q_enable and ffn is not None:
+            ffn_ckpt = discover_latest_variant(ckpt_dir, "_ffn")
+            _try_warmstart_ffn(
+                ckpt_path=ffn_ckpt,
+                ffn=ffn,
+                optimizer=ffn_optimizer,
+                expected_config=ffn_resume_config,
+                label="Q",
+            )
+        if logz_enable and ffn_logz is not None:
+            ffn_logz_ckpt = discover_latest_variant(ckpt_dir, "_ffn_logz")
+            _try_warmstart_ffn(
+                ckpt_path=ffn_logz_ckpt,
+                ffn=ffn_logz,
+                optimizer=ffn_logz_optimizer,
+                expected_config=ffn_resume_config,
+                label="logZ",
+            )
 
     checkpoint_idx = bisect.bisect_right(checkpoint_thresholds, cumulative_reward_evals)
     next_checkpoint_at = (
@@ -356,22 +515,31 @@ def main() -> None:
     )
 
     log_path = run_dir / "train_log.jsonl"
-    jsonl_mode = "a" if resume_run_dir and Path(resume_run_dir).exists() else "w"
+    jsonl_mode = "a" if resume_existing_run else "w"
     log_writer = jsonlines.open(str(log_path), mode=jsonl_mode)
+
+    active_heads: list[str] = []
+    if raw_vector_enable and q_enable:
+        active_heads.append("raw_q")
+    if raw_vector_enable and logz_enable:
+        active_heads.append("raw_logz")
+    if cluster_tied and q_enable:
+        active_heads.append("cluster_q")
+    if cluster_tied and logz_enable:
+        active_heads.append("cluster_logz")
+    if encoder_enable and q_enable:
+        active_heads.append("ffn_q")
+    if encoder_enable and logz_enable:
+        active_heads.append("ffn_logz")
+    log.info(
+        f"Validation/model heads active from this point: {', '.join(active_heads) if active_heads else 'none'}"
+    )
 
     # ---- Startup validation: baseline (fresh) or resumed checkpoint ----
     if val_enable and val_problems:
-        from val_evaluator import evaluate_validation
-
         if start_step == 1:
             zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
-            baseline_metrics = evaluate_validation(
-                model, tokenizer, zero_bias, val_problems,
-                max_gen_tokens=max_length, reward_mode=reward_mode,
-                max_length=max_length,
-                lambda_correctness=lambda_c, lambda_length=lambda_l,
-                collect_predictions=True,
-            )
+            baseline_metrics = _eval_val(zero_bias, val_problems, collect_preds=True)
             _write_predictions(baseline_metrics.pop("predictions"), run_dir / "val_predictions_step_0_baseline.jsonl")
             log.info(
                 f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
@@ -403,28 +571,35 @@ def main() -> None:
             log_writer.write(baseline_entry)
             log_writer._fp.flush()
         else:
-            if q_enable:
-                resumed_delta = numerator / (tau * max(total_T, 1))
-                label = "resumed raw Q"
-            else:
-                resumed_delta = logz_numerator / max(total_T, 1)
-                label = "resumed raw logZ"
-            resumed_bias = torch.from_numpy(resumed_delta).float()
-            resumed_bias = center_delta(resumed_bias) if mean_zero else resumed_bias
-            resumed_metrics = evaluate_validation(
-                model, tokenizer, resumed_bias, val_problems,
-                max_gen_tokens=max_length, reward_mode=reward_mode,
-                max_length=max_length,
-                lambda_correctness=lambda_c, lambda_length=lambda_l,
-                collect_predictions=True,
-            )
             resumed_step = start_step - 1
-            _write_predictions(resumed_metrics.pop("predictions"), run_dir / f"val_predictions_step_{resumed_step}_resumed.jsonl")
-            log.info(
-                f"Step {resumed_step} val ({label}): "
-                f"correctness={resumed_metrics['val_correctness']:.4f} "
-                f"({resumed_metrics['val_num_correct']}/{resumed_metrics['val_total']})"
-            )
+            if raw_vector_enable and q_enable and numerator is not None:
+                resumed_delta = numerator / (tau * max(total_T, 1))
+                resumed_bias = torch.from_numpy(resumed_delta).float()
+                resumed_bias = center_delta(resumed_bias) if mean_zero else resumed_bias
+                resumed_metrics = _eval_val(resumed_bias, val_problems, collect_preds=True)
+                _write_predictions(
+                    resumed_metrics.pop("predictions"),
+                    run_dir / f"val_predictions_step_{resumed_step}_resumed_raw_q.jsonl",
+                )
+                log.info(
+                    f"Step {resumed_step} val (resumed raw Q): "
+                    f"correctness={resumed_metrics['val_correctness']:.4f} "
+                    f"({resumed_metrics['val_num_correct']}/{resumed_metrics['val_total']})"
+                )
+            if raw_vector_enable and logz_enable and logz_numerator is not None:
+                resumed_logz = logz_numerator / max(total_T, 1)
+                resumed_logz_bias = torch.from_numpy(resumed_logz).float()
+                resumed_logz_bias = center_delta(resumed_logz_bias) if mean_zero else resumed_logz_bias
+                resumed_logz_metrics = _eval_val(resumed_logz_bias, val_problems, collect_preds=True)
+                _write_predictions(
+                    resumed_logz_metrics.pop("predictions"),
+                    run_dir / f"val_predictions_step_{resumed_step}_resumed_raw_logz.jsonl",
+                )
+                log.info(
+                    f"Step {resumed_step} val (resumed raw logZ): "
+                    f"correctness={resumed_logz_metrics['val_correctness']:.4f} "
+                    f"({resumed_logz_metrics['val_num_correct']}/{resumed_logz_metrics['val_total']})"
+                )
 
     step = 0
     t0 = time.time()
@@ -448,134 +623,186 @@ def main() -> None:
                 continue
             skip_until = max(start_step, batch_steps[0])
 
-            # --- Batched trajectory generation ---
-            prompt_texts = [build_prompt(p["problem"]) for p in batch_problems]
-            tokenizer.padding_side = "left"
-            encoded = tokenizer(
-                prompt_texts, return_tensors="pt", padding=True, truncation=False,
-            ).to(device)
-            tokenizer.padding_side = orig_padding_side
+            distributed_results_by_step: dict[int, dict] = {}
+            if pool is not None:
+                work_items = []
+                for prob, s in zip(batch_problems, batch_steps):
+                    if s >= skip_until:
+                        work_items.append(
+                            {
+                                "step": s,
+                                "problem": prob,
+                                "rng_seed": (seed * 1_000_003) + s,
+                            }
+                        )
+                if work_items:
+                    distributed_results = pool.estimate_deltas_distributed(
+                        work_items,
+                        num_sampled_pos=num_sampled_pos,
+                        num_candidate_tok=num_candidate_tok,
+                        num_continuations=M,
+                        cont_batch_size=cont_batch_size,
+                        max_length=max_length,
+                        continuation_temp=continuation_temp,
+                        reward_mode=reward_mode,
+                        lambda_c=lambda_c,
+                        lambda_l=lambda_l,
+                        tau=tau,
+                        q_enable=q_enable,
+                        logz_enable=logz_enable,
+                    )
+                    distributed_results_by_step = {int(r["step"]): r for r in distributed_results}
+            else:
+                # --- Batched trajectory generation ---
+                prompt_texts = [build_prompt(p["problem"]) for p in batch_problems]
+                tokenizer.padding_side = "left"
+                encoded = tokenizer(
+                    prompt_texts, return_tensors="pt", padding=True, truncation=False,
+                ).to(compute_device)
+                tokenizer.padding_side = orig_padding_side
 
-            with torch.no_grad():
-                traj_outputs = model.generate(
-                    **encoded, generation_config=gen_config_traj,
-                    pad_token_id=tokenizer.pad_token_id,
-                    stop_strings=[STOP_STRING], tokenizer=tokenizer,
-                )
+                with torch.no_grad():
+                    traj_outputs = model.generate(
+                        **encoded, generation_config=gen_config_traj,
+                        pad_token_id=tokenizer.pad_token_id,
+                        stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                    )
 
-            prompt_lens = encoded["attention_mask"].sum(dim=1)
+                prompt_lens = encoded["attention_mask"].sum(dim=1)
 
             # --- Process each problem individually ---
             for bi, (prob, s) in enumerate(zip(batch_problems, batch_steps)):
                 if s < skip_until:
                     continue
-                plen = int(prompt_lens[bi])
-                gen_ids = traj_outputs[bi, plen:]
-                gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
-                traj_len = gen_ids.shape[0]
-
-                if traj_len < 1:
-                    log.warning(f"Step {s}: empty trajectory, skipping")
-                    continue
-
-                prompt_ids_i = encoded["input_ids"][bi, -plen:].unsqueeze(0)
-
-                if num_sampled_pos > 0 and num_sampled_pos < traj_len:
-                    S_i = sorted(random.sample(range(traj_len), num_sampled_pos))
-                    weight = traj_len / len(S_i)
+                if pool is not None:
+                    result = distributed_results_by_step.get(s)
+                    if result is None:
+                        raise RuntimeError(f"Missing distributed result for step {s}")
+                    traj_len = int(result["traj_len"])
+                    positions_sampled = int(result["positions_sampled"])
+                    if traj_len < 1:
+                        log.warning(f"Step {s}: empty trajectory, skipping")
+                        continue
+                    visited_ids = result["visited_token_ids"]
+                    if visited_ids.size > 0:
+                        visited[visited_ids] = True
+                    cumulative_reward_evals += int(result["reward_evals"])
+                    if q_enable and numerator is not None:
+                        q_ids = result["q_token_ids"]
+                        if q_ids.size > 0:
+                            numerator[q_ids] += result["q_values"]
+                    if logz_enable and logz_numerator is not None:
+                        z_ids = result["logz_token_ids"]
+                        if z_ids.size > 0:
+                            logz_numerator[z_ids] += result["logz_values"]
                 else:
-                    S_i = list(range(traj_len))
-                    weight = 1.0
+                    plen = int(prompt_lens[bi])
+                    gen_ids = traj_outputs[bi, plen:]
+                    gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
+                    traj_len = gen_ids.shape[0]
 
-                # --- Collect all (position, candidate) pairs for batched continuation ---
-                all_input_rows = []
-                row_meta = []
-                for pos in S_i:
-                    context_ids = torch.cat([prompt_ids_i[0], gen_ids[:pos]])
+                    if traj_len < 1:
+                        log.warning(f"Step {s}: empty trajectory, skipping")
+                        continue
 
-                    if num_candidate_tok > 0 and num_candidate_tok < vocab_size:
-                        sampled_tokens = sorted(random.sample(range(vocab_size), num_candidate_tok))
+                    prompt_ids_i = encoded["input_ids"][bi, -plen:].unsqueeze(0)
+
+                    if num_sampled_pos > 0 and num_sampled_pos < traj_len:
+                        S_i = sorted(random.sample(range(traj_len), num_sampled_pos))
+                        weight = traj_len / len(S_i)
                     else:
-                        sampled_tokens = list(range(vocab_size))
+                        S_i = list(range(traj_len))
+                        weight = 1.0
+                    positions_sampled = len(S_i)
 
-                    for tok_id in sampled_tokens:
-                        visited[tok_id] = True
+                    # --- Collect all (position, candidate) pairs for batched continuation ---
+                    all_input_rows = []
+                    row_meta = []
+                    for pos in S_i:
+                        context_ids = torch.cat([prompt_ids_i[0], gen_ids[:pos]])
 
-                    for tok_id in sampled_tokens:
-                        row = torch.cat([context_ids, torch.tensor([tok_id], device=device)])
-                        all_input_rows.append(row)
-                        row_meta.append(tok_id)
-
-                if not all_input_rows:
-                    total_T += traj_len
-                    traj_len_for_log = traj_len
-                    S_i_for_log = S_i
-                    # fall through to log_entry with empty work
-                else:
-                    max_row_len = max(r.shape[0] for r in all_input_rows)
-                    padded_rows = []
-                    mask_rows = []
-                    pad_id = tokenizer.pad_token_id
-                    for row in all_input_rows:
-                        pad_len = max_row_len - row.shape[0]
-                        if pad_len > 0:
-                            padded_rows.append(torch.cat([
-                                torch.full((pad_len,), pad_id, device=device, dtype=row.dtype),
-                                row,
-                            ]))
-                            mask_rows.append(torch.cat([
-                                torch.zeros(pad_len, device=device, dtype=torch.long),
-                                torch.ones(row.shape[0], device=device, dtype=torch.long),
-                            ]))
+                        if num_candidate_tok > 0 and num_candidate_tok < vocab_size:
+                            sampled_tokens = sorted(random.sample(range(vocab_size), num_candidate_tok))
                         else:
-                            padded_rows.append(row)
-                            mask_rows.append(torch.ones(row.shape[0], device=device, dtype=torch.long))
+                            sampled_tokens = list(range(vocab_size))
 
-                    total_rows = len(padded_rows)
-                    if need_buffer:
-                        reward_buf = np.zeros((total_rows, M), dtype=np.float64)
+                        for tok_id in sampled_tokens:
+                            visited[tok_id] = True
 
-                    for chunk_start in range(0, total_rows, cont_batch_size):
-                        chunk_end = min(chunk_start + cont_batch_size, total_rows)
-                        input_ids = torch.stack(padded_rows[chunk_start:chunk_end])
-                        attention_mask = torch.stack(mask_rows[chunk_start:chunk_end])
-                        batch_size_a = input_ids.shape[0]
+                        for tok_id in sampled_tokens:
+                            row = torch.cat([context_ids, torch.tensor([tok_id], device=compute_device)])
+                            all_input_rows.append(row)
+                            row_meta.append(tok_id)
 
-                        for _m in range(M):
-                            with torch.no_grad():
-                                continuations = model.generate(
-                                    input_ids, generation_config=gen_config_cont,
-                                    attention_mask=attention_mask,
-                                    pad_token_id=tokenizer.pad_token_id,
-                                    stop_strings=[STOP_STRING], tokenizer=tokenizer,
-                                )
-                            for j in range(batch_size_a):
-                                abs_j = chunk_start + j
-                                gen_part = continuations[j, input_ids.shape[1]:]
-                                gen_text = tokenizer.decode(gen_part, skip_special_tokens=True)
-                                num_tokens = gen_part.shape[0]
-                                r = compute_reward(
-                                    gen_text, prob["solution"],
-                                    reward_mode, max_length, num_tokens,
-                                    lambda_c, lambda_l,
-                                )
-                                cumulative_reward_evals += 1
-                                if need_buffer:
-                                    reward_buf[abs_j, _m] = r
-                                else:
-                                    numerator[row_meta[abs_j]] += weight * r / M
+                    if all_input_rows:
+                        max_row_len = max(r.shape[0] for r in all_input_rows)
+                        padded_rows = []
+                        mask_rows = []
+                        pad_id = tokenizer.pad_token_id
+                        for row in all_input_rows:
+                            pad_len = max_row_len - row.shape[0]
+                            if pad_len > 0:
+                                padded_rows.append(torch.cat([
+                                    torch.full((pad_len,), pad_id, device=compute_device, dtype=row.dtype),
+                                    row,
+                                ]))
+                                mask_rows.append(torch.cat([
+                                    torch.zeros(pad_len, device=compute_device, dtype=torch.long),
+                                    torch.ones(row.shape[0], device=compute_device, dtype=torch.long),
+                                ]))
+                            else:
+                                padded_rows.append(row)
+                                mask_rows.append(torch.ones(row.shape[0], device=compute_device, dtype=torch.long))
 
-                    if need_buffer:
-                        for j in range(total_rows):
-                            tok = row_meta[j]
-                            if q_enable:
-                                mean_r = np.mean(reward_buf[j])
-                                numerator[tok] += weight * mean_r
-                            if logz_enable:
-                                scaled_r = reward_buf[j] / tau
-                                max_sr = np.max(scaled_r)
-                                logz_val = max_sr + np.log(np.mean(np.exp(scaled_r - max_sr)))
-                                logz_numerator[tok] += weight * logz_val
+                        total_rows = len(padded_rows)
+                        if need_buffer:
+                            reward_buf = np.zeros((total_rows, M), dtype=np.float64)
+
+                        for chunk_start in range(0, total_rows, cont_batch_size):
+                            chunk_end = min(chunk_start + cont_batch_size, total_rows)
+                            input_ids = torch.stack(padded_rows[chunk_start:chunk_end])
+                            attention_mask = torch.stack(mask_rows[chunk_start:chunk_end])
+                            batch_size_a = input_ids.shape[0]
+
+                            for _m in range(M):
+                                with torch.no_grad():
+                                    continuations = model.generate(
+                                        input_ids, generation_config=gen_config_cont,
+                                        attention_mask=attention_mask,
+                                        pad_token_id=tokenizer.pad_token_id,
+                                        stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                                    )
+                                for j in range(batch_size_a):
+                                    abs_j = chunk_start + j
+                                    gen_part = continuations[j, input_ids.shape[1]:]
+                                    gen_text = tokenizer.decode(gen_part, skip_special_tokens=True)
+                                    num_tokens = gen_part.shape[0]
+                                    r = compute_reward(
+                                        gen_text, prob["solution"],
+                                        reward_mode, max_length, num_tokens,
+                                        lambda_c, lambda_l,
+                                    )
+                                    cumulative_reward_evals += 1
+                                    if need_buffer:
+                                        reward_buf[abs_j, _m] = r
+                                    else:
+                                        # Horvitz-Thompson correction for token subsampling:
+                                        # scale by 1/p where p = k/V when k<V.
+                                        numerator[row_meta[abs_j]] += weight * token_weight * r / M
+
+                        if need_buffer:
+                            for j in range(total_rows):
+                                tok = row_meta[j]
+                                if q_enable:
+                                    mean_r = np.mean(reward_buf[j])
+                                    # Horvitz-Thompson correction for token subsampling.
+                                    numerator[tok] += weight * token_weight * mean_r
+                                if logz_enable:
+                                    scaled_r = reward_buf[j] / tau
+                                    max_sr = np.max(scaled_r)
+                                    logz_val = max_sr + np.log(np.mean(np.exp(scaled_r - max_sr)))
+                                    # Horvitz-Thompson correction for token subsampling.
+                                    logz_numerator[tok] += weight * token_weight * logz_val
 
                 total_T += traj_len
 
@@ -599,7 +826,7 @@ def main() -> None:
                     "epoch": epoch,
                     "cumulative_reward_evals": cumulative_reward_evals,
                     "traj_len": traj_len,
-                    "positions_sampled": len(S_i),
+                    "positions_sampled": positions_sampled,
                     "total_T": total_T,
                     "elapsed_s": elapsed,
                 }
@@ -663,10 +890,10 @@ def main() -> None:
 
                     ffn_delta_tensor = None
                     if encoder_enable and q_enable and ffn is not None and delta_raw is not None:
-                        targets_t = torch.from_numpy(delta_raw).float().to(device)
-                        visited_mask = torch.from_numpy(visited).float().to(device)
+                        targets_t = torch.from_numpy(delta_raw).float().to(compute_device)
+                        visited_mask = torch.from_numpy(visited).float().to(compute_device)
                         enc_loss = _train_ffn_to_convergence(
-                            ffn, ffn_optimizer, reduced_t, targets_t, visited_mask, device,
+                            ffn, ffn_optimizer, reduced_t, targets_t, visited_mask, compute_device,
                             enc_max_epochs, enc_convergence, delta_l2_coef,
                         )
                         ffn.eval()
@@ -676,16 +903,18 @@ def main() -> None:
                             "step": s, "model_state": ffn.state_dict(),
                             "ffn_delta": ffn_delta_tensor,
                             "encoder_loss": enc_loss,
+                            "ffn_config": ffn_resume_config,
+                            "optimizer_state": ffn_optimizer.state_dict() if ffn_optimizer is not None else None,
                         }, ffn_cp)
                         log_entry["encoder_loss"] = enc_loss
                         log.info(f"  FFN (Q) trained (loss={enc_loss:.6f})")
 
                     ffn_logz_delta_tensor = None
                     if encoder_enable and logz_enable and ffn_logz is not None and delta_logz_raw is not None:
-                        targets_logz_t = torch.from_numpy(delta_logz_raw).float().to(device)
-                        visited_mask = torch.from_numpy(visited).float().to(device)
+                        targets_logz_t = torch.from_numpy(delta_logz_raw).float().to(compute_device)
+                        visited_mask = torch.from_numpy(visited).float().to(compute_device)
                         enc_logz_loss = _train_ffn_to_convergence(
-                            ffn_logz, ffn_logz_optimizer, reduced_t, targets_logz_t, visited_mask, device,
+                            ffn_logz, ffn_logz_optimizer, reduced_t, targets_logz_t, visited_mask, compute_device,
                             enc_max_epochs, enc_convergence, delta_l2_coef,
                         )
                         ffn_logz.eval()
@@ -695,23 +924,17 @@ def main() -> None:
                             "step": s, "model_state": ffn_logz.state_dict(),
                             "ffn_delta_logz": ffn_logz_delta_tensor,
                             "encoder_logz_loss": enc_logz_loss,
+                            "ffn_config": ffn_resume_config,
+                            "optimizer_state": ffn_logz_optimizer.state_dict() if ffn_logz_optimizer is not None else None,
                         }, ffn_logz_cp)
                         log_entry["encoder_logz_loss"] = enc_logz_loss
                         log.info(f"  FFN (logZ) trained (loss={enc_logz_loss:.6f})")
 
                     if val_enable and val_problems:
-                        from val_evaluator import evaluate_validation
-
                         if raw_vector_enable and q_enable and delta_raw is not None:
                             bias_tensor = torch.from_numpy(delta_raw).float()
                             bias_tensor = center_delta(bias_tensor) if mean_zero else bias_tensor
-                            val_metrics = evaluate_validation(
-                                model, tokenizer, bias_tensor, val_problems,
-                                max_gen_tokens=max_length, reward_mode=reward_mode,
-                                max_length=max_length,
-                                lambda_correctness=lambda_c, lambda_length=lambda_l,
-                                collect_predictions=True,
-                            )
+                            val_metrics = _eval_val(bias_tensor, val_problems, collect_preds=True)
                             _write_predictions(val_metrics.pop("predictions"), run_dir / f"val_predictions_step_{s}_raw_q.jsonl")
                             log_entry.update(val_metrics)
                             log.info(
@@ -732,15 +955,7 @@ def main() -> None:
                         if raw_vector_enable and logz_enable and delta_logz_raw is not None:
                             logz_bias = torch.from_numpy(delta_logz_raw).float()
                             logz_bias = center_delta(logz_bias) if mean_zero else logz_bias
-                            val_metrics_logz = evaluate_validation(
-                                model, tokenizer,
-                                logz_bias,
-                                val_problems,
-                                max_gen_tokens=max_length, reward_mode=reward_mode,
-                                max_length=max_length,
-                                lambda_correctness=lambda_c, lambda_length=lambda_l,
-                                collect_predictions=True,
-                            )
+                            val_metrics_logz = _eval_val(logz_bias, val_problems, collect_preds=True)
                             _write_predictions(val_metrics_logz.pop("predictions"), run_dir / f"val_predictions_step_{s}_raw_logz.jsonl")
                             log_entry["val_correctness_logz"] = val_metrics_logz["val_correctness"]
                             log_entry["val_mean_reward_logz"] = val_metrics_logz["val_mean_reward"]
@@ -754,15 +969,7 @@ def main() -> None:
                         if cluster_tied and q_enable and delta_cluster is not None:
                             cluster_bias = torch.from_numpy(delta_cluster).float()
                             cluster_bias = center_delta(cluster_bias) if mean_zero else cluster_bias
-                            val_metrics_cluster = evaluate_validation(
-                                model, tokenizer,
-                                cluster_bias,
-                                val_problems,
-                                max_gen_tokens=max_length, reward_mode=reward_mode,
-                                max_length=max_length,
-                                lambda_correctness=lambda_c, lambda_length=lambda_l,
-                                collect_predictions=True,
-                            )
+                            val_metrics_cluster = _eval_val(cluster_bias, val_problems, collect_preds=True)
                             _write_predictions(val_metrics_cluster.pop("predictions"), run_dir / f"val_predictions_step_{s}_cluster_q.jsonl")
                             log_entry["val_correctness_cluster"] = val_metrics_cluster["val_correctness"]
                             log_entry["val_mean_reward_cluster"] = val_metrics_cluster["val_mean_reward"]
@@ -776,15 +983,7 @@ def main() -> None:
                         if cluster_tied and logz_enable and delta_logz_cluster is not None:
                             cluster_logz_bias = torch.from_numpy(delta_logz_cluster).float()
                             cluster_logz_bias = center_delta(cluster_logz_bias) if mean_zero else cluster_logz_bias
-                            val_metrics_cluster_logz = evaluate_validation(
-                                model, tokenizer,
-                                cluster_logz_bias,
-                                val_problems,
-                                max_gen_tokens=max_length, reward_mode=reward_mode,
-                                max_length=max_length,
-                                lambda_correctness=lambda_c, lambda_length=lambda_l,
-                                collect_predictions=True,
-                            )
+                            val_metrics_cluster_logz = _eval_val(cluster_logz_bias, val_problems, collect_preds=True)
                             _write_predictions(val_metrics_cluster_logz.pop("predictions"), run_dir / f"val_predictions_step_{s}_cluster_logz.jsonl")
                             log_entry["val_correctness_cluster_logz"] = val_metrics_cluster_logz["val_correctness"]
                             log_entry["val_mean_reward_cluster_logz"] = val_metrics_cluster_logz["val_mean_reward"]
@@ -796,13 +995,7 @@ def main() -> None:
                             )
 
                         if encoder_enable and ffn_delta_tensor is not None:
-                            val_metrics_ffn = evaluate_validation(
-                                model, tokenizer, ffn_delta_tensor, val_problems,
-                                max_gen_tokens=max_length, reward_mode=reward_mode,
-                                max_length=max_length,
-                                lambda_correctness=lambda_c, lambda_length=lambda_l,
-                                collect_predictions=True,
-                            )
+                            val_metrics_ffn = _eval_val(ffn_delta_tensor, val_problems, collect_preds=True)
                             _write_predictions(val_metrics_ffn.pop("predictions"), run_dir / f"val_predictions_step_{s}_ffn_q.jsonl")
                             log_entry["val_correctness_ffn"] = val_metrics_ffn["val_correctness"]
                             log_entry["val_mean_reward_ffn"] = val_metrics_ffn["val_mean_reward"]
@@ -814,13 +1007,7 @@ def main() -> None:
                             )
 
                         if encoder_enable and logz_enable and ffn_logz_delta_tensor is not None:
-                            val_metrics_ffn_logz = evaluate_validation(
-                                model, tokenizer, ffn_logz_delta_tensor, val_problems,
-                                max_gen_tokens=max_length, reward_mode=reward_mode,
-                                max_length=max_length,
-                                lambda_correctness=lambda_c, lambda_length=lambda_l,
-                                collect_predictions=True,
-                            )
+                            val_metrics_ffn_logz = _eval_val(ffn_logz_delta_tensor, val_problems, collect_preds=True)
                             _write_predictions(val_metrics_ffn_logz.pop("predictions"), run_dir / f"val_predictions_step_{s}_ffn_logz.jsonl")
                             log_entry["val_correctness_ffn_logz"] = val_metrics_ffn_logz["val_correctness"]
                             log_entry["val_mean_reward_ffn_logz"] = val_metrics_ffn_logz["val_mean_reward"]
@@ -919,6 +1106,9 @@ def main() -> None:
         final_state["logz_numerator"] = logz_numerator
     torch.save(final_state, ckpt_dir / "checkpoint_final_state.pt")
     log.info(f"Saved final checkpoint: {final_path}")
+
+    if pool is not None:
+        pool.shutdown()
 
     log_writer.close()
     log.info(f"learn-deltas complete ({num_epochs} epochs, {step} steps, "

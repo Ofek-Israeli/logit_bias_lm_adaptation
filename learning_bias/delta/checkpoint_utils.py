@@ -179,6 +179,24 @@ def discover_latest_state(ckpt_dir: str | Path) -> Path | None:
     return candidates[-1] if candidates else None
 
 
+def discover_latest_variant(ckpt_dir: str | Path, suffix: str) -> Path | None:
+    """Find the latest periodic checkpoint variant by suffix.
+
+    Example suffix values: ``"_ffn"``, ``"_ffn_logz"``, ``"_state"``.
+    """
+    ckpt_dir = Path(ckpt_dir)
+    if not ckpt_dir.exists():
+        return None
+    if not suffix.startswith("_"):
+        suffix = f"_{suffix}"
+    pattern = f"checkpoint_evals_*{suffix}.pt"
+    candidates = sorted(
+        ckpt_dir.glob(pattern),
+        key=lambda p: extract_checkpoint_number(p.name) or 0,
+    )
+    return candidates[-1] if candidates else None
+
+
 def save_metadata(path: str | Path, metadata: dict) -> None:
     """Save metadata as JSON."""
     path = Path(path)
