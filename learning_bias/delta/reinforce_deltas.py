@@ -35,7 +35,16 @@ from checkpoint_utils import (
     save_checkpoint,
     save_metadata,
 )
-from config_loader import get_bool, get_devices, get_float, get_int, get_reward_mode, get_str, load_config
+from config_loader import (
+    get_bool,
+    get_devices,
+    get_float,
+    get_int,
+    get_reward_mode,
+    get_str,
+    load_config,
+    write_config_snapshot,
+)
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import build_prompt
 from reinforce_common import center_delta, export_bias_vector, sample_trajectories
@@ -192,6 +201,11 @@ def main() -> None:
         run_dir = Path(output_dir) / run_name / timestamp
     ckpt_dir = run_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        config_snapshot = write_config_snapshot(run_dir)
+        log.info(f"Saved config snapshot: {config_snapshot}")
+    except Exception as e:
+        log.warning(f"Could not save config snapshot into {run_dir}: {e}")
 
     metrics_path = run_dir / "metrics_history.jsonl"
     jsonl_mode = "a" if resume_run_dir and Path(resume_run_dir).exists() else "w"

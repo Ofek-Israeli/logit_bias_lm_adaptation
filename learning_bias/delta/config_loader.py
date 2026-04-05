@@ -3,7 +3,39 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
+
+
+def resolve_config_path(config_path: str | None = None) -> Path:
+    """Resolve the config file path used by training/eval scripts."""
+    base = Path(__file__).resolve().parent.parent
+    if config_path is None:
+        config_path = os.environ.get("LB_CONFIG_FILE", "")
+        if not config_path:
+            config_path = str(base / ".config")
+        elif not os.path.isabs(config_path):
+            config_path = str(base / config_path)
+    return Path(config_path).resolve()
+
+
+def write_config_snapshot(
+    destination_dir: str | Path,
+    filename: str = "config_used.cfg",
+    config_path: str | None = None,
+) -> Path:
+    """Copy the config used for this run into the run artifact directory."""
+    src = resolve_config_path(config_path)
+    if not src.is_file():
+        raise FileNotFoundError(
+            f".config not found at {src}. "
+            "Run 'make defconfig' or 'make menuconfig' first."
+        )
+    dest_dir = Path(destination_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / filename
+    shutil.copy2(src, dest)
+    return dest
 
 
 def load_config(
@@ -20,21 +52,16 @@ def load_config(
     base = Path(__file__).resolve().parent.parent
     if kconfig_path is None:
         kconfig_path = str(base / "Kconfig")
-    if config_path is None:
-        config_path = os.environ.get("LB_CONFIG_FILE", "")
-        if not config_path:
-            config_path = str(base / ".config")
-        elif not os.path.isabs(config_path):
-            config_path = str(base / config_path)
+    config_path_resolved = resolve_config_path(config_path)
 
-    if not os.path.isfile(config_path):
+    if not config_path_resolved.is_file():
         raise FileNotFoundError(
-            f".config not found at {config_path}. "
+            f".config not found at {config_path_resolved}. "
             "Run 'make defconfig' or 'make menuconfig' first."
         )
 
     kconf = kconfiglib.Kconfig(kconfig_path, warn=False)
-    kconf.load_config(config_path)
+    kconf.load_config(str(config_path_resolved))
 
     cfg: dict[str, str] = {}
     for sym in kconf.unique_defined_syms:
