@@ -61,6 +61,7 @@ def main() -> None:
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     N_traj = get_int(cfg, "REINFORCE_NUM_TRAJECTORIES", 4)
     lr = get_float(cfg, "REINFORCE_LR", 0.001)
+    delta_l2_coef = get_float(cfg, "DELTA_L2_COEF", 0.0)
     B = get_int(cfg, "REINFORCE_BATCH_SIZE", 1)
     num_epochs = get_int(cfg, "REINFORCE_NUM_EPOCHS", 1)
     max_gen = get_int(cfg, "REINFORCE_MAX_GEN_TOKENS", 256)
@@ -135,6 +136,7 @@ def main() -> None:
 
     # Cluster-tied setup
     cluster_map_tensor = None
+    cluster_sizes = None
     K = 0
     if cluster_tied:
         if not cluster_map_path or not Path(cluster_map_path).exists():
@@ -156,6 +158,7 @@ def main() -> None:
             cluster_map_np = cluster_map_np[:vocab_size]
         cluster_map_tensor = torch.from_numpy(cluster_map_np).long()
         K = int(cluster_map_np.max()) + 1
+        cluster_sizes = torch.bincount(cluster_map_tensor, minlength=K).float()
         log.info(f"Cluster-tied mode: K={K} clusters from {cluster_map_path}")
 
     # Initialize parameters
@@ -245,6 +248,7 @@ def main() -> None:
     save_metadata(run_dir / "metadata.json", {
         "model_name": model_name, "vocab_size": vocab_size,
         "N_traj": N_traj, "B": B, "lr": lr, "num_epochs": num_epochs,
+        "delta_l2_coef": delta_l2_coef,
         "max_gen": max_gen, "temperature": temperature, "reward_fn": reward_fn,
         "init_mode": init_mode, "seed": seed,
         "encoder_enable": encoder_enable,
@@ -392,9 +396,13 @@ def main() -> None:
 
             # Materialize effective delta
             delta_diff = None
+            delta_diff_l2 = None
             if encoder_enable:
                 ffn.train()
                 delta_diff = materialize_bias_vector_differentiable(ffn, reduced_t, center=mean_zero)
+                if delta_l2_coef > 0:
+                    # FFN class L2 is defined on raw FFN outputs over all vocab tokens.
+                    delta_diff_l2 = materialize_bias_vector_differentiable(ffn, reduced_t, center=False)
                 effective_delta = delta_diff.detach().cpu()
             else:
                 effective_delta = center_delta(delta) if mean_zero else delta
@@ -442,9 +450,15 @@ def main() -> None:
             grad_accum /= len(batch_problems) * N_traj
 
             # Parameter update
+            l2_penalty = 0.0
             if encoder_enable:
                 ffn_optimizer.zero_grad()
-                delta_diff.backward(gradient=grad_accum.float().to(device))
+                grad_for_delta = grad_accum.float().to(device)
+                delta_diff.backward(gradient=grad_for_delta)
+                if delta_l2_coef > 0 and delta_diff_l2 is not None:
+                    l2_penalty = float(torch.sum(delta_diff_l2.detach() ** 2).item())
+                    l2_grad = (-2.0 * delta_l2_coef) * delta_diff_l2.detach()
+                    delta_diff_l2.backward(gradient=l2_grad)
                 if grad_clip_norm > 0:
                     torch.nn.utils.clip_grad_norm_(ffn.parameters(), grad_clip_norm)
                 ffn_optimizer.step()
@@ -454,14 +468,25 @@ def main() -> None:
                     grad_accum -= grad_accum.mean()
                 grad_beta = torch.zeros(K, dtype=torch.float64)
                 grad_beta.scatter_add_(0, cluster_map_tensor.long(), grad_accum)
+                if delta_l2_coef > 0:
+                    l2_penalty = float(torch.sum(cluster_sizes * (beta ** 2)).item())
+                    grad_beta -= (2.0 * delta_l2_coef) * (cluster_sizes.double() * beta.double())
                 beta += lr * grad_beta.float()
                 delta = beta[cluster_map_tensor]
                 if raw_vector_enable:
-                    delta_raw += lr * grad_accum.float()
+                    grad_delta_raw = grad_accum
+                    if delta_l2_coef > 0:
+                        l2_penalty += float(torch.sum(delta_raw ** 2).item())
+                        grad_delta_raw = grad_delta_raw - (2.0 * delta_l2_coef) * delta_raw.double()
+                    delta_raw += lr * grad_delta_raw.float()
             else:
                 if mean_zero:
                     grad_accum -= grad_accum.mean()
-                delta += lr * grad_accum.float()
+                grad_delta = grad_accum
+                if delta_l2_coef > 0:
+                    l2_penalty = float(torch.sum(delta ** 2).item())
+                    grad_delta = grad_delta - (2.0 * delta_l2_coef) * delta.double()
+                delta += lr * grad_delta.float()
 
             # Metrics
             grad_norm = float(torch.norm(grad_accum.float()))
@@ -488,6 +513,8 @@ def main() -> None:
                 "update_norm": update_norm,
                 "param_norm": float(torch.norm(beta if cluster_tied else delta)),
                 "max_abs_param": float(torch.max(torch.abs(beta if cluster_tied else delta))),
+                "delta_l2_coef": delta_l2_coef,
+                "l2_penalty": l2_penalty,
                 "elapsed_s": time.time() - t0,
             }
             if cluster_tied:

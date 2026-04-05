@@ -315,6 +315,17 @@ config REINFORCE_LR
     help
       Gradient-ascent step size.
 
+config DELTA_L2_COEF
+    string "Shared L2 regularization coefficient (0 = disabled)"
+    default "0.0"
+    help
+      Shared L2 coefficient used by reinforce-deltas and learn-deltas.
+      Definitions by model class:
+        raw:       sum_i delta_i^2
+        cluster:   sum_k |C_k| * beta_k^2
+        ffn:       sum_i FFN(embed_i)^2
+      Use 0.0 to disable regularization.
+
 config REINFORCE_BATCH_SIZE
     int "B: prompt batch size"
     default 1

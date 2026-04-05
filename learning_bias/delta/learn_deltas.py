@@ -65,7 +65,7 @@ def _write_predictions(predictions: list[dict], path) -> None:
 
 def _train_ffn_to_convergence(
     ffn, optimizer, reduced_t, targets_t, visited_mask, device,
-    max_epochs: int, convergence_threshold: float,
+    max_epochs: int, convergence_threshold: float, delta_l2_coef: float = 0.0,
 ) -> float:
     """Train FFN on visited tokens only until convergence. Returns final loss."""
     ffn.train()
@@ -76,7 +76,10 @@ def _train_ffn_to_convergence(
     for _ in range(max_epochs):
         pred = ffn(reduced_t).squeeze(-1)
         diff_sq = (pred - targets_t) ** 2
-        loss = (diff_sq * visited_mask).sum() / n_visited
+        mse_loss = (diff_sq * visited_mask).sum() / n_visited
+        # FFN class regularization: sum_i FFN(embed_i)^2 over vocabulary.
+        l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
+        loss = mse_loss + (delta_l2_coef * l2_loss)
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
@@ -97,6 +100,7 @@ def main() -> None:
     traj_batch_size = get_int(cfg, "DELTA_TRAJ_BATCH_SIZE", 4)
     continuation_temp = get_float(cfg, "REINFORCE_TEMPERATURE", 1.0)
     reward_mode = get_reward_mode(cfg)
+    delta_l2_coef = get_float(cfg, "DELTA_L2_COEF", 0.0)
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
@@ -284,6 +288,7 @@ def main() -> None:
         "num_candidate_tokens": num_candidate_tok,
         "M": M, "continuation_temperature": continuation_temp,
         "vocab_size": vocab_size, "reward_mode": reward_mode,
+        "delta_l2_coef": delta_l2_coef,
         "max_length": max_length, "seed": seed,
         "model_name": model_name,
         "raw_vector_enable": raw_vector_enable, "encoder_enable": encoder_enable,
@@ -662,7 +667,7 @@ def main() -> None:
                         visited_mask = torch.from_numpy(visited).float().to(device)
                         enc_loss = _train_ffn_to_convergence(
                             ffn, ffn_optimizer, reduced_t, targets_t, visited_mask, device,
-                            enc_max_epochs, enc_convergence,
+                            enc_max_epochs, enc_convergence, delta_l2_coef,
                         )
                         ffn.eval()
                         ffn_delta_tensor = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
@@ -681,7 +686,7 @@ def main() -> None:
                         visited_mask = torch.from_numpy(visited).float().to(device)
                         enc_logz_loss = _train_ffn_to_convergence(
                             ffn_logz, ffn_logz_optimizer, reduced_t, targets_logz_t, visited_mask, device,
-                            enc_max_epochs, enc_convergence,
+                            enc_max_epochs, enc_convergence, delta_l2_coef,
                         )
                         ffn_logz.eval()
                         ffn_logz_delta_tensor = materialize_bias_vector(ffn_logz, reduced_t, center=mean_zero)
