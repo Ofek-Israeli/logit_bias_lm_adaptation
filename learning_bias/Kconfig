@@ -465,7 +465,7 @@ config ENCODER_OPTIMIZER
 config ENCODER_LR
     string "Learning rate (learn-deltas only)"
     default "0.001"
-    depends on ENCODER_ENABLE
+    depends on ENCODER_ENABLE && LEARN_DELTAS
     help
       FFN learning rate for learn-deltas (post-hoc MSE training).
       In REINFORCE mode the FFN optimizer uses REINFORCE_LR instead.
@@ -478,7 +478,7 @@ config ENCODER_WEIGHT_DECAY
 config ENCODER_CONVERGENCE_THRESHOLD
     string "Convergence threshold for FFN training"
     default "1e-6"
-    depends on ENCODER_ENABLE
+    depends on ENCODER_ENABLE && LEARN_DELTAS
     help
       Stop FFN training at each checkpoint when MSE loss drops
       below this threshold.
@@ -486,7 +486,7 @@ config ENCODER_CONVERGENCE_THRESHOLD
 config ENCODER_MAX_EPOCHS
     int "Max FFN training epochs per checkpoint"
     default 1000
-    depends on ENCODER_ENABLE
+    depends on ENCODER_ENABLE && LEARN_DELTAS
     help
       Safety cap on FFN training iterations at each checkpoint.
 
