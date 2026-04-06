@@ -851,6 +851,47 @@ config CP_EVAL_GLOB
     default "checkpoint_evals_*"
     depends on CP_EVAL_ENABLE
 
+config CP_EVAL_RUN_DIR
+    string "Optional run directory override for eval-cp-logz"
+    default ""
+    depends on CP_EVAL_ENABLE
+    help
+      Optional absolute/relative path to a completed run directory
+      containing a checkpoints/ folder (for example:
+      corr_len_deltas/outputs/learn_deltas_corr_len/20260405T144928).
+      When set, checkpoint discovery uses <run_dir>/checkpoints.
+
+config CP_EVAL_LOGZ_ONLY
+    bool "Evaluate from stored checkpoint delta_logz only"
+    default n
+    depends on CP_EVAL_ENABLE
+    help
+      Use delta_logz tensors stored in checkpoint .pt files without
+      recomputing logZ rollouts.
+
+config CP_EVAL_LOGZ_HEAD_RAW
+    bool "Include raw logZ head in checkpoint eval"
+    default y
+    depends on CP_EVAL_ENABLE && CP_EVAL_LOGZ_ONLY
+
+config CP_EVAL_LOGZ_HEAD_FFN
+    bool "Include FFN(logZ) head in checkpoint eval"
+    default n
+    depends on CP_EVAL_ENABLE && CP_EVAL_LOGZ_ONLY
+
+config CP_EVAL_LOGZ_HEAD_CLUSTER
+    bool "Include cluster(logZ) head in checkpoint eval"
+    default n
+    depends on CP_EVAL_ENABLE && CP_EVAL_LOGZ_ONLY
+
+config CP_EVAL_LOGZ_FFN_MODE
+    string "FFN(logZ) fit mode for checkpoint eval (scratch|warmstart)"
+    default "scratch"
+    depends on CP_EVAL_ENABLE && CP_EVAL_LOGZ_ONLY && CP_EVAL_LOGZ_HEAD_FFN
+    help
+      scratch: reinitialize FFN for each checkpoint.
+      warmstart: carry FFN weights checkpoint-to-checkpoint.
+
 endmenu
 
 menu "Test Evaluation"

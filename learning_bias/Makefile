@@ -14,7 +14,7 @@ export LB_GPU := $(GPU)
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
         learn-deltas reinforce-deltas build-clusters build-vocab-clusters \
-        eval-cp eval-pc eval-single test
+        eval-cp eval-cp-logz eval-single test
 
 # ---------------------------------------------------------------------------
 # Help
@@ -45,7 +45,8 @@ help:
 	@echo "    make build-vocab-clusters - KMeans on LLM vocab embeddings"
 	@echo ""
 	@echo "  Checkpoints & test:"
-	@echo "    make eval-cp / eval-pc - evaluate checkpoints on validation"
+	@echo "    make eval-cp           - evaluate checkpoints on validation"
+	@echo "    make eval-cp-logz RUN_DIR=... - evaluate stored checkpoint logZ heads"
 	@echo "    make eval-single CHECKPOINT=path [SPLIT=valid] - evaluate one checkpoint"
 	@echo "    make test              - evaluate best checkpoint on test"
 	@echo ""
@@ -129,7 +130,8 @@ build-vocab-clusters:
 eval-cp:
 	$(PYTHON) delta/eval_checkpoints.py
 
-eval-pc: eval-cp
+eval-cp-logz:
+	CP_EVAL_RUN_DIR="$(RUN_DIR)" $(PYTHON) delta/eval_checkpoints.py --run-dir "$(RUN_DIR)" --logz-only
 
 eval-single:
 	$(PYTHON) delta/eval_single_checkpoint.py --checkpoint $(CHECKPOINT) --split $(or $(SPLIT),valid)

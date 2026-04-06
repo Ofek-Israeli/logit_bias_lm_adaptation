@@ -73,7 +73,7 @@ validation metrics are plotted on the same diagram.
 
 ## Checkpoint Evaluation
 
-### `make eval-cp` (alias: `make eval-pc`)
+### `make eval-cp`
 
 Discovers ALL checkpoints, compiles each into a logits processor,
 verifies it, and evaluates on `CONFIG_CP_EVAL_VAL_INDICES`.

@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 # DataFrame will be plotted (at most 9 of 15).
 CORE_METRICS = [
     "val_correctness", "val_mean_gen_length", "val_mean_reward",
+    "val_correctness_logz", "val_mean_gen_length_logz", "val_mean_reward_logz",
     "val_correctness_cluster", "val_correctness_cluster_logz",
     "val_mean_gen_length_cluster", "val_mean_gen_length_cluster_logz",
     "val_mean_reward_cluster", "val_mean_reward_cluster_logz",
@@ -53,18 +54,21 @@ _DISPLAY_NAMES = {
     "val_correctness": "raw: correctness",
     "val_mean_reward": "raw: reward",
     "val_mean_gen_length": "raw: gen length",
+    "val_correctness_logz": "raw logZ: correctness",
+    "val_mean_reward_logz": "raw logZ: reward",
+    "val_mean_gen_length_logz": "raw logZ: gen length",
     "val_correctness_cluster": "cluster: correctness",
-    "val_correctness_cluster_logz": "cluster: correctness",
+    "val_correctness_cluster_logz": "cluster logZ: correctness",
     "val_mean_reward_cluster": "cluster: reward",
-    "val_mean_reward_cluster_logz": "cluster: reward",
+    "val_mean_reward_cluster_logz": "cluster logZ: reward",
     "val_mean_gen_length_cluster": "cluster: gen length",
-    "val_mean_gen_length_cluster_logz": "cluster: gen length",
+    "val_mean_gen_length_cluster_logz": "cluster logZ: gen length",
     "val_correctness_ffn": "FFN: correctness",
-    "val_correctness_ffn_logz": "FFN: correctness",
+    "val_correctness_ffn_logz": "FFN logZ: correctness",
     "val_mean_reward_ffn": "FFN: reward",
-    "val_mean_reward_ffn_logz": "FFN: reward",
+    "val_mean_reward_ffn_logz": "FFN logZ: reward",
     "val_mean_gen_length_ffn": "FFN: gen length",
-    "val_mean_gen_length_ffn_logz": "FFN: gen length",
+    "val_mean_gen_length_ffn_logz": "FFN logZ: gen length",
 }
 
 
