@@ -16,7 +16,8 @@ export LB_GPU := $(GPU)
         learn-deltas reinforce-deltas \
         build-answer-token-clusters build-vocab-embedding-clusters \
         build-clusters build-vocab-clusters \
-        eval-closed-form-cp eval-reinforce-cp test
+        eval-closed-form-cp eval-reinforce-cp test \
+        kill-gpu-processes kill-gpu
 
 # ---------------------------------------------------------------------------
 # Help
@@ -53,6 +54,10 @@ help:
 	@echo "    make eval-closed-form-cp - evaluate exactly one checkpoint (Q/log(z), raw/cluster/ffn)"
 	@echo "    make eval-reinforce-cp   - evaluate multiple checkpoints with online plots"
 	@echo "    make test                - evaluate best checkpoint on test"
+	@echo ""
+	@echo "  Maintenance:"
+	@echo "    make kill-gpu-processes  - kill ALL NVIDIA GPU-using processes system-wide"
+	@echo "    make kill-gpu            - alias for kill-gpu-processes"
 	@echo ""
 	@echo "  Overrides: CONFIG=path/to.config  GPU=N  (e.g. make learn-deltas GPU=1)"
 
@@ -147,3 +152,19 @@ eval-reinforce-cp:
 
 test:
 	$(PYTHON) delta/test_best_checkpoint.py
+
+kill-gpu-processes:
+	@if ! command -v nvidia-smi >/dev/null 2>&1; then \
+		echo "nvidia-smi not found; nothing to kill."; \
+		exit 0; \
+	fi
+	@PIDS="$$( { nvidia-smi --query-compute-apps=pid --format=csv,noheader,nounits 2>/dev/null; nvidia-smi --query-accounted-apps=pid --format=csv,noheader,nounits 2>/dev/null; } | sed 's/[[:space:]]//g' | awk '/^[0-9]+$$/' | sort -u )"; \
+	if [ -z "$$PIDS" ]; then \
+		echo "No NVIDIA GPU processes found."; \
+		exit 0; \
+	fi; \
+	echo "Killing NVIDIA GPU processes (system-wide): $$PIDS"; \
+	for PID in $$PIDS; do kill -9 $$PID >/dev/null 2>&1 || true; done; \
+	echo "GPU cleanup complete."
+
+kill-gpu: kill-gpu-processes
