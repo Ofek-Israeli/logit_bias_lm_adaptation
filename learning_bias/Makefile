@@ -158,13 +158,25 @@ kill-gpu-processes:
 		echo "nvidia-smi not found; nothing to kill."; \
 		exit 0; \
 	fi
-	@PIDS="$$( { nvidia-smi --query-compute-apps=pid --format=csv,noheader,nounits 2>/dev/null; nvidia-smi --query-accounted-apps=pid --format=csv,noheader,nounits 2>/dev/null; } | sed 's/[[:space:]]//g' | awk '/^[0-9]+$$/' | sort -u )"; \
-	if [ -z "$$PIDS" ]; then \
-		echo "No NVIDIA GPU processes found."; \
-		exit 0; \
-	fi; \
-	echo "Killing NVIDIA GPU processes (system-wide): $$PIDS"; \
-	for PID in $$PIDS; do kill -9 $$PID >/dev/null 2>&1 || true; done; \
-	echo "GPU cleanup complete."
+	@PASS=0; \
+	while true; do \
+		PASS=$$((PASS + 1)); \
+		PIDS="$$( { nvidia-smi --query-compute-apps=pid --format=csv,noheader,nounits 2>/dev/null; nvidia-smi --query-accounted-apps=pid --format=csv,noheader,nounits 2>/dev/null; } | sed 's/[[:space:]]//g' | awk '/^[0-9]+$$/' | sort -u )"; \
+		if [ -z "$$PIDS" ]; then \
+			if [ "$$PASS" -eq 1 ]; then \
+				echo "No NVIDIA GPU processes found."; \
+			else \
+				echo "GPU cleanup complete after $$((PASS - 1)) pass(es)."; \
+			fi; \
+			break; \
+		fi; \
+		echo "Pass $$PASS: killing NVIDIA GPU processes (system-wide): $$PIDS"; \
+		for PID in $$PIDS; do kill -9 $$PID >/dev/null 2>&1 || true; done; \
+		sleep 1; \
+		if [ "$$PASS" -ge 10 ]; then \
+			echo "Reached max cleanup passes (10). Some GPU processes may still be alive."; \
+			break; \
+		fi; \
+	done
 
 kill-gpu: kill-gpu-processes
