@@ -50,7 +50,7 @@ menu "General (shared core)"
 
 config MODEL_NAME_OR_PATH
     string "Model name or HuggingFace path"
-    default "meta-llama/Meta-Llama-3-8B-Instruct"
+    default "meta-llama/Meta-Llama-3.1-8B-Instruct"
     help
       HuggingFace model identifier or local path.
 
@@ -82,6 +82,7 @@ config DELTA_MAX_LENGTH
 choice
     prompt "Reward mode"
     default REWARD_MODE_CORRECTNESS
+    depends on DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS
 
 config REWARD_MODE_CORRECTNESS
     bool "correctness (binary 0/1)"
@@ -94,12 +95,12 @@ endchoice
 config REWARD_LAMBDA_CORRECTNESS
     string "Lambda for correctness term"
     default "1.0"
-    depends on REWARD_MODE_CORRECTNESS_LENGTH
+    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS)
 
 config REWARD_LAMBDA_LENGTH
     string "Lambda for length penalty term"
     default "1.0"
-    depends on REWARD_MODE_CORRECTNESS_LENGTH
+    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS)
 
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
@@ -285,7 +286,7 @@ config VAL_KEEP_LAST
 endmenu
 
 menu "Model class options"
-    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_EVAL_CLOSED_FORM_CP || DESIGNATION_EVAL_REINFORCE_CP
+    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS
 
 config RAW_VECTOR_ENABLE
     bool "Raw vector (per-token delta)"

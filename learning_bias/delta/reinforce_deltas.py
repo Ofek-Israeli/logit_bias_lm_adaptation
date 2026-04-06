@@ -549,7 +549,11 @@ def main() -> None:
                 cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}.pt"
                 cp_meta = {"step": step, "epoch": epoch,
                            "cumulative_reward_evals": evals_tag,
-                           "reward": mean_reward, "cluster_tied": cluster_tied}
+                           "reward": mean_reward, "cluster_tied": cluster_tied,
+                           "reward_mode": reward_fn,
+                           "lambda_correctness": lambda_c,
+                           "lambda_length": lambda_l,
+                           "max_length": max_gen}
                 if cluster_tied:
                     cp_meta["K"] = K
                     cp_meta["cluster_map_path"] = cluster_map_path
@@ -634,7 +638,11 @@ def main() -> None:
                         best_val_correctness = best_candidate_correctness
                         best_meta = {"step": step, "epoch": epoch,
                                      "cumulative_reward_evals": evals_tag,
-                                     "val_correctness": best_val_correctness}
+                                     "val_correctness": best_val_correctness,
+                                     "reward_mode": reward_fn,
+                                     "lambda_correctness": lambda_c,
+                                     "lambda_length": lambda_l,
+                                     "max_length": max_gen}
                         if cluster_tied:
                             best_meta["K"] = K
                             best_meta["cluster_map_path"] = cluster_map_path

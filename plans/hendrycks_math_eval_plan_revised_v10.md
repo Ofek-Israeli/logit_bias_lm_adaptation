@@ -1192,7 +1192,7 @@ It should include reasonable defaults for:
 A sample shape would be:
 
 ```text
-CONFIG_MODEL_NAME_OR_PATH="meta-llama/Meta-Llama-3-8B-Instruct"
+CONFIG_MODEL_NAME_OR_PATH="meta-llama/Meta-Llama-3.1-8B-Instruct"
 CONFIG_MODEL_BACKEND="hf"
 CONFIG_DEVICE="cuda:0"
 CONFIG_APPLY_CHAT_TEMPLATE=y
