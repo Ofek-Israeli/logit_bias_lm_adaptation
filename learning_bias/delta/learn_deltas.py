@@ -45,6 +45,7 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    require_designation,
     write_config_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
@@ -167,6 +168,7 @@ def _try_warmstart_ffn(
 
 def main() -> None:
     cfg = load_config()
+    require_designation(cfg, "learn-deltas")
 
     tau = get_float(cfg, "DELTA_TAU", 1.0)
     num_sampled_pos = get_int(cfg, "DELTA_NUM_SAMPLED_POSITIONS", 2)

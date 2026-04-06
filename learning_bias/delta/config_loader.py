@@ -74,6 +74,21 @@ def load_config(
     return cfg
 
 
+def get_designation(cfg: dict[str, str]) -> str:
+    """Return active target designation string."""
+    return cfg.get("DESIGNATION", "").strip()
+
+
+def require_designation(cfg: dict[str, str], expected: str) -> None:
+    """Raise when configuration designation does not match the target."""
+    actual = get_designation(cfg)
+    if actual != expected:
+        raise ValueError(
+            f"This target requires designation={expected!r}, but config has {actual!r}. "
+            "Select the matching designation in menuconfig or use the correct config file."
+        )
+
+
 def get_bool(cfg: dict[str, str], key: str, default: bool = False) -> bool:
     return cfg.get(key, "y" if default else "n") == "y"
 

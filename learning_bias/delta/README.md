@@ -10,7 +10,7 @@ make defconfig
 make menuconfig       # Configure model, indices, reward mode, etc.
 make print-config     # Verify configuration
 make learn-deltas     # Learn delta vector via MC estimation
-make eval-cp          # Evaluate all checkpoints on validation subset
+make eval-closed-form-cp # Evaluate one checkpoint on validation subset
 make test             # Test best checkpoint on test subset
 ```
 
@@ -73,18 +73,20 @@ validation metrics are plotted on the same diagram.
 
 ## Checkpoint Evaluation
 
-### `make eval-cp`
+### `make eval-closed-form-cp`
 
-Discovers ALL checkpoints, compiles each into a logits processor,
-verifies it, and evaluates on `CONFIG_CP_EVAL_VAL_INDICES`.
+Evaluates exactly one checkpoint selected by `CONFIG_EVAL_CF_CHECKPOINT_PATH`.
+Supports Q/log(z) head selection plus raw/cluster/FFN modes.
 
-Writes: `summary.csv`, `summary.json`, `best_checkpoint.txt`,
-per-checkpoint verification artifacts.
+### `make eval-reinforce-cp`
+
+Evaluates a comma-separated list of checkpoints from
+`CONFIG_EVAL_RF_CHECKPOINT_PATHS`, writes per-checkpoint metrics,
+and updates plots online during the run.
 
 ### `make test`
 
-Evaluates the best checkpoint (from `best_checkpoint.txt` or
-`CONFIG_TEST_EXPLICIT_CHECKPOINT_PATH`) on `CONFIG_TEST_INDICES`.
+Evaluates the best checkpoint on the configured test subset.
 
 ## Index Conventions
 
@@ -113,7 +115,7 @@ Two modes, configured via the "Reward mode" choice in menuconfig:
 
 ## vLLM Processor Path
 
-`make eval-cp` and `make test` compile learned deltas into a logits processor.
+`make eval-reinforce-cp` and `make test` can compile learned deltas into a logits processor when applicable.
 Each run writes a `vllm_processor_verification.json` proving the processor is
 active and numerically correct. If verification fails, the run aborts.
 

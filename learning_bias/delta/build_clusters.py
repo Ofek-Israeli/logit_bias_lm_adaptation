@@ -28,7 +28,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
-from config_loader import get_bool, get_int, get_str, load_config
+from config_loader import get_bool, get_devices, get_int, get_str, load_config, require_designation
 from dataset_subset import load_problems_from_yaml
 from minerva_prompt import STOP_STRING, build_prompt
 
@@ -76,6 +76,7 @@ def _generate_answers(
 
 def _generate_worker(
     rank: int,
+    device: str,
     model_name: str,
     trust_remote: bool,
     problems_shard: list[dict],
@@ -83,8 +84,7 @@ def _generate_worker(
     batch_size: int,
     result_dict: dict,
 ) -> None:
-    """Worker that loads the model on cuda:<rank> and generates answers for its shard."""
-    device = f"cuda:{rank}"
+    """Worker that loads the model on an assigned device and generates answers for its shard."""
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
     model = AutoModelForCausalLM.from_pretrained(
         model_name, trust_remote_code=trust_remote,
@@ -104,9 +104,10 @@ def _generate_answers_multi_gpu(
     problems: list[dict],
     max_gen_tokens: int,
     batch_size: int,
-    num_gpus: int,
+    gpu_devices: list[str],
 ) -> list[str]:
-    """Data-parallel generation: one model copy per GPU, problems split evenly."""
+    """Data-parallel generation: one model copy per configured GPU device."""
+    num_gpus = len(gpu_devices)
     shard_size = math.ceil(len(problems) / num_gpus)
     shards = [problems[i * shard_size : (i + 1) * shard_size] for i in range(num_gpus)]
     shards = [s for s in shards if s]
@@ -117,7 +118,7 @@ def _generate_answers_multi_gpu(
     for rank, shard in enumerate(shards):
         p = mp.Process(
             target=_generate_worker,
-            args=(rank, model_name, trust_remote, shard, max_gen_tokens,
+            args=(rank, gpu_devices[rank], model_name, trust_remote, shard, max_gen_tokens,
                   batch_size, result_dict),
         )
         p.start()
@@ -201,9 +202,11 @@ def _get_token_strings(tokenizer) -> list[str]:
 
 def main() -> None:
     cfg = load_config()
+    require_designation(cfg, "build-clusters")
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
-    device = get_str(cfg, "DEVICE", "cuda:0")
+    devices = get_devices(cfg)
+    device = devices[0] if devices else "cuda:0"
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "train_valid_test.yaml")
     max_gen_tokens = get_int(cfg, "DELTA_MAX_LENGTH", 2048)
@@ -222,8 +225,11 @@ def main() -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
 
-    num_gpus = torch.cuda.device_count()
-    log.info(f"Detected {num_gpus} GPU(s)")
+    if devices and all(d.startswith("cuda:") for d in devices):
+        num_gpus = len(devices)
+    else:
+        num_gpus = 1
+    log.info(f"Configured devices={devices}; using {num_gpus} GPU worker(s)")
 
     # --- Step 1: Load cluster problems ---
     problems = load_problems_from_yaml(split_yaml, "cluster")
@@ -244,8 +250,9 @@ def main() -> None:
             mp.set_start_method("spawn", force=True)
         except RuntimeError:
             pass
+        gpu_devices = devices if devices and all(d.startswith("cuda:") for d in devices) else [f"cuda:{i}" for i in range(num_gpus)]
         answers = _generate_answers_multi_gpu(
-            model_name, trust_remote, problems, max_gen_tokens, gen_batch, num_gpus,
+            model_name, trust_remote, problems, max_gen_tokens, gen_batch, gpu_devices,
         )
     else:
         log.info(f"Loading LLM: {model_name}")

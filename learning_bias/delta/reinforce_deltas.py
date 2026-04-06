@@ -43,6 +43,7 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    require_designation,
     write_config_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
@@ -62,6 +63,7 @@ def _write_predictions(predictions: list[dict], path) -> None:
 
 def main() -> None:
     cfg = load_config()
+    require_designation(cfg, "reinforce-deltas")
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     devices = get_devices(cfg)

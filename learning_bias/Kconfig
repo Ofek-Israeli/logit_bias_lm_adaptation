@@ -1,6 +1,52 @@
 mainmenu "Evaluation / Delta Learning"
 
-menu "General"
+menu "Designation"
+
+choice
+    prompt "Designation (active target configuration)"
+    default DESIGNATION_LEARN_DELTAS
+    help
+      Select exactly one target designation. menuconfig will only expose
+      options relevant to the selected target.
+
+config DESIGNATION_BASELINE
+    bool "baseline"
+
+config DESIGNATION_LEARN_DELTAS
+    bool "learn-deltas"
+
+config DESIGNATION_REINFORCE_DELTAS
+    bool "reinforce-deltas"
+
+config DESIGNATION_BUILD_CLUSTERS
+    bool "build-clusters"
+
+config DESIGNATION_BUILD_VOCAB_CLUSTERS
+    bool "build-vocab-clusters"
+
+config DESIGNATION_EVAL_CLOSED_FORM_CP
+    bool "eval-closed-form-cp"
+
+config DESIGNATION_EVAL_REINFORCE_CP
+    bool "eval-reinforce-cp"
+
+endchoice
+
+config DESIGNATION
+    string "Designation string"
+    default "baseline" if DESIGNATION_BASELINE
+    default "learn-deltas" if DESIGNATION_LEARN_DELTAS
+    default "reinforce-deltas" if DESIGNATION_REINFORCE_DELTAS
+    default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
+    default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
+    default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
+    default "eval-reinforce-cp" if DESIGNATION_EVAL_REINFORCE_CP
+    help
+      Canonical target designation string. Scripts hard-validate this value.
+
+endmenu
+
+menu "General (shared core)"
 
 config MODEL_NAME_OR_PATH
     string "Model name or HuggingFace path"
@@ -8,182 +54,40 @@ config MODEL_NAME_OR_PATH
     help
       HuggingFace model identifier or local path.
 
-config MODEL_BACKEND
-    string "Model backend"
-    default "hf"
-    help
-      Backend for lm-eval. Typically "hf" or "vllm".
-
 config DEVICE
-    string "Device"
+    string "Device list"
     default "cuda:0"
     help
-      PyTorch device string, e.g. "cuda:0", "cpu".
-      For REINFORCE multi-GPU, use comma-separated devices:
-      "cuda:0,cuda:2,cuda:3". Each GPU gets its own model copy
-      and problems are distributed across them.
+      Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
+      or "cpu". All designated targets parse this setting for device usage.
 
 config TRUST_REMOTE_CODE
     bool "Trust remote code"
     default y
-    help
-      Pass trust_remote_code=True to transformers / lm-eval.
-
-config APPLY_CHAT_TEMPLATE
-    bool "Apply chat template"
-    default y
-    help
-      Apply the tokenizer chat template when formatting prompts.
-
-config MODEL_ARGS_EXTRA
-    string "Extra model_args for lm-eval"
-    default ""
-    help
-      Additional comma-separated key=value pairs appended to --model_args.
 
 config OUTPUT_DIR
     string "Output directory"
     default "outputs"
-    help
-      Root directory for all outputs. Each script creates its own
-      subdirectory (learn_deltas_<ts>/, reinforce_<ts>/, baseline/,
-      lm_eval/, etc.).
-
-config RUN_NAME
-    string "Run name (optional)"
-    default ""
-    help
-      Human-readable name for this run. Used in output directory paths.
-
-config VLLM_VERSION_PIN
-    string "Pinned vLLM version"
-    default "0.6.3"
-    help
-      The exact vLLM version validated for the logits-processor path.
-      Changing this requires re-validating the processor adapter.
-
-config VLLM_ENABLE_DELTA_PROCESSOR
-    bool "Enable vLLM delta logits processor"
-    default y
-    help
-      Compile learned deltas into a vLLM logits processor for eval/test.
-
-config VLLM_DELTA_PROCESSOR_MODE
-    string "vLLM delta processor mode"
-    default "additive"
-    depends on VLLM_ENABLE_DELTA_PROCESSOR
-    help
-      How the delta is applied. "additive" adds the bias to logits.
-
-config VLLM_GPU_MEMORY_UTILIZATION
-    string "vLLM GPU memory utilization"
-    default "0.90"
-    help
-      Fraction of GPU memory for vLLM (0.0 to 1.0).
-
-config VLLM_MAX_MODEL_LEN
-    int "vLLM max model length (0 = auto)"
-    default 0
-    help
-      Optional override for vLLM max_model_len. 0 means auto.
-
-config VLLM_EXTRA_ARGS
-    string "Extra vLLM arguments"
-    default ""
 
 config SPLIT_YAML_PATH
     string "Split YAML path"
     default "train_valid_test.yaml"
     help
-      Path to a YAML file defining train/valid/test subsets.
-      Each entry is <hf_split>:<index> or <hf_split>:<start>-<end>.
-      Leave empty to fall back to per-script index config.
+      YAML file defining train/valid/test/cluster subsets.
 
-endmenu
-
-menu "LM Eval"
-
-config LM_EVAL_TASK
-    string "lm-eval task"
-    default "minerva_math"
-    help
-      The lm-eval task name to run.
-
-config LM_EVAL_BATCH_SIZE
-    int "Batch size"
-    default 1
-
-config LM_EVAL_NUM_FEWSHOT
-    int "Number of few-shot examples"
-    default 0
-
-config LM_EVAL_LIMIT
-    string "Limit (empty = full run)"
-    default ""
-    help
-      Limit the number of examples. Empty means run all.
-
-config LM_EVAL_LOG_SAMPLES
-    bool "Log samples"
-    default y
-    help
-      Save all model outputs and documents for post-hoc analysis.
-
-endmenu
-
-menu "Baseline Evaluation"
-
-config BASELINE_INDICES
-    string "Test indices for baseline (comma-separated, 0-based)"
-    default "0,1,2,3,4,5,6,7,8,9"
-    help
-      Comma-separated 0-based indices into the MATH test set
-      to evaluate the unmodified model on.
-      Used only as a fallback when no split YAML is configured
-      (SPLIT_YAML_PATH empty or file missing); otherwise the
-      baseline uses the "test" subset from the YAML file.
-
-endmenu
-
-menu "Deltas Training"
-
-choice
-    prompt "Learning method"
-    default LEARN_DELTAS
-    help
-      Which optimisation algorithm to use for learning token biases.
-
-config LEARN_DELTAS
-    bool "learn-deltas (Monte Carlo estimation)"
-    help
-      Full-vocabulary MC estimator: for each candidate token, force it
-      and score the continuation. Run via make learn-deltas.
-
-config REINFORCE_DELTAS
-    bool "reinforce-deltas (REINFORCE gradient ascent)"
-    help
-      Policy-gradient (REINFORCE) over sampled trajectories.
-      Run via make reinforce-deltas.
-
-endchoice
-
-menu "Shared Options"
+config DELTA_MAX_LENGTH
+    int "Max generation length"
+    default 512
 
 choice
     prompt "Reward mode"
     default REWARD_MODE_CORRECTNESS
-    help
-      Controls the reward inside Q(h,a) := E[r(y)|h,a].
 
 config REWARD_MODE_CORRECTNESS
     bool "correctness (binary 0/1)"
-    help
-      Reward = lambda_c * correctness.
 
 config REWARD_MODE_CORRECTNESS_LENGTH
     bool "correctness - length/max_length"
-    help
-      Reward = lambda_c * correctness - lambda_l * (num_tokens / max_length).
 
 endchoice
 
@@ -191,84 +95,69 @@ config REWARD_LAMBDA_CORRECTNESS
     string "Lambda for correctness term"
     default "1.0"
     depends on REWARD_MODE_CORRECTNESS_LENGTH
-    help
-      Weight for the correctness term in the reward formula.
 
 config REWARD_LAMBDA_LENGTH
     string "Lambda for length penalty term"
     default "1.0"
     depends on REWARD_MODE_CORRECTNESS_LENGTH
-    help
-      Weight for the length penalty term in the reward formula.
+
+config DELTA_MEAN_ZERO
+    bool "Enforce mean-zero deltas"
+    default n
+
+config RUN_NAME
+    string "Run name"
+    default ""
+
+config RESUME_RUN_DIR
+    string "Resume into existing run directory"
+    default ""
 
 endmenu
 
-menu "learn-deltas"
-    depends on LEARN_DELTAS
+menu "Baseline target config"
+    depends on DESIGNATION_BASELINE
+
+config BASELINE_SPLIT
+    string "Dataset split"
+    default "test"
+
+config BASELINE_INDICES
+    string "Fallback indices when YAML unavailable"
+    default "0,1,2,3,4,5,6,7,8,9"
+
+endmenu
+
+menu "learn-deltas target config"
+    depends on DESIGNATION_LEARN_DELTAS
 
 config DELTA_TAU
-    string "Tau (temperature scaling)"
+    string "Tau"
     default "1.0"
-    help
-      The tau in the (1/tau) scaling of the token-wise estimate.
 
 config DELTA_NUM_SAMPLED_POSITIONS
     int "Positions subsampled per trajectory (0 = all)"
     default 2
-    help
-      Number of decoding positions |S_i| to subsample from each
-      trajectory T_i. Set to 0 to visit all positions (exact mode).
-      When subsampling, importance weighting T_i/|S_i| is applied
-      to keep the estimator unbiased.
 
 config DELTA_NUM_CANDIDATE_TOKENS
     int "Candidate tokens forced per position (0 = all)"
     default 0
-    help
-      Number of candidate vocabulary tokens to force at each
-      sampled position. Set to 0 to evaluate all tokens (expensive).
-      A value like 256 or 512 makes each step tractable.
 
 config DELTA_CONTINUATION_BATCH_SIZE
     int "Batch size for continuation generation"
     default 8
-    help
-      Number of (position, candidate_token) pairs to generate
-      continuations for in a single model.generate() call.
-      Larger values use more GPU memory but reduce the number
-      of sequential generate calls.
 
 config DELTA_TRAJ_BATCH_SIZE
     int "Number of trajectories to generate in parallel"
     default 4
-    help
-      Number of problem trajectories to generate in a single
-      batched model.generate() call. Prompts are left-padded
-      to the longest in the batch.
 
 config DELTA_NUM_CONTINUATIONS
-    int "M: continuations per (position, token)"
+    int "M continuations per (position, token)"
     default 1
-    help
-      Number of independent stochastic continuations sampled after
-      forcing each candidate token at each position. Rewards are
-      averaged over these M samples to estimate Q(h,a).
-
-config DELTA_MAX_LENGTH
-    int "Max generation length"
-    default 512
-    help
-      Used both as the LLM max output token cap and as the
-      max_length denominator in "correctness - length/max_length".
 
 config DELTA_MODEL_DEVICE_MAP
-    string "HF model device_map override for learn-deltas"
+    string "HF model device_map override"
     default ""
-    help
-      Optional override passed to transformers `device_map` when loading
-      the model in learn-deltas. Leave empty to use single-device placement
-      from DEVICE for single-GPU runs, or worker-pool multi-GPU execution
-      when DEVICE is a comma-separated list.
 
 config DELTA_SEED
     int "Random seed"
@@ -281,75 +170,60 @@ config DELTA_NUM_EPOCHS
 config DELTA_RESUME_PATH
     string "Resume state path (*_state.pt)"
     default ""
-    help
-      Path to a _state.pt file saved alongside a checkpoint.
-      Restores the full estimator state: numerator accumulator,
-      total_T, visited mask, and step counter. The loop resumes
-      from the next step after the checkpoint.
-      Resume state is exact for estimator accumulators.
-      Model-class outputs (raw/ffn/cluster validation) follow the
-      current config from the resume point onward.
 
 config DELTA_Q_ENABLE
     bool "Compute Q/tau bias estimator"
     default y
-    help
-      The standard bias estimator: accumulates (1/M)*sum(r_m) per
-      (context, token) and scales by 1/tau.  Enabled by default.
-      At least one of DELTA_Q_ENABLE and DELTA_LOGZ_ENABLE must be set.
 
 config DELTA_LOGZ_ENABLE
     bool "Compute direct logZ bias estimator"
     default n
-    help
-      When enabled, the learn-deltas script computes a logZ bias
-      estimator.  For each (context, token) and M continuations with
-      rewards r_1..r_M, it accumulates log((1/M)*sum(exp(r_m/tau))).
-      Can be enabled alongside or instead of DELTA_Q_ENABLE.
-      At least one of DELTA_Q_ENABLE and DELTA_LOGZ_ENABLE must be set.
-      This option reuses the same continuations, reward mode, and tau
-      already configured; no extra rollouts are needed.
+
+config DELTA_L2_COEF
+    string "Shared L2 regularization coefficient"
+    default "0.0"
+
+config VAL_NUM_CHECKPOINTS
+    int "Total number of checkpoints during training"
+    default 5
+
+config VAL_CURVE_ENABLE
+    bool "Enable validation during training"
+    default y
+
+config VAL_SAVE_BEST
+    bool "Save best checkpoint"
+    default y
+    depends on VAL_CURVE_ENABLE
+
+config VAL_KEEP_LAST
+    int "Keep last N checkpoints (0 = all)"
+    default 0
+    depends on VAL_CURVE_ENABLE
 
 endmenu
 
-menu "reinforce-deltas"
-    depends on REINFORCE_DELTAS
+menu "reinforce-deltas target config"
+    depends on DESIGNATION_REINFORCE_DELTAS
 
 config REINFORCE_NUM_TRAJECTORIES
-    int "N: trajectories per prompt"
+    int "N trajectories per prompt"
     default 4
-    help
-      Number of sampled trajectories per prompt.
 
 config REINFORCE_LR
-    string "Learning rate (eta)"
+    string "Learning rate"
     default "0.001"
-    help
-      Gradient-ascent step size.
-
-config DELTA_L2_COEF
-    string "Shared L2 regularization coefficient (0 = disabled)"
-    default "0.0"
-    help
-      Shared L2 coefficient used by reinforce-deltas and learn-deltas.
-      Definitions by model class:
-        raw:       sum_i delta_i^2
-        cluster:   sum_k |C_k| * beta_k^2
-        ffn:       sum_i FFN(embed_i)^2
-      Use 0.0 to disable regularization.
 
 config REINFORCE_BATCH_SIZE
-    int "B: prompt batch size"
+    int "Prompt batch size"
     default 1
-    help
-      Number of prompts per gradient step.
 
 config REINFORCE_NUM_EPOCHS
     int "Number of training epochs"
     default 1
 
 config REINFORCE_MAX_GEN_TOKENS
-    int "Max generated tokens per trajectory"
+    int "Max generated tokens"
     default 256
 
 config REINFORCE_TEMPERATURE
@@ -371,9 +245,6 @@ config REINFORCE_SEED
 config REINFORCE_DELTAS_INIT
     string "Delta initialization"
     default "zeros"
-    help
-      How to initialize the REINFORCE delta vector:
-      "zeros", "from_file", or "random_small_init".
 
 config REINFORCE_PLOT_ENABLE
     bool "Enable training plots"
@@ -389,51 +260,52 @@ config REINFORCE_PDFLATEX_BIN
     default "pdflatex"
     depends on REINFORCE_PLOT_ENABLE
 
-endmenu
+config DELTA_RESUME_PATH
+    string "Resume state path (*_state.pt)"
+    default ""
+
+config VAL_NUM_CHECKPOINTS
+    int "Total number of checkpoints during training"
+    default 5
+
+config VAL_CURVE_ENABLE
+    bool "Enable validation during training"
+    default y
+
+config VAL_SAVE_BEST
+    bool "Save best checkpoint"
+    default y
+    depends on VAL_CURVE_ENABLE
+
+config VAL_KEEP_LAST
+    int "Keep last N checkpoints (0 = all)"
+    default 0
+    depends on VAL_CURVE_ENABLE
 
 endmenu
 
-menu "Deltas Model Class"
+menu "Model class options"
+    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_EVAL_CLOSED_FORM_CP || DESIGNATION_EVAL_REINFORCE_CP
 
 config RAW_VECTOR_ENABLE
     bool "Raw vector (per-token delta)"
     default y
-    help
-      Each vocabulary token gets its own independent delta parameter.
-      This is the base model class and is typically always enabled.
-      Disabling it means only FFN and/or cluster-tied deltas are
-      computed and validated (the raw per-token accumulator still runs
-      internally since FFN and cluster both derive from it, but raw
-      deltas will not be checkpointed or validated on their own).
 
 menu "FFN (PCA + FFN)"
 
 config ENCODER_ENABLE
-    bool "Enable FFN (PCA + FFN)"
+    bool "Enable FFN"
     default n
-    help
-      Train a PCA+FFN at each checkpoint to predict deltas from
-      token embeddings. Adds FFN-delta validation alongside raw deltas.
-
-config ENCODER_USE_MODEL_EMBEDDINGS
-    bool "Extract embeddings from target LLM"
-    default y
-    depends on ENCODER_ENABLE
 
 config ENCODER_PCA_ENABLE
-    bool "Enable PCA dimensionality reduction"
+    bool "Enable PCA"
     default y
     depends on ENCODER_ENABLE
-    help
-      If enabled, token embeddings are PCA-reduced before the FFN.
-      If disabled, the FFN receives raw embeddings.
 
 config ENCODER_PCA_DIM
-    int "PCA target dimension (k)"
+    int "PCA target dimension"
     default 128
     depends on ENCODER_PCA_ENABLE
-    help
-      Number of principal components to keep.
 
 config ENCODER_PCA_WHITEN
     bool "Whiten PCA output"
@@ -449,15 +321,11 @@ config ENCODER_FFN_HIDDEN_DIMS
     string "FFN hidden dimensions"
     default "256,64"
     depends on ENCODER_ENABLE
-    help
-      Comma-separated hidden layer sizes, e.g. "256,64".
 
 config ENCODER_FFN_ACTIVATION
     string "FFN activation"
     default "ReLU"
     depends on ENCODER_ENABLE
-    help
-      Activation function name, e.g. ReLU, GELU, SiLU.
 
 config ENCODER_FFN_DROPOUT
     string "FFN dropout"
@@ -475,12 +343,9 @@ config ENCODER_OPTIMIZER
     depends on ENCODER_ENABLE
 
 config ENCODER_LR
-    string "Learning rate (learn-deltas only)"
+    string "Learning rate"
     default "0.001"
-    depends on ENCODER_ENABLE && LEARN_DELTAS
-    help
-      FFN learning rate for learn-deltas (post-hoc MSE training).
-      In REINFORCE mode the FFN optimizer uses REINFORCE_LR instead.
+    depends on ENCODER_ENABLE
 
 config ENCODER_WEIGHT_DECAY
     string "Weight decay"
@@ -488,64 +353,37 @@ config ENCODER_WEIGHT_DECAY
     depends on ENCODER_ENABLE
 
 config ENCODER_CONVERGENCE_THRESHOLD
-    string "Convergence threshold for FFN training"
+    string "Convergence threshold"
     default "1e-6"
-    depends on ENCODER_ENABLE && LEARN_DELTAS
-    help
-      Stop FFN training at each checkpoint when MSE loss drops
-      below this threshold.
+    depends on ENCODER_ENABLE
 
 config ENCODER_MAX_EPOCHS
-    int "Max FFN training epochs per checkpoint"
+    int "Max FFN training epochs"
     default 1000
-    depends on ENCODER_ENABLE && LEARN_DELTAS
-    help
-      Safety cap on FFN training iterations at each checkpoint.
+    depends on ENCODER_ENABLE
 
 config ENCODER_GRAD_CLIP_NORM
-    string "Gradient clip norm for FFN (0 = disabled)"
+    string "Gradient clip norm (0 = disabled)"
     default "1.0"
     depends on ENCODER_ENABLE
-    help
-      Max norm for gradient clipping on FFN parameters during
-      REINFORCE training. Prevents parameter divergence.
-      Set to 0 to disable.
 
 endmenu
 
-menu "Cluster-tied vector (beta[K])"
+menu "Cluster-tied vector"
 
 config CLUSTER_TIED
     bool "Enable cluster-tied vector"
     default n
-    help
-      Also aggregate the raw per-token estimates into one parameter
-      per cluster. Used by both learn-deltas and reinforce-deltas.
-      Requires a precomputed token_to_cluster.npy from make build-clusters.
 
 config CLUSTER_MAP_PATH
     string "Path to token_to_cluster.npy"
     default ""
     depends on CLUSTER_TIED
-    help
-      Path to the .npy file mapping token_id -> cluster_id.
-      Produced by make build-clusters.
-
-config CLUSTER_EMBEDDING_MODEL
-    string "Embedding model for clustering"
-    default "sentence-transformers/all-mpnet-base-v2"
-    depends on CLUSTER_TIED
-    help
-      Sentence-transformers model used to embed whitespace-split strings
-      and tokenizer tokens for KMeans clustering.
 
 config CLUSTER_K
-    int "Number of clusters (K)"
+    int "Number of clusters"
     default 256
     depends on CLUSTER_TIED
-    help
-      Number of KMeans clusters. Each cluster gets one shared bias
-      parameter in cluster-tied training.
 
 config CLUSTER_SEED
     int "Random seed for KMeans"
@@ -553,160 +391,116 @@ config CLUSTER_SEED
     depends on CLUSTER_TIED
 
 config CLUSTER_NORMALIZE
-    bool "L2-normalize embeddings before KMeans"
+    bool "L2-normalize embeddings"
     default y
     depends on CLUSTER_TIED
-    help
-      Normalize embedding vectors to unit length before running KMeans.
+
+endmenu
+
+endmenu
+
+menu "build-clusters target config"
+    depends on DESIGNATION_BUILD_CLUSTERS
+
+config CLUSTER_EMBEDDING_MODEL
+    string "Embedding model for clustering"
+    default "sentence-transformers/all-mpnet-base-v2"
 
 config CLUSTER_GEN_BATCH_SIZE
     int "Batch size for answer generation"
     default 8
-    depends on CLUSTER_TIED
 
 config CLUSTER_EMBED_BATCH_SIZE
     int "Batch size for embedding"
     default 256
-    depends on CLUSTER_TIED
 
 config CLUSTER_MAX_SAMPLES
     int "Max cluster problems (0 = all)"
     default 0
-    depends on CLUSTER_TIED
-    help
-      Limit the number of cluster-set problems to generate answers for.
-      0 means use all problems in the cluster subset.
 
 config CLUSTER_OUTPUT_DIR
-    string "Cluster output directory (empty = OUTPUT_DIR/clusters)"
+    string "Cluster output directory"
     default ""
-    depends on CLUSTER_TIED
-    help
-      Directory where make build-clusters writes its artifacts
-      (token_to_cluster.npy, kmeans_model.pkl, etc.).
-      Each run creates a timestamped subdirectory under this path.
-      Leave empty to default to <OUTPUT_DIR>/clusters.
 
 endmenu
 
-menu "LLM Vocab KMeans Builder"
+menu "build-vocab-clusters target config"
+    depends on DESIGNATION_BUILD_VOCAB_CLUSTERS
 
 config CLUSTER_VOCAB_OUTPUT_DIR
-    string "Vocab-cluster output directory (empty = OUTPUT_DIR/clusters_vocab)"
+    string "Vocab-cluster output directory"
     default ""
-    help
-      Directory where make build-vocab-clusters writes artifacts.
-      Each run creates a timestamped subdirectory (clusters_YYYYMMDDTHHMMSS).
-      Leave empty to default to <OUTPUT_DIR>/clusters_vocab.
 
 config CLUSTER_VOCAB_EMBED_SOURCE
-    string "Embedding source (input_embedding | lm_head | tied_weights)"
+    string "Embedding source"
     default "input_embedding"
-    help
-      Which LLM weight matrix to treat as token embeddings.
 
 choice
     prompt "Vocab-cluster KMeans backend"
     default CLUSTER_VOCAB_BACKEND_SKLEARN
-    help
-      Select implementation backend for KMeans in build-vocab-clusters.
 
 config CLUSTER_VOCAB_BACKEND_SKLEARN
     bool "sklearn (CPU)"
-    help
-      Use scikit-learn KMeans and metric computation on CPU.
 
 config CLUSTER_VOCAB_BACKEND_CUML
     bool "cuml (GPU)"
-    help
-      Use RAPIDS cuML KMeans on GPU. Supports multi-GPU K-sweep by
-      dispatching K values across worker processes pinned to GPU ids.
 
 endchoice
 
 config CLUSTER_VOCAB_GPU_IDS
-    string "GPU ids for cuML workers (comma-separated)"
+    string "GPU ids for cuML workers"
     default "0,1,2,3"
     depends on CLUSTER_VOCAB_BACKEND_CUML
-    help
-      GPU ordinals used by build-vocab-clusters in cuML mode.
-      Example: "0,1,2,3" to use four GPUs.
 
 config CLUSTER_VOCAB_WORKERS
-    int "Worker process count (0 = number of GPU ids)"
+    int "Worker process count"
     default 0
     depends on CLUSTER_VOCAB_BACKEND_CUML
-    help
-      Number of worker processes in cuML mode. Each worker runs one KMeans
-      fit at a time on one assigned GPU. 0 means one worker per GPU id.
 
 config CLUSTER_VOCAB_USE_GPU_METRICS
-    bool "Compute metrics on GPU (experimental)"
+    bool "Compute metrics on GPU"
     default n
     depends on CLUSTER_VOCAB_BACKEND_CUML
-    help
-      When enabled, silhouette and Calinski-Harabasz are computed with cuML.
-      If disabled, labels are moved to CPU and sklearn metrics are used.
 
 config CLUSTER_VOCAB_MODEL_DEVICE_MAP
-    string "HF model device_map override (empty = use DEVICE)"
+    string "HF model device_map override"
     default ""
-    help
-      Optional override passed to transformers `device_map` when loading
-      the source model to extract embeddings. Use "auto" to shard model
-      loading across multiple GPUs on large checkpoints.
 
 config CLUSTER_VOCAB_K
-    int "Single-K fallback (used when K list/range is not set)"
+    int "Single-K fallback"
     default 256
-    help
-      Number of clusters for a single KMeans run.
 
 config CLUSTER_VOCAB_K_LIST
-    string "K list (comma-separated, e.g. 64,128,256)"
+    string "K list (comma-separated)"
     default ""
-    help
-      Optional explicit list of K values for K sweep mode.
-      Takes precedence over K range fields when non-empty.
 
 config CLUSTER_VOCAB_K_MIN
-    int "K range minimum (used when K list is empty)"
+    int "K range minimum"
     default 0
-    help
-      Minimum K for sweep mode. Set to 0 to disable range mode.
 
 config CLUSTER_VOCAB_K_MAX
-    int "K range maximum (inclusive)"
+    int "K range maximum"
     default 0
-    help
-      Maximum K for sweep mode. Ignored when K list is provided.
 
 config CLUSTER_VOCAB_K_STEP
     int "K range step"
     default 32
-    help
-      Step size for K sweep range mode.
 
 config CLUSTER_VOCAB_CHOSEN_K
     int "Override chosen K after sweep (0 = auto)"
     default 0
-    help
-      If >0, use this K as the final output map when that K was evaluated.
-      If 0, auto-select by best silhouette score (tie-breakers apply).
 
 config CLUSTER_VOCAB_SEED
-    int "Random seed for KMeans"
+    int "Random seed"
     default 42
 
 config CLUSTER_VOCAB_NORMALIZE
-    bool "L2-normalize embeddings before KMeans"
+    bool "L2-normalize embeddings"
     default y
 
 config CLUSTER_VOCAB_PCA_ENABLE
     bool "Enable PCA before KMeans"
     default n
-    help
-      Optional dimensionality reduction before clustering for speed.
 
 config CLUSTER_VOCAB_PCA_DIM
     int "PCA dimension"
@@ -721,223 +515,252 @@ config CLUSTER_VOCAB_PCA_WHITEN
 config CLUSTER_VOCAB_PLOT_ENABLE
     bool "Create K-sweep metric plot"
     default y
-    help
-      Save metric-vs-K plots for WCSS, Silhouette, and Calinski-Harabasz.
 
 config CLUSTER_VOCAB_METRIC_WCSS
     bool "Compute WCSS metric"
     default y
-    help
-      Include WCSS (within-cluster sum of squares) in sweep artifacts.
-      WCSS tends to decrease as K grows and is best used with other metrics.
 
 config CLUSTER_VOCAB_METRIC_SILHOUETTE
     bool "Compute Silhouette metric"
     default y
-    help
-      Include Silhouette score in sweep artifacts and auto-K selection.
 
 config CLUSTER_VOCAB_METRIC_CALINSKI_HARABASZ
     bool "Compute Calinski-Harabasz metric"
     default y
-    help
-      Include Calinski-Harabasz score in sweep artifacts and auto-K selection.
 
 config CLUSTER_VOCAB_METRIC_SAMPLE_SIZE
-    int "Silhouette sample size (0 = use all embeddings)"
+    int "Silhouette sample size (0 = all)"
     default 10000
-    help
-      Silhouette computation can be expensive on very large vocabularies.
-      Use this many sampled tokens for silhouette scoring in K-sweep mode.
-      0 means evaluate on all tokens.
 
 endmenu
-config DELTA_MEAN_ZERO
-    bool "Enforce mean-zero deltas (reparameterization)"
-    default n
-    help
-      When enabled, the effective delta bias vector is centered
-      (mean subtracted) in the forward/materialization path.
-      Stored parameters remain unconstrained; only the bias
-      vector actually applied to logits is mean-zero.
 
-config RESUME_RUN_DIR
-    string "Resume into existing run directory"
+menu "eval-closed-form-cp target config"
+    depends on DESIGNATION_EVAL_CLOSED_FORM_CP
+
+config EVAL_CF_CHECKPOINT_PATH
+    string "Checkpoint path (.pt/.npy/.safetensors)"
     default ""
-    help
-      Path to an existing timestamped run directory to resume into.
-      When set, the script reuses that directory for logs, checkpoints,
-      and plots instead of creating a new one. The latest state
-      checkpoint is auto-discovered. Leave empty for a fresh run.
-      If no state checkpoint is found, resume fails fast.
-      FFN checkpoints are warm-started only when architecture/config
-      matches the current run; otherwise FFN is reinitialized.
+
+config EVAL_CF_SPLIT
+    string "Validation split"
+    default "valid"
+
+config EVAL_CF_HEAD_Q
+    bool "Evaluate Q head"
+    default y
+
+config EVAL_CF_HEAD_LOGZ
+    bool "Evaluate log(z) head"
+    default n
+
+config EVAL_CF_MODE_RAW
+    bool "Evaluate raw mode"
+    default y
+
+config EVAL_CF_MODE_CLUSTER
+    bool "Evaluate cluster mode"
+    default n
+
+config EVAL_CF_CLUSTER_MAP_PATH
+    string "Cluster map path"
+    default ""
+    depends on EVAL_CF_MODE_CLUSTER
+
+config EVAL_CF_MODE_FFN
+    bool "Evaluate FFN mode"
+    default n
+
+config EVAL_CF_FFN_VAL_INTERVAL
+    int "FFN validation interval (epochs)"
+    default 50
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_MAX_EPOCHS
+    int "FFN max epochs"
+    default 1000
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_CONVERGENCE_THRESHOLD
+    string "FFN convergence threshold"
+    default "1e-6"
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_HIDDEN_DIMS
+    string "FFN hidden dims"
+    default "256,64"
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_ACTIVATION
+    string "FFN activation"
+    default "ReLU"
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_DROPOUT
+    string "FFN dropout"
+    default "0.0"
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_USE_LAYERNORM
+    bool "Use LayerNorm in FFN"
+    default n
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_OPTIMIZER
+    string "FFN optimizer"
+    default "Adam"
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_LR
+    string "FFN learning rate"
+    default "0.001"
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_WEIGHT_DECAY
+    string "FFN weight decay"
+    default "0.0"
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_PCA_ENABLE
+    bool "Enable PCA for FFN"
+    default y
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_PCA_DIM
+    int "PCA dimension"
+    default 128
+    depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_PCA_ENABLE
+
+config EVAL_CF_FFN_PCA_WHITEN
+    bool "PCA whiten"
+    default n
+    depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_PCA_ENABLE
+
+config EVAL_CF_FFN_PCA_RANDOM_STATE
+    int "PCA random state"
+    default 42
+    depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_PCA_ENABLE
+
 endmenu
 
-menu "Validation & Checkpoints"
+menu "eval-reinforce-cp target config"
+    depends on DESIGNATION_EVAL_REINFORCE_CP
 
-config VAL_NUM_CHECKPOINTS
-    int "Total number of checkpoints to save during training"
-    default 5
-    help
-      The total number of periodic checkpoints (and optional validation
-      evaluations) to produce during a training run.  The system computes
-      the upper bound on total reward evaluations from the training config
-      and distributes checkpoints evenly across that range.  The final
-      checkpoint is always included.  Set to 0 to disable periodic
-      checkpointing (only checkpoint_final.pt is saved).
-
-config VAL_CURVE_ENABLE
-    bool "Enable validation evaluation during learning"
-    default y
-    help
-      Evaluate on the validation subset from the YAML file every
-      time a periodic checkpoint is saved. Plots a learning curve
-      (TeX + PDF) and uses the result to decide which checkpoint
-      is "best".
-
-config VAL_SAVE_BEST
-    bool "Save best checkpoint (by validation correctness)"
-    default y
-    depends on VAL_CURVE_ENABLE
-    help
-      After each validation evaluation, if the current checkpoint
-      has the highest val_correctness seen so far, save it as
-      checkpoint_best.pt in the run's checkpoint directory.
-
-config VAL_KEEP_LAST
-    int "Keep last N checkpoints (0 = all)"
-    default 0
-    depends on VAL_CURVE_ENABLE
-    help
-      Prune periodic checkpoints, keeping only the most recent N.
-      Set to 0 to keep all. checkpoint_best.pt and
-      checkpoint_final.pt are never pruned.
-
-config CP_EVAL_ENABLE
-    bool "Enable post-training checkpoint evaluation"
-    default y
-    help
-      Run make eval-cp to evaluate all discovered checkpoints on
-      the validation subset using lm_eval.
-
-config CP_EVAL_TASK
-    string "Checkpoint eval task"
-    default "minerva_math"
-    depends on CP_EVAL_ENABLE
-
-config CP_EVAL_SPLIT
-    string "Checkpoint eval dataset split"
-    default "test"
-    depends on CP_EVAL_ENABLE
-
-config CP_EVAL_BATCH_SIZE
-    int "Checkpoint eval batch size"
-    default 1
-    depends on CP_EVAL_ENABLE
-
-config CP_EVAL_LOG_SAMPLES
-    bool "Checkpoint eval log samples"
-    default y
-    depends on CP_EVAL_ENABLE
-
-config CP_EVAL_CHECKPOINT_ROOT
-    string "Checkpoint root directory"
-    default "delta/outputs"
-    depends on CP_EVAL_ENABLE
-
-config CP_EVAL_GLOB
-    string "Checkpoint glob pattern"
-    default "checkpoint_evals_*"
-    depends on CP_EVAL_ENABLE
-
-config CP_EVAL_RUN_DIR
-    string "Optional run directory override for eval-cp-logz"
+config EVAL_RF_CHECKPOINT_PATHS
+    string "Comma-separated checkpoint paths"
     default ""
-    depends on CP_EVAL_ENABLE
-    help
-      Optional absolute/relative path to a completed run directory
-      containing a checkpoints/ folder (for example:
-      corr_len_deltas/outputs/learn_deltas_corr_len/20260405T144928).
-      When set, checkpoint discovery uses <run_dir>/checkpoints.
 
-config CP_EVAL_LOGZ_ONLY
-    bool "Evaluate from stored checkpoint delta_logz only"
-    default n
-    depends on CP_EVAL_ENABLE
-    help
-      Use delta_logz tensors stored in checkpoint .pt files without
-      recomputing logZ rollouts.
+config EVAL_RF_SPLIT
+    string "Validation split"
+    default "valid"
 
-config CP_EVAL_LOGZ_HEAD_RAW
-    bool "Include raw logZ head in checkpoint eval"
+config EVAL_RF_MODE_RAW
+    bool "Evaluate raw mode"
     default y
-    depends on CP_EVAL_ENABLE && CP_EVAL_LOGZ_ONLY
 
-config CP_EVAL_LOGZ_HEAD_FFN
-    bool "Include FFN(logZ) head in checkpoint eval"
+config EVAL_RF_MODE_CLUSTER
+    bool "Evaluate cluster mode"
     default n
-    depends on CP_EVAL_ENABLE && CP_EVAL_LOGZ_ONLY
 
-config CP_EVAL_LOGZ_HEAD_CLUSTER
-    bool "Include cluster(logZ) head in checkpoint eval"
+config EVAL_RF_CLUSTER_MAP_PATH
+    string "Cluster map path"
+    default ""
+    depends on EVAL_RF_MODE_CLUSTER
+
+config EVAL_RF_MODE_FFN
+    bool "Evaluate FFN mode"
     default n
-    depends on CP_EVAL_ENABLE && CP_EVAL_LOGZ_ONLY
 
-config CP_EVAL_LOGZ_FFN_MODE
-    string "FFN(logZ) fit mode for checkpoint eval (scratch|warmstart)"
+config EVAL_RF_FFN_REQUIRE_COMPAT
+    bool "Require FFN compatibility with checkpoint"
+    default y
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_MODE
+    string "FFN fit mode (scratch|warmstart)"
     default "scratch"
-    depends on CP_EVAL_ENABLE && CP_EVAL_LOGZ_ONLY && CP_EVAL_LOGZ_HEAD_FFN
-    help
-      scratch: reinitialize FFN for each checkpoint.
-      warmstart: carry FFN weights checkpoint-to-checkpoint.
+    depends on EVAL_RF_MODE_FFN
 
-endmenu
+config EVAL_RF_FFN_MAX_EPOCHS
+    int "FFN max epochs"
+    default 1000
+    depends on EVAL_RF_MODE_FFN
 
-menu "Test Evaluation"
+config EVAL_RF_FFN_CONVERGENCE_THRESHOLD
+    string "FFN convergence threshold"
+    default "1e-6"
+    depends on EVAL_RF_MODE_FFN
 
-config TEST_ENABLE
-    bool "Enable test evaluation"
+config EVAL_RF_FFN_HIDDEN_DIMS
+    string "FFN hidden dims"
+    default "256,64"
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_ACTIVATION
+    string "FFN activation"
+    default "ReLU"
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_DROPOUT
+    string "FFN dropout"
+    default "0.0"
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_USE_LAYERNORM
+    bool "Use LayerNorm in FFN"
+    default n
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_OPTIMIZER
+    string "FFN optimizer"
+    default "Adam"
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_LR
+    string "FFN learning rate"
+    default "0.001"
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_WEIGHT_DECAY
+    string "FFN weight decay"
+    default "0.0"
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_PCA_ENABLE
+    bool "Enable PCA for FFN"
+    default y
+    depends on EVAL_RF_MODE_FFN
+
+config EVAL_RF_FFN_PCA_DIM
+    int "PCA dimension"
+    default 128
+    depends on EVAL_RF_MODE_FFN && EVAL_RF_FFN_PCA_ENABLE
+
+config EVAL_RF_FFN_PCA_WHITEN
+    bool "PCA whiten"
+    default n
+    depends on EVAL_RF_MODE_FFN && EVAL_RF_FFN_PCA_ENABLE
+
+config EVAL_RF_FFN_PCA_RANDOM_STATE
+    int "PCA random state"
+    default 42
+    depends on EVAL_RF_MODE_FFN && EVAL_RF_FFN_PCA_ENABLE
+
+config EVAL_RF_PLOT_ENABLE
+    bool "Enable online plot updates"
     default y
 
-config TEST_TASK
-    string "Task"
-    default "minerva_math"
-    depends on TEST_ENABLE
+config EVAL_RF_PLOT_DIR
+    string "Plot output directory"
+    default "plots"
+    depends on EVAL_RF_PLOT_ENABLE
 
-config TEST_SPLIT
-    string "Dataset split"
-    default "test"
-    depends on TEST_ENABLE
+config EVAL_RF_PDFLATEX_BIN
+    string "pdflatex binary path"
+    default "pdflatex"
+    depends on EVAL_RF_PLOT_ENABLE
 
-config TEST_BATCH_SIZE
-    int "Batch size"
-    default 1
-    depends on TEST_ENABLE
-
-config TEST_LOG_SAMPLES
-    bool "Log samples"
+config EVAL_RF_LOG_SAMPLES
+    bool "Log validation predictions"
     default y
-    depends on TEST_ENABLE
-
-config TEST_BEST_CHECKPOINT_FILE
-    string "Path to best_checkpoint.txt"
-    default ""
-    depends on TEST_ENABLE
-    help
-      Path to the best_checkpoint.txt produced by make eval-cp.
-
-config TEST_EXPLICIT_CHECKPOINT_PATH
-    string "Explicit checkpoint path (overrides best_checkpoint.txt)"
-    default ""
-    depends on TEST_ENABLE
-
-config TEST_INDICES
-    string "Test indices (comma-separated, 0-based)"
-    default "2,5,8,13,21"
-    depends on TEST_ENABLE
-    help
-      Comma-separated 0-based indices into the deterministic
-      dataset manifest. These define the test subset.
 
 endmenu

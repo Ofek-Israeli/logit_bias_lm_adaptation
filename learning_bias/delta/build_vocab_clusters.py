@@ -44,6 +44,7 @@ from config_loader import (
     get_int_list,
     get_str,
     load_config,
+    require_designation,
 )
 from pca_embeddings import extract_embeddings, fit_pca, l2_normalize_rows, reduce_embeddings
 
@@ -481,6 +482,7 @@ def _format_metric_log_line(scores: dict[str, float], enabled_metrics: list[str]
 
 def main() -> None:
     cfg = load_config()
+    require_designation(cfg, "build-vocab-clusters")
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
