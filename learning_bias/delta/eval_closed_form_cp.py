@@ -286,7 +286,12 @@ def main() -> None:
         },
     )
 
-    entry: dict[str, object] = {"checkpoint": str(cp), "step": int(ckpt.get("step", 0))}
+    checkpoint_step = int(ckpt.get("step", 0))
+    entry: dict[str, object] = {
+        "checkpoint": str(cp),
+        "step": checkpoint_step,
+        "cumulative_reward_evals": checkpoint_step,
+    }
 
     eval_calls = 0
 
@@ -337,8 +342,8 @@ def main() -> None:
     cluster_map = None
     k_clusters = 0
     initial_plot_row: dict[str, object] = {
-        "step": int(ckpt.get("step", 0)),
-        "cumulative_reward_evals": int(ckpt.get("step", 0)),
+        "step": checkpoint_step,
+        "cumulative_reward_evals": checkpoint_step,
         "checkpoint": str(cp),
     }
     baseline_metrics: dict[str, float] | None = None

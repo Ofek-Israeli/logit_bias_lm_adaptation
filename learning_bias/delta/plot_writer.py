@@ -191,10 +191,10 @@ class PlotWriter:
         for metric in CORE_METRICS:
             if metric not in df.columns:
                 continue
+            sub = df[[x_col, metric]].dropna()
             coords = " ".join(
                 f"({int(row[x_col])},{row[metric]:.6f})"
-                for _, row in df.iterrows()
-                if pd.notna(row.get(metric))
+                for _, row in sub.iterrows()
             )
             plots.append(SINGLE_PLOT_TEMPLATE.format(
                 title=_tex_escape(_display_name(metric)),
