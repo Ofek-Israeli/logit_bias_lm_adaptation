@@ -550,6 +550,10 @@ config EVAL_CF_SPLIT
     string "Validation split"
     default "valid"
 
+config EVAL_CF_EVAL_CHECKPOINT_ZERO
+    bool "Evaluate checkpoint-0 baseline (delta=0)"
+    default y
+
 config EVAL_CF_HEAD_Q
     bool "Evaluate Q head"
     default y
@@ -580,14 +584,19 @@ config EVAL_CF_FFN_VAL_INTERVAL
     default 50
     depends on EVAL_CF_MODE_FFN
 
-config EVAL_CF_FFN_MAX_EPOCHS
-    int "FFN max epochs"
+config EVAL_CF_FFN_NUM_EPOCHS
+    int "FFN exact training epochs before evaluation"
     default 1000
     depends on EVAL_CF_MODE_FFN
 
 config EVAL_CF_FFN_CONVERGENCE_THRESHOLD
-    string "FFN convergence threshold"
+    string
     default "1e-6"
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_MAX_EPOCHS
+    int
+    default 1000
     depends on EVAL_CF_MODE_FFN
 
 config EVAL_CF_FFN_HIDDEN_DIMS

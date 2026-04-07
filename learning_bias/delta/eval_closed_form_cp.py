@@ -105,24 +105,20 @@ def _build_ffn_from_cfg(cfg: dict[str, str], prefix: str, input_dim: int, device
     return ffn, opt, cfg_view
 
 
-def _fit_ffn_with_intervals(
+def _fit_ffn_exact_epochs(
     *,
     ffn,
     optimizer,
     reduced_t: torch.Tensor,
     targets_t: torch.Tensor,
-    max_epochs: int,
-    threshold: float,
-    interval: int,
+    num_epochs: int,
     delta_l2_coef: float,
-    eval_cb,
 ):
-    rows: list[dict] = []
     ffn.train()
     final_total_loss = float("inf")
     final_mse_loss = float("inf")
     final_l2_loss = 0.0
-    for epoch in range(1, max_epochs + 1):
+    for _ in range(1, num_epochs + 1):
         pred = ffn(reduced_t).squeeze(-1)
         mse_loss = torch.mean((pred - targets_t) ** 2)
         l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
@@ -134,20 +130,7 @@ def _fit_ffn_with_intervals(
         final_mse_loss = float(mse_loss.item())
         final_l2_loss = float(l2_loss.item())
 
-        if interval > 0 and (epoch % interval == 0 or final_total_loss < threshold or epoch == max_epochs):
-            rows.append(
-                eval_cb(
-                    epoch=epoch,
-                    total_loss=final_total_loss,
-                    mse_loss=final_mse_loss,
-                    l2_loss=final_l2_loss,
-                )
-            )
-
-        if final_total_loss < threshold:
-            break
-
-    return final_total_loss, final_mse_loss, final_l2_loss, rows
+    return final_total_loss, final_mse_loss, final_l2_loss
 
 
 def main() -> None:
@@ -174,6 +157,7 @@ def main() -> None:
     mode_raw = get_bool(cfg, "EVAL_CF_MODE_RAW", True)
     mode_cluster = get_bool(cfg, "EVAL_CF_MODE_CLUSTER", False)
     mode_ffn = get_bool(cfg, "EVAL_CF_MODE_FFN", False)
+    eval_checkpoint_zero = get_bool(cfg, "EVAL_CF_EVAL_CHECKPOINT_ZERO", True)
     if not (mode_raw or mode_cluster or mode_ffn):
         raise ValueError("Enable at least one mode: raw/cluster/ffn")
 
@@ -294,6 +278,7 @@ def main() -> None:
             "split": split,
             "heads": list(head_vectors.keys()),
             "modes": {"raw": mode_raw, "cluster": mode_cluster, "ffn": mode_ffn},
+            "eval_checkpoint_zero": eval_checkpoint_zero,
             "model_name": model_name,
             "reward_mode": reward_mode,
             "ffn_delta_l2_coef": eval_cf_ffn_delta_l2_coef,
@@ -356,18 +341,23 @@ def main() -> None:
         "cumulative_reward_evals": int(ckpt.get("step", 0)),
         "checkpoint": str(cp),
     }
-    zero_bias = torch.zeros(tokenizer.vocab_size, dtype=torch.float32)
-    baseline_metrics = _eval_bias(zero_bias, label="baseline/checkpoint_0")
-    baseline_row: dict[str, object] = {
-        "step": 0,
-        "cumulative_reward_evals": 0,
-        "checkpoint": 0,
-        "tag": "checkpoint_0_baseline",
-        "val_correctness": baseline_metrics["val_correctness"],
-        "val_mean_reward": baseline_metrics["val_mean_reward"],
-        "val_mean_gen_length": baseline_metrics["val_mean_gen_length"],
-        "val_num_correct": baseline_metrics["val_num_correct"],
-    }
+    baseline_metrics: dict[str, float] | None = None
+    baseline_row: dict[str, object] | None = None
+    if eval_checkpoint_zero:
+        zero_bias = torch.zeros(tokenizer.vocab_size, dtype=torch.float32)
+        baseline_metrics = _eval_bias(zero_bias, label="baseline/checkpoint_0")
+        baseline_row = {
+            "step": 0,
+            "cumulative_reward_evals": 0,
+            "checkpoint": 0,
+            "tag": "checkpoint_0_baseline",
+            "val_correctness": baseline_metrics["val_correctness"],
+            "val_mean_reward": baseline_metrics["val_mean_reward"],
+            "val_mean_gen_length": baseline_metrics["val_mean_gen_length"],
+            "val_num_correct": baseline_metrics["val_num_correct"],
+        }
+    else:
+        log.info("Skipping checkpoint-0 baseline evaluation (EVAL_CF_EVAL_CHECKPOINT_ZERO=n)")
     if mode_cluster:
         cluster_map_path = get_str(cfg, "EVAL_CF_CLUSTER_MAP_PATH", "")
         if not cluster_map_path or not Path(cluster_map_path).exists():
@@ -393,9 +383,10 @@ def main() -> None:
             initial_plot_row[k_corr] = metrics["val_correctness"]
             initial_plot_row[k_reward] = metrics["val_mean_reward"]
             initial_plot_row[k_len] = metrics["val_mean_gen_length"]
-            baseline_row[k_corr] = baseline_metrics["val_correctness"]
-            baseline_row[k_reward] = baseline_metrics["val_mean_reward"]
-            baseline_row[k_len] = baseline_metrics["val_mean_gen_length"]
+            if baseline_row is not None and baseline_metrics is not None:
+                baseline_row[k_corr] = baseline_metrics["val_correctness"]
+                baseline_row[k_reward] = baseline_metrics["val_mean_reward"]
+                baseline_row[k_len] = baseline_metrics["val_mean_gen_length"]
 
     if mode_cluster and cluster_map is not None:
         log.info("Evaluating CLUSTER mode")
@@ -412,26 +403,29 @@ def main() -> None:
             initial_plot_row[k_corr] = metrics["val_correctness"]
             initial_plot_row[k_reward] = metrics["val_mean_reward"]
             initial_plot_row[k_len] = metrics["val_mean_gen_length"]
-            baseline_row[k_corr] = baseline_metrics["val_correctness"]
-            baseline_row[k_reward] = baseline_metrics["val_mean_reward"]
-            baseline_row[k_len] = baseline_metrics["val_mean_gen_length"]
+            if baseline_row is not None and baseline_metrics is not None:
+                baseline_row[k_corr] = baseline_metrics["val_correctness"]
+                baseline_row[k_reward] = baseline_metrics["val_mean_reward"]
+                baseline_row[k_len] = baseline_metrics["val_mean_gen_length"]
 
     if mode_ffn:
         for head in head_vectors.keys():
             k_corr, k_reward, k_len = _metric_keys(head, "ffn")
-            baseline_row[k_corr] = baseline_metrics["val_correctness"]
-            baseline_row[k_reward] = baseline_metrics["val_mean_reward"]
-            baseline_row[k_len] = baseline_metrics["val_mean_gen_length"]
+            if baseline_row is not None and baseline_metrics is not None:
+                baseline_row[k_corr] = baseline_metrics["val_correctness"]
+                baseline_row[k_reward] = baseline_metrics["val_mean_reward"]
+                baseline_row[k_len] = baseline_metrics["val_mean_gen_length"]
 
-    metrics_writer.write(baseline_row)
-    metrics_writer._fp.flush()
-    log.info(
-        "Checkpoint 0 baseline: correctness=%.4f (%d/%d)",
-        float(baseline_metrics["val_correctness"]),
-        int(baseline_metrics["val_num_correct"]),
-        int(baseline_metrics["val_total"]),
-    )
-    _update_plot(step=0)
+    if baseline_row is not None and baseline_metrics is not None:
+        metrics_writer.write(baseline_row)
+        metrics_writer._fp.flush()
+        log.info(
+            "Checkpoint 0 baseline: correctness=%.4f (%d/%d)",
+            float(baseline_metrics["val_correctness"]),
+            int(baseline_metrics["val_num_correct"]),
+            int(baseline_metrics["val_total"]),
+        )
+        _update_plot(step=0)
 
     if len(initial_plot_row) > 3:
         metrics_writer.write(initial_plot_row)
@@ -462,75 +456,32 @@ def main() -> None:
         reduced_t = torch.from_numpy(reduced).float().to(ffn_device)
         log.info("FFN features ready: dim=%d device=%s", reduced_t.shape[1], ffn_device)
 
-        interval = get_int(cfg, "EVAL_CF_FFN_VAL_INTERVAL", 50)
-        max_epochs = get_int(cfg, "EVAL_CF_FFN_MAX_EPOCHS", 1000)
-        threshold = get_float(cfg, "EVAL_CF_FFN_CONVERGENCE_THRESHOLD", 1e-6)
+        num_ffn_epochs = get_int(
+            cfg,
+            "EVAL_CF_FFN_NUM_EPOCHS",
+            get_int(cfg, "EVAL_CF_FFN_MAX_EPOCHS", 1000),
+        )
+        if num_ffn_epochs <= 0:
+            raise ValueError(f"EVAL_CF_FFN_NUM_EPOCHS must be > 0, got {num_ffn_epochs}")
         delta_l2_coef = eval_cf_ffn_delta_l2_coef
-        log.info("FFN delta-output L2 coefficient: %g", delta_l2_coef)
+        log.info(
+            "FFN mode: exact epochs=%d, delta-output L2 coefficient=%g",
+            num_ffn_epochs,
+            delta_l2_coef,
+        )
 
         for head, vec in head_vectors.items():
             log.info("Training FFN for head=%s", head)
             ffn, opt, ffn_cfg = _build_ffn_from_cfg(cfg, "EVAL_CF", reduced_t.shape[1], ffn_device)
             targets_t = vec.to(ffn_device)
-
-            interval_path = out_dir / f"ffn_interval_{head}.jsonl"
-            rows: list[dict] = []
-
-            def _eval_cb(epoch: int, total_loss: float, mse_loss: float, l2_loss: float) -> dict:
-                bias = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
-                metrics = _eval_bias(bias, label=f"ffn/{head}/epoch_{epoch}")
-                k_corr, k_reward, k_len = _metric_keys(head, "ffn")
-                plot_row = {
-                    "step": epoch,
-                    "cumulative_reward_evals": epoch,
-                    "checkpoint": str(cp),
-                    "head": head,
-                    "ffn_loss": total_loss,
-                    "ffn_loss_mse": mse_loss,
-                    "ffn_loss_l2": l2_loss,
-                    "ffn_delta_l2_coef": delta_l2_coef,
-                    k_corr: metrics["val_correctness"],
-                    k_reward: metrics["val_mean_reward"],
-                    k_len: metrics["val_mean_gen_length"],
-                }
-                metrics_writer.write(plot_row)
-                metrics_writer._fp.flush()
-                _update_plot(step=epoch)
-                row = {
-                    "head": head,
-                    "epoch": epoch,
-                    "ffn_loss": total_loss,
-                    "ffn_loss_mse": mse_loss,
-                    "ffn_loss_l2": l2_loss,
-                    "ffn_delta_l2_coef": delta_l2_coef,
-                    **metrics,
-                }
-                rows.append(row)
-                log.info(
-                    "FFN interval head=%s epoch=%d loss_total=%.6g mse=%.6g l2=%.6g coef=%g",
-                    head,
-                    epoch,
-                    total_loss,
-                    mse_loss,
-                    l2_loss,
-                    delta_l2_coef,
-                )
-                return row
-
-            final_loss, final_mse_loss, final_l2_loss, _ = _fit_ffn_with_intervals(
+            final_loss, final_mse_loss, final_l2_loss = _fit_ffn_exact_epochs(
                 ffn=ffn,
                 optimizer=opt,
                 reduced_t=reduced_t,
                 targets_t=targets_t,
-                max_epochs=max_epochs,
-                threshold=threshold,
-                interval=interval,
+                num_epochs=num_ffn_epochs,
                 delta_l2_coef=delta_l2_coef,
-                eval_cb=_eval_cb,
             )
-            with jsonlines.open(str(interval_path), mode="w") as w:
-                for r in rows:
-                    w.write(r)
 
             final_bias = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
             final_metrics = _eval_bias(final_bias, label=f"ffn/{head}/final")
