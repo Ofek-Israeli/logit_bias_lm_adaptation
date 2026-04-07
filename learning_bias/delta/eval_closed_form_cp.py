@@ -416,6 +416,13 @@ def main() -> None:
             baseline_row[k_reward] = baseline_metrics["val_mean_reward"]
             baseline_row[k_len] = baseline_metrics["val_mean_gen_length"]
 
+    if mode_ffn:
+        for head in head_vectors.keys():
+            k_corr, k_reward, k_len = _metric_keys(head, "ffn")
+            baseline_row[k_corr] = baseline_metrics["val_correctness"]
+            baseline_row[k_reward] = baseline_metrics["val_mean_reward"]
+            baseline_row[k_len] = baseline_metrics["val_mean_gen_length"]
+
     metrics_writer.write(baseline_row)
     metrics_writer._fp.flush()
     log.info(
@@ -531,10 +538,14 @@ def main() -> None:
             entry[f"encoder_loss_mse_{head}_ffn"] = final_mse_loss
             entry[f"encoder_loss_l2_{head}_ffn"] = final_l2_loss
             entry[f"ffn_delta_l2_coef_{head}"] = delta_l2_coef
-            entry[f"val_correctness_{head}_ffn"] = final_metrics["val_correctness"]
-            entry[f"val_mean_reward_{head}_ffn"] = final_metrics["val_mean_reward"]
-            entry[f"val_mean_gen_length_{head}_ffn"] = final_metrics["val_mean_gen_length"]
-            entry[f"val_num_correct_{head}_ffn"] = final_metrics["val_num_correct"]
+            k_corr, k_reward, k_len = _metric_keys(head, "ffn")
+            entry[k_corr] = final_metrics["val_correctness"]
+            entry[k_reward] = final_metrics["val_mean_reward"]
+            entry[k_len] = final_metrics["val_mean_gen_length"]
+            if head == "q":
+                entry["val_num_correct_ffn"] = final_metrics["val_num_correct"]
+            elif head == "logz":
+                entry["val_num_correct_ffn_logz"] = final_metrics["val_num_correct"]
             entry[f"ffn_config_{head}"] = ffn_cfg
 
     # canonical fields for summary sorting

@@ -165,6 +165,7 @@ def _run_logz_only_eval(
     problems: list[dict],
     out_dir: Path,
     max_length: int,
+    pool=None,
 ) -> None:
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
@@ -225,7 +226,11 @@ def _run_logz_only_eval(
         enc_weight_decay = get_float(cfg, "ENCODER_WEIGHT_DECAY", 0.0)
         enc_convergence = get_float(cfg, "ENCODER_CONVERGENCE_THRESHOLD", 1e-6)
         enc_max_epochs = get_int(cfg, "ENCODER_MAX_EPOCHS", 1000)
-        eval_device = next(model.parameters()).device
+        if model is not None:
+            eval_device = next(model.parameters()).device
+        else:
+            devices = get_devices(cfg)
+            eval_device = torch.device(devices[0] if devices else "cpu")
 
         reduced, _pca, _raw_emb = extract_and_reduce(
             model_name,
@@ -257,19 +262,49 @@ def _run_logz_only_eval(
     rows: list[dict] = []
     metrics_path = out_dir / "train_log.jsonl"
     writer = jsonlines.open(str(metrics_path), mode="w")
+    plot_enable = get_bool(cfg, "CP_EVAL_PLOT_ENABLE", True)
+    plot_writer = None
+    if plot_enable:
+        from plot_writer import PlotWriter
+
+        pdflatex = (
+            get_str(cfg, "CP_EVAL_PDFLATEX_BIN", "")
+            or get_str(cfg, "REINFORCE_PDFLATEX_BIN", "")
+            or "pdflatex"
+        )
+        plot_dir = get_str(cfg, "CP_EVAL_PLOT_DIR", "plots") or "plots"
+        plot_writer = PlotWriter(str(out_dir / plot_dir), pdflatex)
+
+    def _eval_bias(bias: torch.Tensor):
+        if pool is not None:
+            return pool.evaluate_validation_distributed(
+                bias,
+                problems,
+                max_gen_tokens=max_length,
+                reward_mode=reward_mode,
+                max_length=max_length,
+                lambda_correctness=lambda_c,
+                lambda_length=lambda_l,
+                batch_size=8,
+                collect_predictions=log_samples,
+            )
+        if model is None:
+            raise RuntimeError("Local evaluation requested but model is not initialized.")
+        return evaluate_validation(
+            model,
+            tokenizer,
+            bias,
+            problems,
+            max_gen_tokens=max_length,
+            reward_mode=reward_mode,
+            max_length=max_length,
+            lambda_correctness=lambda_c,
+            lambda_length=lambda_l,
+            collect_predictions=log_samples,
+        )
+
     zero_bias = torch.zeros(tokenizer.vocab_size, dtype=torch.float32)
-    baseline_metrics = evaluate_validation(
-        model,
-        tokenizer,
-        zero_bias,
-        problems,
-        max_gen_tokens=max_length,
-        reward_mode=reward_mode,
-        max_length=max_length,
-        lambda_correctness=lambda_c,
-        lambda_length=lambda_l,
-        collect_predictions=log_samples,
-    )
+    baseline_metrics = _eval_bias(zero_bias)
     if log_samples:
         _write_predictions(
             baseline_metrics.pop("predictions"),
@@ -303,6 +338,9 @@ def _run_logz_only_eval(
         baseline_entry["ffn_delta_l2_coef"] = delta_l2_coef
     writer.write(baseline_entry)
     writer._fp.flush()
+    if plot_writer is not None:
+        plot_writer.update_tex(str(metrics_path), step=0)
+        plot_writer.compile_pdf(step=0)
     log.info(
         "Checkpoint 0 baseline: correctness=%.4f (%d/%d)",
         float(baseline_metrics["val_correctness"]),
@@ -354,18 +392,7 @@ def _run_logz_only_eval(
 
         if raw_head:
             raw_bias = center_delta(delta_logz) if mean_zero else delta_logz
-            raw_metrics = evaluate_validation(
-                model,
-                tokenizer,
-                raw_bias,
-                problems,
-                max_gen_tokens=max_length,
-                reward_mode=reward_mode,
-                max_length=max_length,
-                lambda_correctness=lambda_c,
-                lambda_length=lambda_l,
-                collect_predictions=log_samples,
-            )
+            raw_metrics = _eval_bias(raw_bias)
             if log_samples:
                 _write_predictions(
                     raw_metrics.pop("predictions"),
@@ -380,18 +407,7 @@ def _run_logz_only_eval(
             cluster_bias_np = _cluster_aggregate(delta_logz.cpu().numpy().astype(np.float64), cluster_map, k_clusters)
             cluster_bias = torch.from_numpy(cluster_bias_np).float()
             cluster_bias = center_delta(cluster_bias) if mean_zero else cluster_bias
-            cluster_metrics = evaluate_validation(
-                model,
-                tokenizer,
-                cluster_bias,
-                problems,
-                max_gen_tokens=max_length,
-                reward_mode=reward_mode,
-                max_length=max_length,
-                lambda_correctness=lambda_c,
-                lambda_length=lambda_l,
-                collect_predictions=log_samples,
-            )
+            cluster_metrics = _eval_bias(cluster_bias)
             if log_samples:
                 _write_predictions(
                     cluster_metrics.pop("predictions"),
@@ -415,9 +431,9 @@ def _run_logz_only_eval(
                 enc_lr = get_float(cfg, "ENCODER_LR", 0.001)
                 enc_weight_decay = get_float(cfg, "ENCODER_WEIGHT_DECAY", 0.0)
                 input_dim = reduced_t.shape[1]
-                ffn = TokenBiasFFN(input_dim, hidden_dims, activation, dropout, use_layernorm).to(
-                    next(model.parameters()).device
-                )
+                ffn = TokenBiasFFN(
+                    input_dim, hidden_dims, activation, dropout, use_layernorm
+                ).to(eval_device)
                 opt_cls = getattr(torch.optim, enc_optimizer_name)
                 ffn_optimizer = opt_cls(ffn.parameters(), lr=enc_lr, weight_decay=enc_weight_decay)
 
@@ -427,14 +443,18 @@ def _run_logz_only_eval(
                 visited_np = state_payload.get("visited")
                 if isinstance(visited_np, np.ndarray):
                     visited_mask = torch.from_numpy(visited_np[: tokenizer.vocab_size]).float().to(
-                        next(model.parameters()).device
+                        eval_device
                     )
                 else:
-                    visited_mask = torch.ones(tokenizer.vocab_size, dtype=torch.float32, device=next(model.parameters()).device)
+                    visited_mask = torch.ones(
+                        tokenizer.vocab_size, dtype=torch.float32, device=eval_device
+                    )
             else:
-                visited_mask = torch.ones(tokenizer.vocab_size, dtype=torch.float32, device=next(model.parameters()).device)
+                visited_mask = torch.ones(
+                    tokenizer.vocab_size, dtype=torch.float32, device=eval_device
+                )
 
-            targets_t = delta_logz.to(next(model.parameters()).device)
+            targets_t = delta_logz.to(eval_device)
             enc_convergence = get_float(cfg, "ENCODER_CONVERGENCE_THRESHOLD", 1e-6)
             enc_max_epochs = get_int(cfg, "ENCODER_MAX_EPOCHS", 1000)
             enc_loss, enc_loss_mse, enc_loss_l2 = _train_ffn_to_convergence(
@@ -450,18 +470,7 @@ def _run_logz_only_eval(
             from encoder_model import materialize_bias_vector
 
             ffn_bias = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
-            ffn_metrics = evaluate_validation(
-                model,
-                tokenizer,
-                ffn_bias,
-                problems,
-                max_gen_tokens=max_length,
-                reward_mode=reward_mode,
-                max_length=max_length,
-                lambda_correctness=lambda_c,
-                lambda_length=lambda_l,
-                collect_predictions=log_samples,
-            )
+            ffn_metrics = _eval_bias(ffn_bias)
             if log_samples:
                 _write_predictions(
                     ffn_metrics.pop("predictions"),
@@ -497,15 +506,14 @@ def _run_logz_only_eval(
         rows.append(entry)
         writer.write(entry)
         writer._fp.flush()
+        if plot_writer is not None:
+            plot_writer.update_tex(str(metrics_path), step=len(rows))
+            plot_writer.compile_pdf(step=len(rows))
 
     writer.close()
-
-    from plot_writer import PlotWriter
-
-    pdflatex = get_str(cfg, "REINFORCE_PDFLATEX_BIN", "pdflatex") or "pdflatex"
-    plot_writer = PlotWriter(str(out_dir / "plots"), pdflatex)
-    plot_writer.update_tex(str(metrics_path), step=len(rows))
-    plot_writer.compile_pdf(step=len(rows))
+    if plot_writer is not None:
+        plot_writer.update_tex(str(metrics_path), step=len(rows))
+        plot_writer.compile_pdf(step=len(rows))
 
     df = pd.DataFrame(rows)
     df = df.sort_values("val_correctness", ascending=False)

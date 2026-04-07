@@ -133,6 +133,11 @@ class PlotWriter:
         if df.empty or "step" not in df.columns:
             return
 
+        x_col, _ = _x_axis(df)
+        # Keep baseline/checkpoint-0 first on curves even if rows are appended out-of-order.
+        if x_col in df.columns:
+            df = df.sort_values(x_col, kind="mergesort")
+
         self._write_matplotlib_pdf(df)
         self._write_pgfplots_tex(df)
 

@@ -16,7 +16,7 @@ export LB_GPU := $(GPU)
         learn-deltas reinforce-deltas \
         build-answer-token-clusters build-vocab-embedding-clusters \
         build-clusters build-vocab-clusters \
-        eval-closed-form-cp eval-reinforce-cp test \
+        eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
         kill-gpu-processes kill-gpu
 
 # ---------------------------------------------------------------------------
@@ -52,6 +52,7 @@ help:
 	@echo ""
 	@echo "  Checkpoint evaluation:"
 	@echo "    make eval-closed-form-cp - evaluate exactly one checkpoint (Q/log(z), raw/cluster/ffn)"
+	@echo "    make eval-closed-form-cp-dym-ol-opt - evaluate checkpoint directory with warmstart FFN from cp to cp"
 	@echo "    make eval-reinforce-cp   - evaluate multiple checkpoints with online plots"
 	@echo "    make test                - evaluate best checkpoint on test"
 	@echo ""
@@ -146,6 +147,9 @@ build-vocab-clusters:
 
 eval-closed-form-cp:
 	$(PYTHON) delta/eval_closed_form_cp.py
+
+eval-closed-form-cp-dym-ol-opt:
+	$(PYTHON) delta/eval_closed_form_cp_dym_ol_opt.py
 
 eval-reinforce-cp:
 	$(PYTHON) delta/eval_reinforce_cp.py

@@ -27,6 +27,9 @@ config DESIGNATION_BUILD_VOCAB_CLUSTERS
 config DESIGNATION_EVAL_CLOSED_FORM_CP
     bool "eval-closed-form-cp"
 
+config DESIGNATION_EVAL_CLOSED_FORM_CP_DYM_OL_OPT
+    bool "eval-closed-form-cp-dym-ol-opt"
+
 config DESIGNATION_EVAL_REINFORCE_CP
     bool "eval-reinforce-cp"
 
@@ -40,6 +43,7 @@ config DESIGNATION
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
     default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
+    default "eval-closed-form-cp-dym-ol-opt" if DESIGNATION_EVAL_CLOSED_FORM_CP_DYM_OL_OPT
     default "eval-reinforce-cp" if DESIGNATION_EVAL_REINFORCE_CP
     help
       Canonical target designation string. Scripts hard-validate this value.
@@ -659,6 +663,124 @@ config EVAL_CF_PDFLATEX_BIN
     string "pdflatex binary"
     default "pdflatex"
     depends on EVAL_CF_PLOT_ENABLE
+
+endmenu
+
+menu "eval-closed-form-cp-dym-ol-opt target config"
+    depends on DESIGNATION_EVAL_CLOSED_FORM_CP_DYM_OL_OPT
+
+config EVAL_CF_DYM_CHECKPOINT_DIR
+    string "Checkpoint directory"
+    default ""
+
+config EVAL_CF_DYM_SPLIT
+    string "Validation split"
+    default "valid"
+
+config EVAL_CF_DYM_MODE_RAW
+    bool "Evaluate raw mode"
+    default y
+
+config EVAL_CF_DYM_MODE_CLUSTER
+    bool "Evaluate cluster mode"
+    default n
+
+config EVAL_CF_DYM_CLUSTER_MAP_PATH
+    string "Cluster map path"
+    default ""
+    depends on EVAL_CF_DYM_MODE_CLUSTER
+
+config EVAL_CF_DYM_MODE_FFN
+    bool "Evaluate FFN mode"
+    default y
+
+config EVAL_CF_DYM_FFN_MAX_EPOCHS
+    int "FFN max epochs"
+    default 1000
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_CONVERGENCE_THRESHOLD
+    string "FFN convergence threshold"
+    default "1e-6"
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_HIDDEN_DIMS
+    string "FFN hidden dims"
+    default "256,64"
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_ACTIVATION
+    string "FFN activation"
+    default "ReLU"
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_DROPOUT
+    string "FFN dropout"
+    default "0.0"
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_USE_LAYERNORM
+    bool "Use LayerNorm in FFN"
+    default n
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_OPTIMIZER
+    string "FFN optimizer"
+    default "Adam"
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_LR
+    string "FFN learning rate"
+    default "0.001"
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_WEIGHT_DECAY
+    string "FFN weight decay"
+    default "0.0"
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_DELTA_L2_COEF
+    string "FFN delta-output L2 coefficient"
+    default "0.0"
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_PCA_ENABLE
+    bool "Enable PCA for FFN"
+    default y
+    depends on EVAL_CF_DYM_MODE_FFN
+
+config EVAL_CF_DYM_FFN_PCA_DIM
+    int "PCA dimension"
+    default 128
+    depends on EVAL_CF_DYM_MODE_FFN && EVAL_CF_DYM_FFN_PCA_ENABLE
+
+config EVAL_CF_DYM_FFN_PCA_WHITEN
+    bool "PCA whiten"
+    default n
+    depends on EVAL_CF_DYM_MODE_FFN && EVAL_CF_DYM_FFN_PCA_ENABLE
+
+config EVAL_CF_DYM_FFN_PCA_RANDOM_STATE
+    int "PCA random state"
+    default 42
+    depends on EVAL_CF_DYM_MODE_FFN && EVAL_CF_DYM_FFN_PCA_ENABLE
+
+config EVAL_CF_DYM_PLOT_ENABLE
+    bool "Enable online plot updates"
+    default y
+
+config EVAL_CF_DYM_PLOT_DIR
+    string "Relative plot output directory"
+    default "plots"
+    depends on EVAL_CF_DYM_PLOT_ENABLE
+
+config EVAL_CF_DYM_PDFLATEX_BIN
+    string "pdflatex binary"
+    default "pdflatex"
+    depends on EVAL_CF_DYM_PLOT_ENABLE
+
+config EVAL_CF_DYM_LOG_SAMPLES
+    bool "Log validation predictions"
+    default y
 
 endmenu
 
