@@ -41,6 +41,7 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    write_config_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from minerva_prompt import STOP_STRING, build_prompt
@@ -116,25 +117,30 @@ def _train_ffn_to_convergence(
     max_epochs: int,
     convergence_threshold: float,
     delta_l2_coef: float = 0.0,
-) -> float:
+) -> tuple[float, float, float]:
     ffn.train()
-    final_loss = float("inf")
+    final_total_loss = float("inf")
+    final_mse_loss = float("inf")
+    final_l2_loss = 0.0
     n_visited = visited_mask.sum().item()
     if n_visited == 0:
-        return final_loss
+        return final_total_loss, final_mse_loss, final_l2_loss
     for _ in range(max_epochs):
         pred = ffn(reduced_t).squeeze(-1)
         diff_sq = (pred - targets_t) ** 2
         mse_loss = (diff_sq * visited_mask).sum() / n_visited
+        # Regularize FFN-produced deltas, not FFN parameters.
         l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
         loss = mse_loss + (delta_l2_coef * l2_loss)
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
-        final_loss = float(loss.item())
-        if final_loss < convergence_threshold:
+        final_total_loss = float(loss.item())
+        final_mse_loss = float(mse_loss.item())
+        final_l2_loss = float(l2_loss.item())
+        if final_total_loss < convergence_threshold:
             break
-    return final_loss
+    return final_total_loss, final_mse_loss, final_l2_loss
 
 
 def _resolve_ckpt_root(run_dir: str, cfg_root: str) -> Path:
@@ -175,6 +181,7 @@ def _run_logz_only_eval(
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     delta_l2_coef = get_float(cfg, "DELTA_L2_COEF", 0.0)
+    log.info("FFN delta-output L2 coefficient (logZ eval): %g", delta_l2_coef)
     cfg_q_enable = get_bool(cfg, "DELTA_Q_ENABLE", True)
     cfg_logz_enable = get_bool(cfg, "DELTA_LOGZ_ENABLE", False)
 
@@ -250,6 +257,58 @@ def _run_logz_only_eval(
     rows: list[dict] = []
     metrics_path = out_dir / "train_log.jsonl"
     writer = jsonlines.open(str(metrics_path), mode="w")
+    zero_bias = torch.zeros(tokenizer.vocab_size, dtype=torch.float32)
+    baseline_metrics = evaluate_validation(
+        model,
+        tokenizer,
+        zero_bias,
+        problems,
+        max_gen_tokens=max_length,
+        reward_mode=reward_mode,
+        max_length=max_length,
+        lambda_correctness=lambda_c,
+        lambda_length=lambda_l,
+        collect_predictions=log_samples,
+    )
+    if log_samples:
+        _write_predictions(
+            baseline_metrics.pop("predictions"),
+            out_dir / "val_predictions_step_0_baseline.jsonl",
+        )
+    baseline_entry: dict[str, object] = {
+        "step": 0,
+        "cumulative_reward_evals": 0,
+        "checkpoint": 0,
+        "tag": "checkpoint_0_baseline",
+        "val_correctness": baseline_metrics["val_correctness"],
+        "val_mean_reward": baseline_metrics["val_mean_reward"],
+        "val_mean_gen_length": baseline_metrics["val_mean_gen_length"],
+        "val_num_correct": baseline_metrics["val_num_correct"],
+    }
+    if raw_head:
+        baseline_entry["val_correctness_logz"] = baseline_metrics["val_correctness"]
+        baseline_entry["val_mean_reward_logz"] = baseline_metrics["val_mean_reward"]
+        baseline_entry["val_mean_gen_length_logz"] = baseline_metrics["val_mean_gen_length"]
+        baseline_entry["val_num_correct_logz"] = baseline_metrics["val_num_correct"]
+    if cluster_head:
+        baseline_entry["val_correctness_cluster_logz"] = baseline_metrics["val_correctness"]
+        baseline_entry["val_mean_reward_cluster_logz"] = baseline_metrics["val_mean_reward"]
+        baseline_entry["val_mean_gen_length_cluster_logz"] = baseline_metrics["val_mean_gen_length"]
+        baseline_entry["val_num_correct_cluster_logz"] = baseline_metrics["val_num_correct"]
+    if ffn_head:
+        baseline_entry["val_correctness_ffn_logz"] = baseline_metrics["val_correctness"]
+        baseline_entry["val_mean_reward_ffn_logz"] = baseline_metrics["val_mean_reward"]
+        baseline_entry["val_mean_gen_length_ffn_logz"] = baseline_metrics["val_mean_gen_length"]
+        baseline_entry["val_num_correct_ffn_logz"] = baseline_metrics["val_num_correct"]
+        baseline_entry["ffn_delta_l2_coef"] = delta_l2_coef
+    writer.write(baseline_entry)
+    writer._fp.flush()
+    log.info(
+        "Checkpoint 0 baseline: correctness=%.4f (%d/%d)",
+        float(baseline_metrics["val_correctness"]),
+        int(baseline_metrics["val_num_correct"]),
+        int(baseline_metrics["val_total"]),
+    )
 
     for cp in tqdm(checkpoints, desc="eval-cp-logz"):
         step = extract_step(cp.name) or 0
@@ -378,7 +437,7 @@ def _run_logz_only_eval(
             targets_t = delta_logz.to(next(model.parameters()).device)
             enc_convergence = get_float(cfg, "ENCODER_CONVERGENCE_THRESHOLD", 1e-6)
             enc_max_epochs = get_int(cfg, "ENCODER_MAX_EPOCHS", 1000)
-            enc_loss = _train_ffn_to_convergence(
+            enc_loss, enc_loss_mse, enc_loss_l2 = _train_ffn_to_convergence(
                 ffn,
                 ffn_optimizer,
                 reduced_t,
@@ -409,10 +468,21 @@ def _run_logz_only_eval(
                     out_dir / f"val_predictions_step_{step}_ffn_logz.jsonl",
                 )
             entry["encoder_logz_loss"] = enc_loss
+            entry["encoder_logz_loss_mse"] = enc_loss_mse
+            entry["encoder_logz_loss_l2"] = enc_loss_l2
+            entry["ffn_delta_l2_coef"] = delta_l2_coef
             entry["val_correctness_ffn_logz"] = ffn_metrics["val_correctness"]
             entry["val_mean_reward_ffn_logz"] = ffn_metrics["val_mean_reward"]
             entry["val_mean_gen_length_ffn_logz"] = ffn_metrics["val_mean_gen_length"]
             entry["val_num_correct_ffn_logz"] = ffn_metrics["val_num_correct"]
+            log.info(
+                "Step %s FFN(logZ) loss_total=%.6g mse=%.6g l2=%.6g coef=%g",
+                step,
+                enc_loss,
+                enc_loss_mse,
+                enc_loss_l2,
+                delta_l2_coef,
+            )
 
         # Canonical primary metric used for sorting/reporting.
         for suffix in ("_logz", "_ffn_logz", "_cluster_logz"):
@@ -509,6 +579,7 @@ def main() -> None:
     base_out = Path(run_dir) if run_dir else (ckpt_root.parent if ckpt_root.name == "checkpoints" else ckpt_root)
     out_dir = base_out / ("checkpoint_eval_logz" if logz_only else "checkpoint_eval") / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_config_snapshot(out_dir)
 
     save_metadata(
         out_dir / "metadata.json",
@@ -520,6 +591,7 @@ def main() -> None:
             "timestamp": timestamp,
             "ckpt_root": str(ckpt_root),
             "logz_only": logz_only,
+            "ffn_delta_l2_coef": get_float(cfg, "DELTA_L2_COEF", 0.0),
         },
     )
     with open(out_dir / "resolved_val_indices.json", "w") as f:

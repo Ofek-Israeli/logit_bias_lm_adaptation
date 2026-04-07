@@ -352,11 +352,11 @@ def main() -> None:
             baseline_metrics = _eval_val(zero_bias, val_problems, collect_preds=True)
             _write_predictions(baseline_metrics.pop("predictions"), run_dir / "val_predictions_step_0_baseline.jsonl")
             log.info(
-                f"Step 0 val (baseline): correctness={baseline_metrics['val_correctness']:.4f} "
+                f"Checkpoint 0 baseline: correctness={baseline_metrics['val_correctness']:.4f} "
                 f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
             )
             baseline_entry = {"step": 0, "epoch": 0, "cumulative_reward_evals": 0,
-                              "tag": "baseline"}
+                              "checkpoint": 0, "tag": "checkpoint_0_baseline"}
             baseline_entry.update(baseline_metrics)
             _bv = baseline_metrics["val_correctness"]
             _br = baseline_metrics["val_mean_reward"]

@@ -28,7 +28,15 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
-from config_loader import get_bool, get_devices, get_int, get_str, load_config, require_designation
+from config_loader import (
+    get_bool,
+    get_devices,
+    get_int,
+    get_str,
+    load_config,
+    require_designation,
+    write_config_snapshot,
+)
 from dataset_subset import load_problems_from_yaml
 from minerva_prompt import STOP_STRING, build_prompt
 
@@ -298,6 +306,7 @@ def main() -> None:
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir) / f"clusters_{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_config_snapshot(out_dir)
 
     with open(out_dir / "generated_answers.json", "w") as f:
         json.dump(answers, f, indent=2)

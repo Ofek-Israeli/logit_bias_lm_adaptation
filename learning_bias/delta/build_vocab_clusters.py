@@ -45,6 +45,7 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    write_config_snapshot,
 )
 from pca_embeddings import extract_embeddings, fit_pca, l2_normalize_rows, reduce_embeddings
 
@@ -527,6 +528,7 @@ def main() -> None:
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_root) / f"clusters_{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_config_snapshot(out_dir)
 
     log.info(
         "Loading embeddings from model=%s, source=%s, device=%s, backend=%s, metrics=%s",

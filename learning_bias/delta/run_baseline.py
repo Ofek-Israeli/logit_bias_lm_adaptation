@@ -25,6 +25,7 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    write_config_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from val_evaluator import evaluate_validation
@@ -119,6 +120,7 @@ def main() -> None:
     model_slug = model_name.replace("/", "_")
     out_dir = Path(output_dir) / model_slug / "baseline" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_config_snapshot(out_dir)
 
     out_metrics = {
         "exact_match": metrics.get("val_correctness", 0.0),

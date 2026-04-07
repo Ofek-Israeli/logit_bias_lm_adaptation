@@ -24,7 +24,15 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
-from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
+from config_loader import (
+    get_bool,
+    get_float,
+    get_int,
+    get_reward_mode,
+    get_str,
+    load_config,
+    write_config_snapshot,
+)
 from dataset_subset import load_problems_from_yaml
 from reinforce_common import center_delta
 from val_evaluator import evaluate_validation
@@ -119,6 +127,7 @@ def main() -> None:
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir) / "eval_single" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_config_snapshot(out_dir)
 
     result = {
         "checkpoint": str(cp_path),

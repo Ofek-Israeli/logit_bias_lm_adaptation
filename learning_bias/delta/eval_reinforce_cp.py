@@ -29,6 +29,7 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    write_config_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from reinforce_common import center_delta
@@ -164,6 +165,7 @@ def main() -> None:
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir) / "eval_reinforce_cp" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_config_snapshot(out_dir)
 
     metrics_path = out_dir / "train_log.jsonl"
     writer = jsonlines.open(str(metrics_path), mode="w")
@@ -181,6 +183,8 @@ def main() -> None:
     require_compat = get_bool(cfg, "EVAL_RF_FFN_REQUIRE_COMPAT", True)
 
     rows: list[dict] = []
+    baseline_done = False
+    baseline_split_yaml = ""
 
     for idx, cp in enumerate(tqdm(checkpoints, desc="eval-reinforce-cp"), start=1):
         ckpt = torch.load(str(cp), map_location="cpu", weights_only=False)
@@ -230,6 +234,53 @@ def main() -> None:
                 lambda_correctness=lambda_c,
                 lambda_length=lambda_l,
                 collect_predictions=log_samples,
+            )
+
+        if not baseline_done:
+            zero_bias = torch.zeros(tokenizer.vocab_size, dtype=torch.float32)
+            baseline_metrics = _eval_bias(zero_bias)
+            baseline_entry: dict[str, object] = {
+                "step": 0,
+                "cumulative_reward_evals": 0,
+                "checkpoint": 0,
+                "split_yaml": split_yaml,
+                "split": eval_split,
+                "reward_mode": reward_mode,
+                "tag": "checkpoint_0_baseline",
+                "val_correctness": baseline_metrics["val_correctness"],
+                "val_mean_reward": baseline_metrics["val_mean_reward"],
+                "val_mean_gen_length": baseline_metrics["val_mean_gen_length"],
+                "val_num_correct": baseline_metrics["val_num_correct"],
+            }
+            if mode_cluster:
+                baseline_entry["val_correctness_cluster"] = baseline_metrics["val_correctness"]
+                baseline_entry["val_mean_reward_cluster"] = baseline_metrics["val_mean_reward"]
+                baseline_entry["val_mean_gen_length_cluster"] = baseline_metrics["val_mean_gen_length"]
+                baseline_entry["val_num_correct_cluster"] = baseline_metrics["val_num_correct"]
+            if mode_ffn:
+                baseline_entry["val_correctness_ffn"] = baseline_metrics["val_correctness"]
+                baseline_entry["val_mean_reward_ffn"] = baseline_metrics["val_mean_reward"]
+                baseline_entry["val_mean_gen_length_ffn"] = baseline_metrics["val_mean_gen_length"]
+                baseline_entry["val_num_correct_ffn"] = baseline_metrics["val_num_correct"]
+            writer.write(baseline_entry)
+            writer._fp.flush()
+            baseline_done = True
+            baseline_split_yaml = split_yaml
+            log.info(
+                "Checkpoint 0 baseline: correctness=%.4f (%d/%d)",
+                float(baseline_metrics["val_correctness"]),
+                int(baseline_metrics["val_num_correct"]),
+                int(baseline_metrics["val_total"]),
+            )
+            if plot_writer is not None:
+                plot_writer.update_tex(str(metrics_path), step=0)
+                plot_writer.compile_pdf(step=0)
+        elif split_yaml != baseline_split_yaml:
+            log.warning(
+                "Checkpoint %s resolved split_yaml=%s which differs from checkpoint 0 baseline split_yaml=%s",
+                cp,
+                split_yaml,
+                baseline_split_yaml,
             )
 
         entry: dict[str, object] = {

@@ -621,6 +621,11 @@ config EVAL_CF_FFN_WEIGHT_DECAY
     default "0.0"
     depends on EVAL_CF_MODE_FFN
 
+config EVAL_CF_FFN_DELTA_L2_COEF
+    string "FFN delta-output L2 coefficient"
+    default "0.0"
+    depends on EVAL_CF_MODE_FFN
+
 config EVAL_CF_FFN_PCA_ENABLE
     bool "Enable PCA for FFN"
     default y
@@ -640,6 +645,20 @@ config EVAL_CF_FFN_PCA_RANDOM_STATE
     int "PCA random state"
     default 42
     depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_PCA_ENABLE
+
+config EVAL_CF_PLOT_ENABLE
+    bool "Enable online plot updates"
+    default y
+
+config EVAL_CF_PLOT_DIR
+    string "Relative plot output directory"
+    default "plots"
+    depends on EVAL_CF_PLOT_ENABLE
+
+config EVAL_CF_PDFLATEX_BIN
+    string "pdflatex binary"
+    default "pdflatex"
+    depends on EVAL_CF_PLOT_ENABLE
 
 endmenu
 

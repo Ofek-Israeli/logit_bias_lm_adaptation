@@ -21,7 +21,15 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig, 
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
-from config_loader import get_bool, get_float, get_int, get_reward_mode, get_str, load_config
+from config_loader import (
+    get_bool,
+    get_float,
+    get_int,
+    get_reward_mode,
+    get_str,
+    load_config,
+    write_config_snapshot,
+)
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from minerva_prompt import STOP_STRING, build_prompt
 from reinforce_common import BiasLogitsProcessor
@@ -102,6 +110,7 @@ def main() -> None:
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir) / "test_eval" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_config_snapshot(out_dir)
 
     verify_processor(
         processor, vocab_size, str(cp_path), model_name,
