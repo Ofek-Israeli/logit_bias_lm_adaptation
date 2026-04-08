@@ -1,0 +1,36 @@
+benchmark:
+  - aime
+aime_variants:
+  - aime
+  - aime24
+  - aime25
+
+# Entry format:
+#   <hf_split>:<variant>:<index>
+#   <hf_split>:<variant>:<start>-<end>
+#
+# Variant sizes used for deterministic contiguous splits:
+#   aime   (gneubig/aime-1983-2024, split=train): 933 rows
+#   aime24 (Maxwell-Jia/AIME_2024,  split=train): 30 rows
+#   aime25 (math-ai/aime25,         split=test ): 30 rows
+#
+# Split policy per variant:
+#   train = first 80%
+#   valid = next 10%
+#   test  = final 10%
+cluster:
+  - train:aime:0-745
+  - train:aime24:0-23
+  - test:aime25:0-23
+train:
+  - train:aime:0-745
+  - train:aime24:0-23
+  - test:aime25:0-23
+valid:
+  - train:aime:746-838
+  - train:aime24:24-26
+  - test:aime25:24-26
+test:
+  - train:aime:839-932
+  - train:aime24:27-29
+  - test:aime25:27-29
