@@ -20,6 +20,7 @@ from config_loader import (
     load_config,
     require_designation,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from eval_checkpoints import _run_logz_only_eval
@@ -80,6 +81,7 @@ def main() -> None:
     out_dir = Path(output_dir) / "eval_closed_form_cp_dym_ol_opt" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     mapped_cfg = dict(cfg)
     mapped_cfg["CP_EVAL_LOGZ_HEAD_RAW"] = _bool_cfg(get_bool(cfg, "EVAL_CF_DYM_MODE_RAW", True))

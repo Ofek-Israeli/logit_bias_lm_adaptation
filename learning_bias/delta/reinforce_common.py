@@ -56,6 +56,8 @@ def sample_trajectories(
     max_length_for_reward: int = 256,
     lambda_correctness: float = 1.0,
     lambda_length: float = 1.0,
+    stop_strings: list[str] | None = None,
+    problem: dict | None = None,
 ) -> list[TrajectoryResult]:
     """Sample N trajectories from the biased policy for a single prompt.
 
@@ -81,6 +83,8 @@ def sample_trajectories(
     gen_config = GenerationConfig(**gen_kwargs)
 
     bias_proc = BiasLogitsProcessor(bias)
+    if stop_strings is None:
+        stop_strings = [STOP_STRING]
 
     # Phase 1: Batched generation -- all N trajectories in one call
     expanded_ids = prompt_ids.expand(num_trajectories, -1)
@@ -92,7 +96,7 @@ def sample_trajectories(
             generation_config=gen_config,
             logits_processor=[bias_proc],
             pad_token_id=tokenizer.pad_token_id,
-            stop_strings=[STOP_STRING],
+            stop_strings=stop_strings,
             tokenizer=tokenizer,
         )
 
@@ -132,11 +136,12 @@ def sample_trajectories(
 
         gen_text = tokenizer.decode(gen_ids.tolist(), skip_special_tokens=True)
 
-        corr = compute_correctness(gen_text, gold_solution)
+        corr = compute_correctness(gen_text, gold_solution, problem=problem)
         rew = compute_reward(
             gen_text, gold_solution, reward_mode,
             max_length_for_reward, num_tokens,
             lambda_correctness, lambda_length,
+            problem=problem,
         )
 
         results.append(TrajectoryResult(

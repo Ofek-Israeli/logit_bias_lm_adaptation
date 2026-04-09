@@ -26,7 +26,7 @@ def _worker_fn(
     result_queue: mp.Queue,
 ) -> None:
     """Worker loop: load model on *device*, then process tasks until shutdown."""
-    from minerva_prompt import STOP_STRING, build_prompt
+    from minerva_prompt import build_prompt, get_stop_strings_for_prompt
     from reward import compute_reward
     from val_evaluator import evaluate_validation
 
@@ -45,6 +45,79 @@ def _worker_fn(
     model.eval()
     vocab_size = tokenizer.vocab_size
     log_w.info(f"Model ready on {device}")
+
+    def _is_cuda_oom(exc: BaseException) -> bool:
+        return isinstance(exc, torch.OutOfMemoryError) or ("CUDA out of memory" in str(exc))
+
+    def _generate_with_adaptive_batch(
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor | None,
+        gen_config: GenerationConfig,
+        stop_strings: list[str],
+    ) -> torch.Tensor:
+        """Run generation and recursively split batch on CUDA OOM."""
+        local_cfg = GenerationConfig(**gen_config.to_dict())
+        try:
+            with torch.no_grad():
+                kwargs = {
+                    "generation_config": local_cfg,
+                    "pad_token_id": tokenizer.pad_token_id,
+                    "stop_strings": stop_strings,
+                    "tokenizer": tokenizer,
+                }
+                if attention_mask is not None:
+                    kwargs["attention_mask"] = attention_mask
+                return model.generate(input_ids, **kwargs)
+        except Exception as e:
+            if not _is_cuda_oom(e):
+                raise
+            batch_size = int(input_ids.shape[0])
+            if batch_size <= 1:
+                raise RuntimeError(
+                    "CUDA OOM even with micro-batch size 1. Keeping CONFIG_DELTA_MAX_LENGTH fixed; "
+                    "terminate and reduce config/model memory footprint."
+                ) from e
+            torch.cuda.empty_cache()
+            mid = batch_size // 2
+            log_w.warning(
+                "CUDA OOM on %s with generation batch size=%d; retrying with halves (%d + %d).",
+                device,
+                batch_size,
+                mid,
+                batch_size - mid,
+            )
+            left = _generate_with_adaptive_batch(
+                input_ids[:mid],
+                None if attention_mask is None else attention_mask[:mid],
+                gen_config,
+                stop_strings,
+            )
+            right = _generate_with_adaptive_batch(
+                input_ids[mid:],
+                None if attention_mask is None else attention_mask[mid:],
+                gen_config,
+                stop_strings,
+            )
+            # Left/right recursive calls can produce different output lengths;
+            # pad to merge safely.
+            max_len = max(int(left.shape[1]), int(right.shape[1]))
+            if int(left.shape[1]) < max_len:
+                pad = torch.full(
+                    (left.shape[0], max_len - int(left.shape[1])),
+                    tokenizer.pad_token_id,
+                    device=left.device,
+                    dtype=left.dtype,
+                )
+                left = torch.cat([left, pad], dim=1)
+            if int(right.shape[1]) < max_len:
+                pad = torch.full(
+                    (right.shape[0], max_len - int(right.shape[1])),
+                    tokenizer.pad_token_id,
+                    device=right.device,
+                    dtype=right.dtype,
+                )
+                right = torch.cat([right, pad], dim=1)
+            return torch.cat([left, right], dim=0)
 
     while True:
         task = task_queue.get()
@@ -83,17 +156,16 @@ def _worker_fn(
                     prob = item["problem"]
                     rng = random.Random(int(item["rng_seed"]))
 
-                    prompt_text = build_prompt(prob["problem"])
+                    prompt_text = build_prompt(prob["problem"], prob)
+                    stop_strings = get_stop_strings_for_prompt(prompt_text, prob)
                     prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
 
-                    with torch.no_grad():
-                        traj_outputs = model.generate(
-                            prompt_ids,
-                            generation_config=gen_config_traj,
-                            pad_token_id=tokenizer.pad_token_id,
-                            stop_strings=[STOP_STRING],
-                            tokenizer=tokenizer,
-                        )
+                    traj_outputs = _generate_with_adaptive_batch(
+                        prompt_ids,
+                        attention_mask=None,
+                        gen_config=gen_config_traj,
+                        stop_strings=stop_strings,
+                    )
                     gen_ids = traj_outputs[0, prompt_ids.shape[1] :]
                     gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
                     traj_len = int(gen_ids.shape[0])
@@ -186,15 +258,12 @@ def _worker_fn(
                         batch_size_a = input_ids.shape[0]
 
                         for m in range(num_continuations):
-                            with torch.no_grad():
-                                continuations = model.generate(
-                                    input_ids,
-                                    generation_config=gen_config_cont,
-                                    attention_mask=attention_mask,
-                                    pad_token_id=tokenizer.pad_token_id,
-                                    stop_strings=[STOP_STRING],
-                                    tokenizer=tokenizer,
-                                )
+                            continuations = _generate_with_adaptive_batch(
+                                input_ids,
+                                attention_mask=attention_mask,
+                                gen_config=gen_config_cont,
+                                stop_strings=stop_strings,
+                            )
                             for j in range(batch_size_a):
                                 abs_j = chunk_start + j
                                 gen_part = continuations[j, input_ids.shape[1] :]
@@ -208,6 +277,7 @@ def _worker_fn(
                                     num_tokens,
                                     lambda_c,
                                     lambda_l,
+                                    problem=prob,
                                 )
 
                     q_updates: dict[int, float] = {}
@@ -217,9 +287,7 @@ def _worker_fn(
                             # Horvitz-Thompson correction for token subsampling.
                             q_updates[tok] = q_updates.get(tok, 0.0) + (weight * token_weight * float(np.mean(reward_buf[j])))
                         if logz_enable:
-                            scaled = reward_buf[j] / tau
-                            max_sr = float(np.max(scaled))
-                            logz_val = max_sr + float(np.log(np.mean(np.exp(scaled - max_sr))))
+                            logz_val = float(np.log(np.mean(np.exp(reward_buf[j] / tau))))
                             # Horvitz-Thompson correction for token subsampling.
                             logz_updates[tok] = logz_updates.get(tok, 0.0) + (weight * token_weight * logz_val)
 

@@ -38,6 +38,87 @@ def write_config_snapshot(
     return dest
 
 
+def resolve_split_yaml_path(split_yaml_path: str) -> Path:
+    """Resolve SPLIT_YAML_PATH against the learning_bias root directory."""
+    if not split_yaml_path or not str(split_yaml_path).strip():
+        raise ValueError("SPLIT_YAML_PATH is empty; cannot snapshot split YAML.")
+    base = Path(__file__).resolve().parent.parent
+    path = Path(split_yaml_path)
+    if not path.is_absolute():
+        path = base / path
+    return path.resolve()
+
+
+def write_split_yaml_snapshot(
+    destination_dir: str | Path,
+    split_yaml_path: str,
+    filename: str = "split_used.yaml",
+) -> Path:
+    """Copy the split YAML used for this run into the run artifact directory."""
+    src = resolve_split_yaml_path(split_yaml_path)
+    if not src.is_file():
+        raise FileNotFoundError(
+            f"Split YAML not found at {src}. "
+            "Set SPLIT_YAML_PATH to a valid YAML file."
+        )
+    dest_dir = Path(destination_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / filename
+    shutil.copy2(src, dest)
+    return dest
+
+
+def verify_resume_split_yaml_matches(
+    resume_dir: str | Path,
+    split_yaml_path: str,
+    filename: str = "split_used.yaml",
+) -> Path:
+    """Ensure resumed run uses the exact same split YAML contents.
+
+    Returns the path to the existing snapshot in *resume_dir* when the
+    contents match exactly. Raises ValueError on mismatch.
+    """
+    existing = Path(resume_dir) / filename
+    if not existing.is_file():
+        raise FileNotFoundError(
+            f"Resume run directory is missing {filename}: {existing}. "
+            "Cannot verify split compatibility for resume."
+        )
+    current = resolve_split_yaml_path(split_yaml_path)
+    if not current.is_file():
+        raise FileNotFoundError(
+            f"Current split YAML not found at {current}. "
+            "Set SPLIT_YAML_PATH to a valid YAML file."
+        )
+    existing_bytes = existing.read_bytes()
+    current_bytes = current.read_bytes()
+    if existing_bytes != current_bytes:
+        raise ValueError(
+            "SPLIT_YAML_PATH does not match the YAML used by RESUME_RUN_DIR. "
+            f"Current: {current} | Existing snapshot: {existing}. "
+            "Use the same split YAML as the original run."
+        )
+    return existing
+
+
+def verify_resume_split_yaml_matches_from_checkpoint(
+    checkpoint_path: str | Path,
+    split_yaml_path: str,
+    filename: str = "split_used.yaml",
+) -> Path:
+    """Ensure checkpoint-based resume uses the exact same split YAML.
+
+    Expects checkpoints to live under ``<run_dir>/checkpoints/``.
+    """
+    cp = Path(checkpoint_path).resolve()
+    if cp.parent.name != "checkpoints":
+        raise ValueError(
+            f"Checkpoint path must be under a 'checkpoints' directory to verify split compatibility: {cp}"
+        )
+    run_dir = cp.parent.parent
+    return verify_resume_split_yaml_matches(run_dir, split_yaml_path, filename=filename)
+
+
 def load_config(
     kconfig_path: str | None = None,
     config_path: str | None = None,

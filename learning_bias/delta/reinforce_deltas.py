@@ -44,10 +44,13 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    verify_resume_split_yaml_matches_from_checkpoint,
+    verify_resume_split_yaml_matches,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
-from minerva_prompt import build_prompt
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import center_delta, export_bias_vector, sample_trajectories
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -111,7 +114,11 @@ def main() -> None:
     else:
         test_indices_str = get_str(cfg, "TEST_INDICES")
         test_indices = parse_index_string(test_indices_str)
-        problems = load_problems("minerva_math", "test", test_indices)
+        problems = load_problems(
+            task="minerva_math",
+            split="test",
+            indices=test_indices,
+        )
 
     log.info(f"Loading model: {model_name}")
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
@@ -193,21 +200,23 @@ def main() -> None:
         raise ValueError(f"Unknown init mode: {init_mode}")
 
     resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "")
+    if resume_run_dir and not Path(resume_run_dir).exists():
+        raise FileNotFoundError(f"RESUME_RUN_DIR does not exist: {resume_run_dir}")
     if resume_run_dir and Path(resume_run_dir).exists():
         run_dir = Path(resume_run_dir)
         timestamp = run_dir.name
         log.info(f"Resuming into existing run directory: {run_dir}")
+        verify_resume_split_yaml_matches(run_dir, split_yaml)
     else:
         timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         run_name = get_str(cfg, "RUN_NAME", "") or "reinforce_deltas"
         run_dir = Path(output_dir) / run_name / timestamp
     ckpt_dir = run_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        config_snapshot = write_config_snapshot(run_dir)
-        log.info(f"Saved config snapshot: {config_snapshot}")
-    except Exception as e:
-        log.warning(f"Could not save config snapshot into {run_dir}: {e}")
+    config_snapshot = write_config_snapshot(run_dir)
+    log.info(f"Saved config snapshot: {config_snapshot}")
+    split_snapshot = write_split_yaml_snapshot(run_dir, split_yaml)
+    log.info(f"Saved split YAML snapshot: {split_snapshot}")
 
     metrics_path = run_dir / "metrics_history.jsonl"
     jsonl_mode = "a" if resume_run_dir and Path(resume_run_dir).exists() else "w"
@@ -287,6 +296,8 @@ def main() -> None:
     resume_state_path = ""
     if init_mode != "from_file":
         resume_state_path = get_str(cfg, "DELTA_RESUME_PATH", "")
+        if resume_state_path:
+            verify_resume_split_yaml_matches_from_checkpoint(resume_state_path, split_yaml)
     if not resume_state_path:
         latest = discover_latest_state(ckpt_dir)
         if latest is not None:
@@ -440,13 +451,16 @@ def main() -> None:
             else:
                 effective_delta_dev = effective_delta.to(device)
                 for problem in batch_problems:
-                    prompt_text = build_prompt(problem["problem"])
+                    prompt_text = build_prompt(problem["problem"], problem)
+                    stop_strings = get_stop_strings_for_prompt(prompt_text, problem)
                     prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
                     trajs = sample_trajectories(
                         model, tokenizer, prompt_ids, effective_delta_dev,
                         N_traj, max_gen, temperature, top_p, top_k,
                         problem["solution"], reward_fn, max_gen,
                         lambda_c, lambda_l,
+                        stop_strings=stop_strings,
+                        problem=problem,
                     )
                     cumulative_reward_evals += len(trajs)
 

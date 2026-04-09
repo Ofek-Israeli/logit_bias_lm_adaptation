@@ -12,7 +12,7 @@ import logging
 import torch
 from transformers import GenerationConfig
 
-from minerva_prompt import STOP_STRING, build_prompt
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
 
@@ -60,7 +60,8 @@ def evaluate_validation(
     total_gen_length = 0
     predictions: list[dict] = []
 
-    prompts = [build_prompt(p["problem"]) for p in val_problems]
+    prompts = [build_prompt(p["problem"], p) for p in val_problems]
+    stop_strings = get_stop_strings_for_prompt(prompts[0], val_problems[0]) if prompts else ["Problem:"]
 
     for i in range(0, total, batch_size):
         batch_prompts = prompts[i : i + batch_size]
@@ -76,7 +77,7 @@ def evaluate_validation(
                 generation_config=gen_config,
                 logits_processor=[bias_proc],
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                stop_strings=stop_strings, tokenizer=tokenizer,
             )
 
         prompt_len = encoded["input_ids"].shape[1]
@@ -86,10 +87,10 @@ def evaluate_validation(
             gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
             num_tokens = gen_ids.shape[0]
 
-            c = compute_correctness(gen_text, prob["solution"])
+            c = compute_correctness(gen_text, prob["solution"], problem=prob)
             r = compute_reward(
                 gen_text, prob["solution"], reward_mode, max_length,
-                num_tokens, lambda_correctness, lambda_length,
+                num_tokens, lambda_correctness, lambda_length, problem=prob,
             )
             correct += int(c)
             total_reward += r

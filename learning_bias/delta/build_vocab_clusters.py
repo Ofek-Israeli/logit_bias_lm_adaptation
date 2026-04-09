@@ -46,6 +46,7 @@ from config_loader import (
     load_config,
     require_designation,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from pca_embeddings import extract_embeddings, fit_pca, l2_normalize_rows, reduce_embeddings
 
@@ -489,6 +490,7 @@ def main() -> None:
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     devices = get_devices(cfg)
     device = devices[0] if devices else "cuda:0"
+    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
 
     output_root = get_str(cfg, "CLUSTER_VOCAB_OUTPUT_DIR", "")
     if not output_root:
@@ -529,6 +531,7 @@ def main() -> None:
     out_dir = Path(output_root) / f"clusters_{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     log.info(
         "Loading embeddings from model=%s, source=%s, device=%s, backend=%s, metrics=%s",

@@ -30,6 +30,7 @@ from config_loader import (
     load_config,
     require_designation,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from reinforce_common import center_delta
@@ -166,6 +167,7 @@ def main() -> None:
     out_dir = Path(output_dir) / "eval_reinforce_cp" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     metrics_path = out_dir / "train_log.jsonl"
     writer = jsonlines.open(str(metrics_path), mode="w")

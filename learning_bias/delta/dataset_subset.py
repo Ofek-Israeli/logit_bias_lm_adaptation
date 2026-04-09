@@ -1,8 +1,10 @@
-"""Index parsing and subset selection for MATH dataset manifests."""
+"""Index parsing and subset selection for benchmark datasets."""
 
 from __future__ import annotations
 
 import logging
+import random
+import re
 from pathlib import Path
 
 import jsonlines
@@ -77,6 +79,39 @@ HENDRYCKS_MATH_SUBJECTS = [
     "precalculus",
 ]
 
+GPQA_VARIANTS = ["gpqa_main", "gpqa_extended", "gpqa_diamond"]
+_SPLIT_SUBSET_KEYS = {"cluster", "train", "valid", "test"}
+_SPLIT_METADATA_KEYS = {
+    "benchmark",
+    "variants",
+    "gpqa_variants",
+    "aime_variants",
+    "task",
+    "dataset",
+}
+
+AIME_VARIANT_SPECS = {
+    "aime": {
+        "dataset_path": "gneubig/aime-1983-2024",
+        "default_split": "train",
+        "question_key": "Question",
+        "answer_key": "Answer",
+    },
+    "aime24": {
+        "dataset_path": "Maxwell-Jia/AIME_2024",
+        "default_split": "train",
+        "question_key": "Problem",
+        "answer_key": "Answer",
+    },
+    "aime25": {
+        "dataset_path": "math-ai/aime25",
+        "default_split": "test",
+        "question_key": "problem",
+        "answer_key": "answer",
+    },
+}
+AIME_VARIANTS = list(AIME_VARIANT_SPECS.keys())
+
 # Map dataset subject name to lm_eval minerva_math task name
 SUBJECT_TO_LMEVAL_TASK = {
     "algebra": "minerva_math_algebra",
@@ -92,6 +127,10 @@ SUBJECT_TO_LMEVAL_TASK = {
 def build_lmeval_samples(
     global_indices: list[int],
     split: str = "test",
+    benchmark: str = "minerva_math",
+    gpqa_variants: list[str] | None = None,
+    aime_variants: list[str] | None = None,
+    gpqa_setting: str = "zeroshot",
 ) -> dict[str, list[int]]:
     """Map global indices (our convention) to lm_eval samples dict.
 
@@ -102,16 +141,44 @@ def build_lmeval_samples(
     global_idx = 0
     global_indices_set = set(global_indices)
 
-    for subj in HENDRYCKS_MATH_SUBJECTS:
-        ds = load_dataset("EleutherAI/hendrycks_math", name=subj, split=split)
-        task_name = SUBJECT_TO_LMEVAL_TASK[subj]
-        local_indices: list[int] = []
-        for local_idx, _ in enumerate(ds):
-            if global_idx in global_indices_set:
-                local_indices.append(local_idx)
-            global_idx += 1
-        if local_indices:
-            per_task[task_name] = local_indices
+    if benchmark == "minerva_math":
+        for subj in HENDRYCKS_MATH_SUBJECTS:
+            ds = load_dataset("EleutherAI/hendrycks_math", name=subj, split=split)
+            task_name = SUBJECT_TO_LMEVAL_TASK[subj]
+            local_indices: list[int] = []
+            for local_idx, _ in enumerate(ds):
+                if global_idx in global_indices_set:
+                    local_indices.append(local_idx)
+                global_idx += 1
+            if local_indices:
+                per_task[task_name] = local_indices
+    elif benchmark == "gpqa":
+        variants = gpqa_variants or list(GPQA_VARIANTS)
+        for variant in variants:
+            ds = load_dataset("Idavidrein/gpqa", name=variant, split=split)
+            task_name = f"{variant}_{gpqa_setting}"
+            local_indices: list[int] = []
+            for local_idx, _ in enumerate(ds):
+                if global_idx in global_indices_set:
+                    local_indices.append(local_idx)
+                global_idx += 1
+            if local_indices:
+                per_task[task_name] = local_indices
+    elif benchmark == "aime":
+        variants = aime_variants or list(AIME_VARIANTS)
+        for variant in variants:
+            spec = AIME_VARIANT_SPECS[variant]
+            hf_split = _resolve_aime_split(split, variant)
+            ds = load_dataset(spec["dataset_path"], split=hf_split)
+            local_indices: list[int] = []
+            for local_idx, _ in enumerate(ds):
+                if global_idx in global_indices_set:
+                    local_indices.append(local_idx)
+                global_idx += 1
+            if local_indices:
+                per_task[variant] = local_indices
+    else:
+        raise ValueError(f"Unsupported benchmark: {benchmark!r}")
 
     return per_task
 
@@ -120,26 +187,23 @@ def load_problems(
     task: str = "minerva_math",
     split: str = "test",
     indices: list[int] | None = None,
+    gpqa_variants: list[str] | None = None,
+    aime_variants: list[str] | None = None,
 ) -> list[dict]:
-    """Load MATH problems (EleutherAI/hendrycks_math), optionally filtered to specific indices.
+    """Load benchmark problems, optionally filtered to specific indices.
 
     Returns a list of dicts with keys: index, problem, solution, subject, level.
     """
-    all_problems: list[dict] = []
-    global_idx = 0
-    for subj in HENDRYCKS_MATH_SUBJECTS:
-        ds = load_dataset("EleutherAI/hendrycks_math", name=subj, split=split)
-        for row in ds:
-            all_problems.append(
-                {
-                    "index": global_idx,
-                    "problem": row["problem"],
-                    "solution": row["solution"],
-                    "subject": subj,
-                    "level": row.get("level", ""),
-                }
-            )
-            global_idx += 1
+    if task == "minerva_math":
+        all_problems = _load_all_problems_for_split("minerva_math", split)
+    elif task == "gpqa":
+        variants = gpqa_variants or list(GPQA_VARIANTS)
+        all_problems = _load_all_gpqa_for_split(split, variants)
+    elif task == "aime":
+        variants = aime_variants or list(AIME_VARIANTS)
+        all_problems = _load_all_aime_for_split(split, variants)
+    else:
+        raise ValueError(f"Unsupported task: {task!r}")
 
     if indices is not None:
         max_idx = len(all_problems) - 1
@@ -159,16 +223,27 @@ def load_problems(
 # ---------------------------------------------------------------------------
 
 
-def _parse_entry(entry: str) -> list[tuple[str, int]]:
-    """Parse a single YAML entry like 'test:0-2499' or 'train:42'.
+def _parse_entry(entry: str) -> list[tuple[str, str | None, int]]:
+    """Parse a single YAML entry.
 
-    Returns list of (hf_split, global_index) tuples.
+    Supported forms:
+      - "<hf_split>:<index_or_range>" (Minerva-compatible)
+      - "<hf_split>:<variant>:<index_or_range>" (GPQA)
+
+    Returns list of (hf_split, variant_or_none, global_index) tuples.
     """
     if ":" not in entry:
         raise ValueError(f"Split entry must contain ':', got: {entry!r}")
-    hf_split, spec = entry.split(":", 1)
-    hf_split = hf_split.strip()
-    spec = spec.strip()
+    parts = [p.strip() for p in entry.split(":")]
+    if len(parts) == 2:
+        hf_split, spec = parts
+        variant = None
+    elif len(parts) == 3:
+        hf_split, variant, spec = parts
+    else:
+        raise ValueError(
+            f"Split entry must be '<split>:<idx>' or '<split>:<variant>:<idx>', got: {entry!r}"
+        )
     if not hf_split:
         raise ValueError(f"Empty HF split name in entry: {entry!r}")
 
@@ -177,15 +252,15 @@ def _parse_entry(entry: str) -> list[tuple[str, int]]:
         start, end = int(parts[0].strip()), int(parts[1].strip())
         if start < 0 or end < start:
             raise ValueError(f"Invalid range {start}-{end} in entry: {entry!r}")
-        return [(hf_split, i) for i in range(start, end + 1)]
+        return [(hf_split, variant, i) for i in range(start, end + 1)]
     else:
         idx = int(spec)
         if idx < 0:
             raise ValueError(f"Negative index in entry: {entry!r}")
-        return [(hf_split, idx)]
+        return [(hf_split, variant, idx)]
 
 
-def parse_split_yaml(path: str | Path) -> dict[str, list[tuple[str, int]]]:
+def parse_split_yaml(path: str | Path) -> dict[str, list[tuple[str, str | None, int]]]:
     """Parse a YAML file defining train/valid/test subsets.
 
     Expected format::
@@ -197,20 +272,21 @@ def parse_split_yaml(path: str | Path) -> dict[str, list[tuple[str, int]]]:
         test:
           - test:2500-4999
 
-    Returns ``{"train": [("train", 0), ...], "valid": [...], "test": [...]}``.
+    Returns
+    ``{"train": [("train", None, 0), ...], "valid": [...], "test": [...]}``.
     """
-    path = Path(path)
-    if not path.exists():
-        raise FileNotFoundError(f"Split YAML not found: {path}")
+    raw = _read_split_yaml(path)
 
-    with open(path) as f:
-        raw = yaml.safe_load(f)
-
-    if not isinstance(raw, dict):
-        raise ValueError(f"Expected top-level dict in {path}, got {type(raw).__name__}")
-
-    result: dict[str, list[tuple[str, int]]] = {}
+    result: dict[str, list[tuple[str, str | None, int]]] = {}
     for subset_name, entries in raw.items():
+        if subset_name in _SPLIT_METADATA_KEYS:
+            continue
+        if subset_name not in _SPLIT_SUBSET_KEYS:
+            # Preserve forward compatibility for custom subset names.
+            log.warning(
+                "Unknown subset key '%s' in split YAML; parsing as a subset list.",
+                subset_name,
+            )
         if entries is None:
             result[subset_name] = []
             continue
@@ -219,7 +295,7 @@ def parse_split_yaml(path: str | Path) -> dict[str, list[tuple[str, int]]]:
                 f"Expected list for subset '{subset_name}' in {path}, "
                 f"got {type(entries).__name__}"
             )
-        pairs: list[tuple[str, int]] = []
+        pairs: list[tuple[str, str | None, int]] = []
         for entry in entries:
             pairs.extend(_parse_entry(str(entry)))
         result[subset_name] = pairs
@@ -231,7 +307,7 @@ def load_problems_from_yaml(
     yaml_path: str | Path,
     subset: str,
 ) -> list[dict]:
-    """Load MATH problems for a named subset defined in a split YAML file.
+    """Load benchmark problems for a named subset defined in split YAML.
 
     Each problem dict has keys: index, problem, solution, subject, level, hf_split.
     The ``index`` field is the global index within the HF split.
@@ -247,34 +323,85 @@ def load_problems_from_yaml(
     if not entries:
         return []
 
-    needed_splits: dict[str, set[int]] = {}
-    for hf_split, idx in entries:
-        needed_splits.setdefault(hf_split, set()).add(idx)
+    raw = _read_split_yaml(yaml_path)
+    benchmark = _parse_benchmark(raw)
+    default_variants = _parse_gpqa_variants(raw)
+    default_aime_variants = _parse_aime_variants(raw)
+
+    needed_splits: dict[tuple[str, str | None], set[int]] = {}
+    for hf_split, variant, idx in entries:
+        if benchmark == "gpqa" and variant is None:
+            if len(default_variants) != 1:
+                raise ValueError(
+                    "GPQA split YAML entries must include variant "
+                    "('<split>:<variant>:<index>') or set exactly one default variant."
+                )
+            variant = default_variants[0]
+        if benchmark == "aime" and variant is None:
+            if len(default_aime_variants) != 1:
+                raise ValueError(
+                    "AIME split YAML entries must include variant "
+                    "('<split>:<variant>:<index>') or set exactly one default AIME variant."
+                )
+            variant = default_aime_variants[0]
+        needed_splits.setdefault((hf_split, variant), set()).add(idx)
 
     # Load each required HF split once and build a lookup
-    split_data: dict[str, list[dict]] = {}
-    for hf_split in needed_splits:
-        if hf_split not in split_data:
-            split_data[hf_split] = _load_all_problems_for_split(hf_split)
+    split_data: dict[tuple[str, str | None], list[dict]] = {}
+    for hf_split, variant in needed_splits:
+        key = (hf_split, variant)
+        if key not in split_data:
+            split_data[key] = _load_all_problems_for_split(
+                benchmark, hf_split, gpqa_variant=variant
+            )
 
     problems: list[dict] = []
-    for hf_split, idx in entries:
-        all_probs = split_data[hf_split]
+    for hf_split, variant, idx in entries:
+        if benchmark == "gpqa" and variant is None:
+            variant = default_variants[0]
+        if benchmark == "aime" and variant is None:
+            variant = default_aime_variants[0]
+        all_probs = split_data[(hf_split, variant)]
         if idx >= len(all_probs):
             raise ValueError(
-                f"Index {idx} out of range for HF split '{hf_split}' "
+                f"Index {idx} out of range for split '{hf_split}' "
                 f"(has {len(all_probs)} problems)."
             )
         prob = all_probs[idx].copy()
         prob["hf_split"] = hf_split
+        prob["benchmark"] = benchmark
+        if variant is not None:
+            if benchmark == "gpqa":
+                prob["gpqa_variant"] = variant
+            if benchmark == "aime":
+                prob["aime_variant"] = variant
         problems.append(prob)
 
     log.info(f"Loaded {len(problems)} problems for subset '{subset}' from {yaml_path}")
     return problems
 
 
-def _load_all_problems_for_split(hf_split: str) -> list[dict]:
-    """Load all MATH problems for a single HF split, in global-index order."""
+def _load_all_problems_for_split(
+    benchmark: str,
+    hf_split: str,
+    gpqa_variant: str | None = None,
+) -> list[dict]:
+    """Load all problems for a benchmark split, in global-index order."""
+    if benchmark == "minerva_math":
+        return _load_all_minerva_for_split(hf_split)
+    if benchmark == "gpqa":
+        if gpqa_variant is None:
+            raise ValueError("gpqa_variant is required when benchmark='gpqa'")
+        return _load_all_gpqa_variant_for_split(hf_split, gpqa_variant)
+    if benchmark == "aime":
+        if gpqa_variant is None:
+            raise ValueError("aime_variant is required when benchmark='aime'")
+        return _load_all_aime_variant_for_split(hf_split, gpqa_variant)
+    raise ValueError(f"Unsupported benchmark: {benchmark!r}")
+
+
+def _load_all_minerva_for_split(hf_split: str) -> list[dict]:
+    """Load all Minerva problems for a single HF split."""
     all_problems: list[dict] = []
     global_idx = 0
     for subj in HENDRYCKS_MATH_SUBJECTS:
@@ -287,7 +414,230 @@ def _load_all_problems_for_split(hf_split: str) -> list[dict]:
                     "solution": row["solution"],
                     "subject": subj,
                     "level": row.get("level", ""),
+                    "benchmark": "minerva_math",
                 }
             )
             global_idx += 1
     return all_problems
+
+
+def _load_all_gpqa_for_split(hf_split: str, variants: list[str]) -> list[dict]:
+    """Load all GPQA variants for one split and concatenate in variant order."""
+    all_problems: list[dict] = []
+    for variant in variants:
+        all_problems.extend(_load_all_gpqa_variant_for_split(hf_split, variant))
+    # Reindex globally across selected variants.
+    for i, p in enumerate(all_problems):
+        p["index"] = i
+    return all_problems
+
+
+def _load_all_aime_for_split(hf_split: str, variants: list[str]) -> list[dict]:
+    """Load all AIME variants for one split and concatenate in variant order."""
+    all_problems: list[dict] = []
+    for variant in variants:
+        all_problems.extend(_load_all_aime_variant_for_split(hf_split, variant))
+    # Reindex globally across selected variants.
+    for i, p in enumerate(all_problems):
+        p["index"] = i
+    return all_problems
+
+
+def _load_all_aime_variant_for_split(hf_split: str, variant: str) -> list[dict]:
+    """Load an AIME variant split and normalize to the shared problem schema."""
+    if variant not in AIME_VARIANTS:
+        raise ValueError(f"Unsupported AIME variant: {variant!r}")
+    spec = AIME_VARIANT_SPECS[variant]
+    split = _resolve_aime_split(hf_split, variant)
+    ds = load_dataset(spec["dataset_path"], split=split)
+
+    all_problems: list[dict] = []
+    for global_idx, row in enumerate(ds):
+        all_problems.append(
+            _normalize_aime_row(
+                row,
+                global_idx=global_idx,
+                variant=variant,
+                question_key=spec["question_key"],
+                answer_key=spec["answer_key"],
+            )
+        )
+    return all_problems
+
+
+def _load_all_gpqa_variant_for_split(hf_split: str, variant: str) -> list[dict]:
+    """Load a GPQA variant split and normalize to the shared problem schema."""
+    split = _resolve_gpqa_split(hf_split)
+    try:
+        ds = load_dataset("Idavidrein/gpqa", name=variant, split=split)
+    except Exception as e:
+        raise RuntimeError(
+            "Failed to load GPQA dataset (Idavidrein/gpqa). "
+            "GPQA is gated; accept HF terms and run 'huggingface-cli login'."
+        ) from e
+    all_problems: list[dict] = []
+    variant_offset = GPQA_VARIANTS.index(variant) if variant in GPQA_VARIANTS else 0
+    for global_idx, row in enumerate(ds):
+        all_problems.append(
+            _normalize_gpqa_row(
+                row,
+                global_idx=global_idx,
+                variant=variant,
+                seed=42 + (variant_offset * 1_000_000) + global_idx,
+            )
+        )
+    return all_problems
+
+
+def _resolve_gpqa_split(split: str) -> str:
+    if split != "train":
+        log.warning(
+            "GPQA dataset exposes only HF split 'train'; requested '%s', using 'train'.",
+            split,
+        )
+    return "train"
+
+
+def _resolve_aime_split(split: str, variant: str) -> str:
+    spec = AIME_VARIANT_SPECS[variant]
+    default_split = spec["default_split"]
+    if split != default_split:
+        log.warning(
+            "AIME variant '%s' uses HF split '%s'; requested '%s', using '%s'.",
+            variant,
+            default_split,
+            split,
+            default_split,
+        )
+    return default_split
+
+
+def _preprocess_gpqa_text(text: str | None) -> str:
+    if text is None:
+        return " "
+    out = text.strip()
+    out = out.replace(" [title]", ". ")
+    out = re.sub(r"\[.*?\]", "", out)
+    out = out.replace("  ", " ")
+    return out
+
+
+def _normalize_gpqa_row(row: dict, global_idx: int, variant: str, seed: int) -> dict:
+    """Normalize one GPQA record to the internal problem schema.
+
+    We use deterministic shuffling so YAML index selections are stable.
+    """
+    question = _preprocess_gpqa_text(row.get("Question"))
+    choices = [
+        _preprocess_gpqa_text(row.get("Incorrect Answer 1")),
+        _preprocess_gpqa_text(row.get("Incorrect Answer 2")),
+        _preprocess_gpqa_text(row.get("Incorrect Answer 3")),
+        _preprocess_gpqa_text(row.get("Correct Answer")),
+    ]
+    rng = random.Random(seed)
+    rng.shuffle(choices)
+    correct_answer = _preprocess_gpqa_text(row.get("Correct Answer"))
+    correct_idx = choices.index(correct_answer)
+    answer_label = f"({chr(65 + correct_idx)})"
+
+    prompt = (
+        "What is the correct answer to this question:"
+        f"{question}\nChoices:\n"
+        f"(A) {choices[0]}\n"
+        f"(B) {choices[1]}\n"
+        f"(C) {choices[2]}\n"
+        f"(D) {choices[3]}\n"
+        "Answer:"
+    )
+    return {
+        "index": global_idx,
+        "problem": prompt,
+        "solution": answer_label,
+        "subject": variant,
+        "level": "",
+        "benchmark": "gpqa",
+        "gpqa_variant": variant,
+        "choices": choices,
+        "question": question,
+    }
+
+
+def _normalize_aime_row(
+    row: dict,
+    global_idx: int,
+    variant: str,
+    question_key: str,
+    answer_key: str,
+) -> dict:
+    """Normalize one AIME record to the internal problem schema."""
+    question = str(row.get(question_key, "")).strip()
+    answer = str(row.get(answer_key, "")).strip()
+    return {
+        "index": global_idx,
+        "problem": question,
+        "solution": answer,
+        "subject": variant,
+        "level": "",
+        "benchmark": "aime",
+        "aime_variant": variant,
+        "aime_answer_key": answer_key,
+        "aime_question_key": question_key,
+        "aime_doc": dict(row),
+    }
+
+
+def _read_split_yaml(path: str | Path) -> dict:
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Split YAML not found: {path}")
+    with open(path) as f:
+        raw = yaml.safe_load(f)
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected top-level dict in {path}, got {type(raw).__name__}")
+    return raw
+
+
+def _parse_benchmark(raw: dict) -> str:
+    benchmark_raw = raw.get("benchmark", "minerva_math")
+    if isinstance(benchmark_raw, list):
+        if not benchmark_raw:
+            return "minerva_math"
+        benchmark = str(benchmark_raw[0]).strip()
+    else:
+        benchmark = str(benchmark_raw).strip()
+    benchmark = benchmark or "minerva_math"
+    if benchmark not in {"minerva_math", "gpqa", "aime"}:
+        raise ValueError(f"Unsupported benchmark in split YAML: {benchmark!r}")
+    return benchmark
+
+
+def _parse_gpqa_variants(raw: dict) -> list[str]:
+    variants_raw = raw.get("gpqa_variants", raw.get("variants", []))
+    if isinstance(variants_raw, str):
+        variants = [x.strip() for x in variants_raw.split(",") if x.strip()]
+    elif isinstance(variants_raw, list):
+        variants = [str(x).strip() for x in variants_raw if str(x).strip()]
+    else:
+        variants = []
+    if not variants:
+        return list(GPQA_VARIANTS)
+    invalid = [v for v in variants if v not in GPQA_VARIANTS]
+    if invalid:
+        raise ValueError(f"Unsupported GPQA variants: {invalid}")
+    return variants
+
+
+def _parse_aime_variants(raw: dict) -> list[str]:
+    variants_raw = raw.get("aime_variants", raw.get("variants", []))
+    if isinstance(variants_raw, str):
+        variants = [x.strip() for x in variants_raw.split(",") if x.strip()]
+    elif isinstance(variants_raw, list):
+        variants = [str(x).strip() for x in variants_raw if str(x).strip()]
+    else:
+        variants = []
+    if not variants:
+        return list(AIME_VARIANTS)
+    invalid = [v for v in variants if v not in AIME_VARIANTS]
+    if invalid:
+        raise ValueError(f"Unsupported AIME variants: {invalid}")
+    return variants

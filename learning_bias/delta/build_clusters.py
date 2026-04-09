@@ -36,9 +36,10 @@ from config_loader import (
     load_config,
     require_designation,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
-from minerva_prompt import STOP_STRING, build_prompt
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -56,7 +57,8 @@ def _generate_answers(
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
-    prompts = [build_prompt(p["problem"]) for p in problems]
+    prompts = [build_prompt(p["problem"], p) for p in problems]
+    stop_strings = get_stop_strings_for_prompt(prompts[0], problems[0]) if prompts else ["Problem:"]
     answers: list[str] = []
 
     for i in tqdm(range(0, len(prompts), batch_size), desc="generating answers"):
@@ -69,7 +71,7 @@ def _generate_answers(
             outputs = model.generate(
                 **encoded, generation_config=gen_config,
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                stop_strings=stop_strings, tokenizer=tokenizer,
             )
 
         prompt_len = encoded["input_ids"].shape[1]
@@ -307,6 +309,7 @@ def main() -> None:
     out_dir = Path(output_dir) / f"clusters_{timestamp}"
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     with open(out_dir / "generated_answers.json", "w") as f:
         json.dump(answers, f, indent=2)

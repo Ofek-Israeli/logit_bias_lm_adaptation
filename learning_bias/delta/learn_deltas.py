@@ -46,10 +46,13 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    verify_resume_split_yaml_matches_from_checkpoint,
+    verify_resume_split_yaml_matches,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
-from minerva_prompt import STOP_STRING, build_prompt
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import center_delta
 from reward import SUPPORTED_REWARD_MODES, compute_reward
 
@@ -223,6 +226,8 @@ def main() -> None:
         raise ValueError("At least one of DELTA_Q_ENABLE and DELTA_LOGZ_ENABLE must be set")
     if resume_path and not Path(resume_path).exists():
         raise FileNotFoundError(f"DELTA_RESUME_PATH does not exist: {resume_path}")
+    if resume_path:
+        verify_resume_split_yaml_matches_from_checkpoint(resume_path, split_yaml)
     if resume_run_dir and not Path(resume_run_dir).exists():
         raise FileNotFoundError(f"RESUME_RUN_DIR does not exist: {resume_run_dir}")
 
@@ -237,7 +242,11 @@ def main() -> None:
                 "one is required for learn-deltas."
             )
         test_indices = parse_index_string(test_indices_str)
-        problems = load_problems(task="minerva_math", split="test", indices=test_indices)
+        problems = load_problems(
+            task="minerva_math",
+            split="test",
+            indices=test_indices,
+        )
 
     N = len(problems)
     V_label = num_candidate_tok if num_candidate_tok > 0 else "all"
@@ -325,17 +334,17 @@ def main() -> None:
         run_dir = Path(resume_run_dir)
         timestamp = run_dir.name
         log.info(f"Resuming into existing run directory: {run_dir}")
+        verify_resume_split_yaml_matches(run_dir, split_yaml)
     else:
         timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         run_name = get_str(cfg, "RUN_NAME", "") or "learn_deltas"
         run_dir = Path(output_dir) / run_name / timestamp
     ckpt_dir = run_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        config_snapshot = write_config_snapshot(run_dir)
-        log.info(f"Saved config snapshot: {config_snapshot}")
-    except Exception as e:
-        log.warning(f"Could not save config snapshot into {run_dir}: {e}")
+    config_snapshot = write_config_snapshot(run_dir)
+    log.info(f"Saved config snapshot: {config_snapshot}")
+    split_snapshot = write_split_yaml_snapshot(run_dir, split_yaml)
+    log.info(f"Saved split YAML snapshot: {split_snapshot}")
 
     # Encoder setup (if enabled and the corresponding estimator is on)
     ffn = None
@@ -623,6 +632,67 @@ def main() -> None:
     orig_padding_side = tokenizer.padding_side
     need_buffer = logz_enable or (q_enable and M > 1 and logz_enable)
 
+    def _is_cuda_oom(exc: BaseException) -> bool:
+        return isinstance(exc, torch.OutOfMemoryError) or ("CUDA out of memory" in str(exc))
+
+    def _generate_with_adaptive_batch(encoded_inputs: dict, gen_config, stop_strings: list[str]) -> torch.Tensor:
+        """Run generation and split batch recursively on CUDA OOM."""
+        input_ids = encoded_inputs["input_ids"]
+        attention_mask = encoded_inputs.get("attention_mask")
+        local_cfg = GenerationConfig(**gen_config.to_dict())
+        try:
+            with torch.no_grad():
+                return model.generate(
+                    **encoded_inputs,
+                    generation_config=local_cfg,
+                    pad_token_id=tokenizer.pad_token_id,
+                    stop_strings=stop_strings,
+                    tokenizer=tokenizer,
+                )
+        except Exception as e:
+            if not _is_cuda_oom(e):
+                raise
+            batch_size = int(input_ids.shape[0])
+            if batch_size <= 1:
+                raise RuntimeError(
+                    "CUDA OOM even with micro-batch size 1. Keeping CONFIG_DELTA_MAX_LENGTH fixed; "
+                    "terminate and reduce config/model memory footprint."
+                ) from e
+            torch.cuda.empty_cache()
+            mid = batch_size // 2
+            log.warning(
+                "CUDA OOM with generation batch size=%d; retrying with halves (%d + %d).",
+                batch_size,
+                mid,
+                batch_size - mid,
+            )
+            left_inputs = {"input_ids": input_ids[:mid]}
+            right_inputs = {"input_ids": input_ids[mid:]}
+            if attention_mask is not None:
+                left_inputs["attention_mask"] = attention_mask[:mid]
+                right_inputs["attention_mask"] = attention_mask[mid:]
+            left = _generate_with_adaptive_batch(left_inputs, gen_config, stop_strings)
+            right = _generate_with_adaptive_batch(right_inputs, gen_config, stop_strings)
+            # Recursive halves may have different output sequence lengths.
+            max_len = max(int(left.shape[1]), int(right.shape[1]))
+            if int(left.shape[1]) < max_len:
+                pad = torch.full(
+                    (left.shape[0], max_len - int(left.shape[1])),
+                    tokenizer.pad_token_id,
+                    device=left.device,
+                    dtype=left.dtype,
+                )
+                left = torch.cat([left, pad], dim=1)
+            if int(right.shape[1]) < max_len:
+                pad = torch.full(
+                    (right.shape[0], max_len - int(right.shape[1])),
+                    tokenizer.pad_token_id,
+                    device=right.device,
+                    dtype=right.dtype,
+                )
+                right = torch.cat([right, pad], dim=1)
+            return torch.cat([left, right], dim=0)
+
     for epoch in range(1, num_epochs + 1):
         epoch_problems = list(problems)
         random.shuffle(epoch_problems)
@@ -670,19 +740,23 @@ def main() -> None:
                     distributed_results_by_step = {int(r["step"]): r for r in distributed_results}
             else:
                 # --- Batched trajectory generation ---
-                prompt_texts = [build_prompt(p["problem"]) for p in batch_problems]
+                prompt_texts = [build_prompt(p["problem"], p) for p in batch_problems]
                 tokenizer.padding_side = "left"
                 encoded = tokenizer(
                     prompt_texts, return_tensors="pt", padding=True, truncation=False,
                 ).to(compute_device)
                 tokenizer.padding_side = orig_padding_side
 
-                with torch.no_grad():
-                    traj_outputs = model.generate(
-                        **encoded, generation_config=gen_config_traj,
-                        pad_token_id=tokenizer.pad_token_id,
-                        stop_strings=[STOP_STRING], tokenizer=tokenizer,
-                    )
+                stop_strings = (
+                    get_stop_strings_for_prompt(prompt_texts[0], batch_problems[0])
+                    if prompt_texts
+                    else ["Problem:"]
+                )
+                traj_outputs = _generate_with_adaptive_batch(
+                    {"input_ids": encoded["input_ids"], "attention_mask": encoded["attention_mask"]},
+                    gen_config_traj,
+                    stop_strings,
+                )
 
                 prompt_lens = encoded["attention_mask"].sum(dim=1)
 
@@ -722,6 +796,7 @@ def main() -> None:
                         continue
 
                     prompt_ids_i = encoded["input_ids"][bi, -plen:].unsqueeze(0)
+                    problem_stop_strings = get_stop_strings_for_prompt(prompt_texts[bi], batch_problems[bi])
 
                     if num_sampled_pos > 0 and num_sampled_pos < traj_len:
                         S_i = sorted(random.sample(range(traj_len), num_sampled_pos))
@@ -781,13 +856,11 @@ def main() -> None:
                             batch_size_a = input_ids.shape[0]
 
                             for _m in range(M):
-                                with torch.no_grad():
-                                    continuations = model.generate(
-                                        input_ids, generation_config=gen_config_cont,
-                                        attention_mask=attention_mask,
-                                        pad_token_id=tokenizer.pad_token_id,
-                                        stop_strings=[STOP_STRING], tokenizer=tokenizer,
-                                    )
+                                continuations = _generate_with_adaptive_batch(
+                                    {"input_ids": input_ids, "attention_mask": attention_mask},
+                                    gen_config_cont,
+                                    problem_stop_strings,
+                                )
                                 for j in range(batch_size_a):
                                     abs_j = chunk_start + j
                                     gen_part = continuations[j, input_ids.shape[1]:]
@@ -797,6 +870,7 @@ def main() -> None:
                                         gen_text, prob["solution"],
                                         reward_mode, max_length, num_tokens,
                                         lambda_c, lambda_l,
+                                        problem=prob,
                                     )
                                     cumulative_reward_evals += 1
                                     if need_buffer:
@@ -814,9 +888,7 @@ def main() -> None:
                                     # Horvitz-Thompson correction for token subsampling.
                                     numerator[tok] += weight * token_weight * mean_r
                                 if logz_enable:
-                                    scaled_r = reward_buf[j] / tau
-                                    max_sr = np.max(scaled_r)
-                                    logz_val = max_sr + np.log(np.mean(np.exp(scaled_r - max_sr)))
+                                    logz_val = np.log(np.mean(np.exp(reward_buf[j] / tau)))
                                     # Horvitz-Thompson correction for token subsampling.
                                     logz_numerator[tok] += weight * token_weight * logz_val
 

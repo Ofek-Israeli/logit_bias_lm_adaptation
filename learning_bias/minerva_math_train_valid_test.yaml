@@ -4,11 +4,13 @@
 
 benchmark: 
   - minerva_math
+
 cluster:
    - train:0-7499
 train:
    - train:0-7499
 valid:
-   - test:0-2499
+   - train:0-255
 test:
-  - test:2500-4999
+  - test:0-4999
+

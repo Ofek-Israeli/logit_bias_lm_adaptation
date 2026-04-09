@@ -29,9 +29,10 @@ from config_loader import (
     get_str,
     load_config,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
-from minerva_prompt import STOP_STRING, build_prompt
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
 from verify_vllm_delta_processor import verify_processor
@@ -92,7 +93,11 @@ def main() -> None:
         if not test_indices_str:
             raise ValueError("No SPLIT_YAML_PATH and TEST_INDICES is empty.")
         test_indices = parse_index_string(test_indices_str)
-        problems = load_problems("minerva_math", "test", test_indices)
+        problems = load_problems(
+            task="minerva_math",
+            split="test",
+            indices=test_indices,
+        )
 
     cp_path = resolve_checkpoint(cfg)
     log.info(f"Testing checkpoint: {cp_path}")
@@ -111,6 +116,7 @@ def main() -> None:
     out_dir = Path(output_dir) / "test_eval" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     verify_processor(
         processor, vocab_size, str(cp_path), model_name,
@@ -139,7 +145,8 @@ def main() -> None:
     total_reward = 0.0
 
     for problem in problems:
-        prompt = build_prompt(problem["problem"])
+        prompt = build_prompt(problem["problem"], problem)
+        stop_strings = get_stop_strings_for_prompt(prompt, problem)
         ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
 
         with torch.no_grad():
@@ -147,13 +154,22 @@ def main() -> None:
                 ids, generation_config=gen_config,
                 logits_processor=LogitsProcessorList([hf_proc]),
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                stop_strings=stop_strings, tokenizer=tokenizer,
             )
         gen_ids = out[0, ids.shape[1]:]
         gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
         num_tokens = gen_ids.shape[0]
-        c = compute_correctness(gen_text, problem["solution"])
-        r = compute_reward(gen_text, problem["solution"], reward_mode, max_length, num_tokens, lambda_c, lambda_l)
+        c = compute_correctness(gen_text, problem["solution"], problem=problem)
+        r = compute_reward(
+            gen_text,
+            problem["solution"],
+            reward_mode,
+            max_length,
+            num_tokens,
+            lambda_c,
+            lambda_l,
+            problem=problem,
+        )
         correct += c
         total_reward += r
 
@@ -186,20 +202,30 @@ def main() -> None:
         logz_correct = 0
         logz_total_reward = 0.0
         for problem in problems:
-            prompt = build_prompt(problem["problem"])
+            prompt = build_prompt(problem["problem"], problem)
+            stop_strings = get_stop_strings_for_prompt(prompt, problem)
             ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
             with torch.no_grad():
                 out = model.generate(
                     ids, generation_config=gen_config,
                     logits_processor=LogitsProcessorList([hf_proc_logz]),
                     pad_token_id=tokenizer.pad_token_id,
-                    stop_strings=[STOP_STRING], tokenizer=tokenizer,
+                    stop_strings=stop_strings, tokenizer=tokenizer,
                 )
             gen_ids_lz = out[0, ids.shape[1]:]
             gen_text_lz = tokenizer.decode(gen_ids_lz, skip_special_tokens=True)
             num_tok_lz = gen_ids_lz.shape[0]
-            c_lz = compute_correctness(gen_text_lz, problem["solution"])
-            r_lz = compute_reward(gen_text_lz, problem["solution"], reward_mode, max_length, num_tok_lz, lambda_c, lambda_l)
+            c_lz = compute_correctness(gen_text_lz, problem["solution"], problem=problem)
+            r_lz = compute_reward(
+                gen_text_lz,
+                problem["solution"],
+                reward_mode,
+                max_length,
+                num_tok_lz,
+                lambda_c,
+                lambda_l,
+                problem=problem,
+            )
             logz_correct += c_lz
             logz_total_reward += r_lz
         metrics["exact_match_logz"] = logz_correct / max(n, 1)

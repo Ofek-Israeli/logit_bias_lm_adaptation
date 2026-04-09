@@ -375,10 +375,12 @@ config ENCODER_GRAD_CLIP_NORM
 endmenu
 
 menu "Cluster-tied vector"
+    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS
 
 config CLUSTER_TIED
     bool "Enable cluster-tied vector"
     default n
+    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS
 
 config CLUSTER_MAP_PATH
     string "Path to token_to_cluster.npy"
@@ -406,6 +408,18 @@ endmenu
 
 menu "build-clusters target config"
     depends on DESIGNATION_BUILD_CLUSTERS
+
+config CLUSTER_K
+    int "Target number of clusters (K)"
+    default 256
+
+config CLUSTER_SEED
+    int "Random seed for KMeans"
+    default 42
+
+config CLUSTER_NORMALIZE
+    bool "L2-normalize embeddings before KMeans"
+    default y
 
 config CLUSTER_EMBEDDING_MODEL
     string "Embedding model for clustering"
@@ -583,6 +597,9 @@ config EVAL_CF_FFN_VAL_INTERVAL
     int "FFN validation interval (epochs)"
     default 50
     depends on EVAL_CF_MODE_FFN
+    help
+      Run validation every N FFN epochs during exact-epoch FFN training in
+      eval-closed-form-cp. A final validation is always run at the last epoch.
 
 config EVAL_CF_FFN_NUM_EPOCHS
     int "FFN exact training epochs before evaluation"
@@ -658,6 +675,25 @@ config EVAL_CF_FFN_PCA_RANDOM_STATE
     int "PCA random state"
     default 42
     depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_PCA_ENABLE
+
+config EVAL_CF_SAVE_GENERATED_ANSWERS
+    bool "Save generated answers for each evaluation pass"
+    default n
+
+config EVAL_CF_ANSWERS_DIR
+    string "Relative generated-answers output directory"
+    default "predictions"
+    depends on EVAL_CF_SAVE_GENERATED_ANSWERS
+
+config EVAL_CF_SAVE_BEST_FFN
+    bool "Save best FFN per head (by validation correctness)"
+    default n
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_BEST_FFN_DIR
+    string "Relative best-FFN output directory"
+    default "best_ffn"
+    depends on EVAL_CF_MODE_FFN && EVAL_CF_SAVE_BEST_FFN
 
 config EVAL_CF_PLOT_ENABLE
     bool "Enable online plot updates"

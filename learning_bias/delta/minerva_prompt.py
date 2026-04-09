@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from lm_eval.tasks.minerva_math.utils import list_fewshot_samples
 
+from aime_harness_adapter import get_aime_stop_strings, render_aime_prompt
+
 STOP_STRING = "Problem:"
+GPQA_STOP_STRING = "What is the correct answer to this question:"
 
 _FEWSHOT_SAMPLES = list_fewshot_samples()
 
@@ -21,6 +24,25 @@ for _s in _FEWSHOT_SAMPLES:
     )
 
 
-def build_prompt(problem_text: str) -> str:
-    """Build a full 4-shot minerva_math prompt for *problem_text*."""
+def build_prompt(problem_text: str, problem: dict | None = None) -> str:
+    """Build prompt for the current benchmark.
+
+    Minerva: prepend 4-shot prefix.
+    GPQA: problem text is already fully formatted and returned as-is.
+    AIME: use lm-eval task `doc_to_text` template exactly.
+    """
+    if problem is not None and str(problem.get("benchmark", "")).lower() == "aime":
+        return render_aime_prompt(problem)
+    stripped = problem_text.lstrip()
+    if stripped.startswith(GPQA_STOP_STRING) and "Choices:\n(A)" in stripped:
+        return problem_text
     return FEWSHOT_PREFIX + "Problem:\n" + problem_text + "\n\nSolution:"
+
+
+def get_stop_strings_for_prompt(prompt_text: str, problem: dict | None = None) -> list[str]:
+    """Return generation stop strings based on prompt style."""
+    if problem is not None and str(problem.get("benchmark", "")).lower() == "aime":
+        return get_aime_stop_strings(problem)
+    if prompt_text.lstrip().startswith(GPQA_STOP_STRING):
+        return [GPQA_STOP_STRING]
+    return [STOP_STRING]

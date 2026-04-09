@@ -32,6 +32,7 @@ from config_loader import (
     get_str,
     load_config,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from reinforce_common import center_delta
@@ -128,6 +129,7 @@ def main() -> None:
     out_dir = Path(output_dir) / "eval_single" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     result = {
         "checkpoint": str(cp_path),

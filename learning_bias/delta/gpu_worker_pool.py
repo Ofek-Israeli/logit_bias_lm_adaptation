@@ -31,7 +31,7 @@ def _worker_fn(
 
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    from minerva_prompt import build_prompt
+    from minerva_prompt import build_prompt, get_stop_strings_for_prompt
     from reinforce_common import BiasLogitsProcessor, sample_trajectories
     from val_evaluator import evaluate_validation
 
@@ -59,7 +59,8 @@ def _worker_fn(
                 bias = task["bias"].to(device)
                 results = []
                 for problem in task["problems"]:
-                    prompt_text = build_prompt(problem["problem"])
+                    prompt_text = build_prompt(problem["problem"], problem)
+                    stop_strings = get_stop_strings_for_prompt(prompt_text, problem)
                     prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
                     trajs = sample_trajectories(
                         model, tokenizer, prompt_ids, bias,
@@ -68,6 +69,8 @@ def _worker_fn(
                         problem["solution"], task["reward_mode"],
                         task["max_length_for_reward"],
                         task["lambda_correctness"], task["lambda_length"],
+                        stop_strings=stop_strings,
+                        problem=problem,
                     )
                     grad_contrib = torch.zeros(vocab_size, dtype=torch.float64)
                     traj_summaries = []

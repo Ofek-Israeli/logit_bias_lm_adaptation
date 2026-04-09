@@ -41,10 +41,11 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    write_split_yaml_snapshot,
     write_config_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
-from minerva_prompt import STOP_STRING, build_prompt
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import BiasLogitsProcessor, center_delta
 from reward import compute_correctness
 from val_evaluator import evaluate_validation
@@ -70,7 +71,8 @@ def _evaluate_with_bias(
     correct = 0
     total = 0
     for problem in problems:
-        prompt = build_prompt(problem["problem"])
+        prompt = build_prompt(problem["problem"], problem)
+        stop_strings = get_stop_strings_for_prompt(prompt, problem)
         ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
 
         with torch.no_grad():
@@ -79,11 +81,11 @@ def _evaluate_with_bias(
                 generation_config=gen_config,
                 logits_processor=LogitsProcessorList([hf_proc]),
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=[STOP_STRING],
+                stop_strings=stop_strings,
                 tokenizer=tokenizer,
             )
         gen_text = tokenizer.decode(out[0, ids.shape[1] :], skip_special_tokens=True)
-        correct += compute_correctness(gen_text, problem["solution"])
+        correct += compute_correctness(gen_text, problem["solution"], problem=problem)
         total += 1
 
     return {
@@ -588,6 +590,7 @@ def main() -> None:
     out_dir = base_out / ("checkpoint_eval_logz" if logz_only else "checkpoint_eval") / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     save_metadata(
         out_dir / "metadata.json",

@@ -20,8 +20,8 @@ CONFIG_MODEL_NAME_OR_PATH="meta-llama/Meta-Llama-3.1-8B-Instruct"
 CONFIG_DEVICE="cuda:0,cuda:1,cuda:2,cuda:3"
 CONFIG_TRUST_REMOTE_CODE=y
 CONFIG_OUTPUT_DIR="eval-closed-form-cp-output"
-CONFIG_SPLIT_YAML_PATH="/workspace/ofek-lm-evaluation-harness/learning_bias/gpqa_train_valid_test.yaml"
-CONFIG_DELTA_MAX_LENGTH=350
+CONFIG_SPLIT_YAML_PATH="/workspace/ofek-lm-evaluation-harness/learning_bias/aime_train_valid_test.yaml"
+CONFIG_DELTA_MAX_LENGTH=1024
 CONFIG_DELTA_MEAN_ZERO=y
 CONFIG_RUN_NAME=""
 CONFIG_RESUME_RUN_DIR=""
@@ -30,9 +30,9 @@ CONFIG_RESUME_RUN_DIR=""
 #
 # eval-closed-form-cp target config
 #
-CONFIG_EVAL_CF_CHECKPOINT_PATH="/workspace/ofek-lm-evaluation-harness/learning_bias/logz_cps/gpqa_main/checkpoints/checkpoint_evals_00018432.pt"
-CONFIG_EVAL_CF_SPLIT="valid"
-CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO=y
+CONFIG_EVAL_CF_CHECKPOINT_PATH="/workspace/ofek-lm-evaluation-harness/learning_bias/corr_len_deltas/outputs/learn_deltas_corr_len/20260409T101634/checkpoints/checkpoint_evals_00015492.pt"
+CONFIG_EVAL_CF_SPLIT="test"
+# CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO is not set
 # CONFIG_EVAL_CF_HEAD_Q is not set
 CONFIG_EVAL_CF_HEAD_LOGZ=y
 # CONFIG_EVAL_CF_MODE_RAW is not set
@@ -42,8 +42,8 @@ CONFIG_EVAL_CF_FFN_VAL_INTERVAL=100
 CONFIG_EVAL_CF_FFN_NUM_EPOCHS=1000
 CONFIG_EVAL_CF_FFN_CONVERGENCE_THRESHOLD="1e-6"
 CONFIG_EVAL_CF_FFN_MAX_EPOCHS=1000
-CONFIG_EVAL_CF_FFN_HIDDEN_DIMS="4096,1024,256,64"
-CONFIG_EVAL_CF_FFN_ACTIVATION="GELU"
+CONFIG_EVAL_CF_FFN_HIDDEN_DIMS="2048,1024,512,64"
+CONFIG_EVAL_CF_FFN_ACTIVATION="ReLU"
 CONFIG_EVAL_CF_FFN_DROPOUT="0.0"
 # CONFIG_EVAL_CF_FFN_USE_LAYERNORM is not set
 CONFIG_EVAL_CF_FFN_OPTIMIZER="Adam"

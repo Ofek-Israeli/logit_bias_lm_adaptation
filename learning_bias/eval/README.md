@@ -1,6 +1,6 @@
 # eval/ -- LM Evaluation Harness Integration
 
-Operator guide for running `lm-eval` on `minerva_math` (MATH benchmark) with Kconfig-based configuration.
+Operator guide for running `lm-eval` on `minerva_math` and GPQA with Kconfig-based configuration.
 
 ## Setup
 
@@ -86,3 +86,4 @@ to see the exact prompts sent to the model. Check that:
 - **`lm-eval: command not found`**: Install the parent repo with `pip install -e ".[hf,math]"`
 - **All scores = 0**: Add `--apply_chat_template` for instruct models (set in Kconfig)
 - **`.config` not found**: Run `make defconfig` first
+- **GPQA access errors**: GPQA is gated (`Idavidrein/gpqa`); accept dataset terms on HF and run `huggingface-cli login`

@@ -1,0 +1,143 @@
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\begin{document}
+
+\section*{Simplified logZ estimator used in this repo (under fixed assumptions)}
+
+This is the implemented estimator in
+\texttt{learning\_bias/delta/learn\_deltas.py} and
+\texttt{learning\_bias/delta/learn\_delta\_worker\_pool.py}, simplified with:
+\[
+\texttt{num\_sampled\_pos} < T_i, \qquad k < V.
+\]
+
+\subsection*{Notation}
+\begin{itemize}
+\item $\tau =$ \texttt{CONFIG\_DELTA\_TAU}
+\item $M =$ \texttt{CONFIG\_DELTA\_NUM\_CONTINUATIONS}
+\item $k =$ \texttt{CONFIG\_DELTA\_NUM\_CANDIDATE\_TOKENS}
+\item $V =$ vocabulary size
+\item $T_i =$ trajectory length for example $i$ (generated once, greedily)
+\item $S_i \subset \{0,\dots,T_i-1\}$ sampled positions, with $|S_i|=\texttt{num\_sampled\_pos}$
+\item $A_{i,p}$ sampled candidate tokens at position $p$, with $|A_{i,p}|=k$
+\end{itemize}
+
+Given the assumptions, the two Horvitz--Thompson factors are always:
+\[
+w_i=\frac{T_i}{|S_i|}, \qquad u=\frac{V}{k}.
+\]
+
+\subsection*{Per-row quantity}
+For each row $(i,p,a)$ with $p\in S_i$ and $a\in A_{i,p}$:
+\begin{enumerate}
+\item Force prefix $[h_{i,p},a]$ where $h_{i,p}=[\text{prompt}_i,y_{i,<p}]$.
+\item Generate $M$ continuations and compute rewards $r_{i,p,a,m}$.
+\item Compute direct log-mean-exp:
+\[
+\ell_{i,p,a}
+=
+\log\!\left(\frac{1}{M}\sum_{m=1}^{M}\exp\!\left(\frac{r_{i,p,a,m}}{\tau}\right)\right)
+\;.
+\]
+\end{enumerate}
+
+Here, \emph{force} means we pass the exact token sequence
+$[h_{i,p},a]$ as the model input prefix (conditioning context), and then sample
+only the continuation tokens that come after that prefix. In implementation
+terms, rewards are computed from the generated suffix only, i.e., from tokens
+after the forced prefix boundary.
+
+\subsection*{Accumulator update}
+The implementation adds:
+\[
+\texttt{logz\_numerator}[a]
+\leftarrow
+\texttt{logz\_numerator}[a] + w_i\,u\,\ell_{i,p,a}.
+\]
+\textcolor{green}{We multiply by the Horvitz--Thompson factor $w_i \cdot u$, so that one sampled observation counts as $w_i \cdot u$ similar population units.}
+
+Then after each processed problem:
+\[
+\texttt{total\_T}\leftarrow\texttt{total\_T}+T_i.
+\]
+
+\subsection*{Final stored logZ bias vector}
+The raw logZ head saved/validated as \texttt{delta\_logz} is:
+\[
+\delta^{\log Z}_a=
+\frac{\texttt{logz\_numerator}[a]}{\texttt{total\_T}}.
+\]
+
+\subsection*{Single closed form}
+\[
+\delta^{\log Z}_a
+=
+\frac{1}{\texttt{total\_T}}
+\sum_i
+\frac{T_i}{|S_i|}
+\sum_{p\in S_i}
+\frac{V}{k}
+\sum_{a'\in A_{i,p}}
+\mathbf{1}\{a'=a\}
+\log\!\left(
+\frac{1}{M}\sum_{m=1}^{M}\exp\!\left(\frac{r_{i,p,a',m}}{\tau}\right)
+\right).
+\]
+
+This is exactly what the code computes under the two stated assumptions.
+
+\subsection*{Pseudo code}
+\begin{algorithm}[t]
+\caption{Simplified logZ estimator (NeurIPS-style pseudocode)}
+\label{alg:logz_estimator}
+\begin{algorithmic}[1]
+\Require $\tau, M, k, V$, dataset $D$, $\texttt{num\_sampled\_pos}$
+\State $\texttt{logz\_numerator}[0{:}V{-}1] \gets \mathbf{0}$
+\State $\texttt{total\_T} \gets 0$
+\ForAll{problem $i \in D$}
+  \State $y_i \gets \textproc{GreedyTrajectory}(i)$
+  \State $T_i \gets |y_i|$
+  \State $S_i \gets \textproc{UniformSampleWithoutReplacement}(\{0,\dots,T_i-1\}, \texttt{num\_sampled\_pos})$
+  \State $w_i \gets T_i / |S_i|$
+  \State $u \gets V/k$
+  \ForAll{$p \in S_i$}
+    \State $h_{i,p} \gets \textproc{Concat}(\texttt{prompt}_i, y_i[0{:}p])$ \Comment{\# excluding $p$}
+    \State $A_{i,p} \gets \textproc{UniformSampleWithoutReplacement}(\{0,\dots,V-1\}, k)$
+    \ForAll{$a \in A_{i,p}$}
+      \State $\texttt{rewards} \gets [\ ]$
+      \For{$m = 1,\dots,M$}
+        \State $c \gets \textproc{SampleContinuation}(\textproc{Concat}(h_{i,p}, a))$
+        \State $r \gets \textproc{Reward}(c, i)$
+        \State Append $r$ to $\texttt{rewards}$
+      \EndFor
+      \State $\ell \gets \log\!\left(\frac{1}{M}\sum_m \exp\!\left(\texttt{rewards}[m]/\tau\right)\right)$
+      \State $\texttt{logz\_numerator}[a] \gets \texttt{logz\_numerator}[a] + w_i \cdot u \cdot \ell$
+    \EndFor
+  \EndFor
+  \State $\texttt{total\_T} \gets \texttt{total\_T} + T_i$
+\EndFor
+\For{$a=0,\dots,V-1$}
+  \State $\delta^{\log Z}_a \gets \texttt{logz\_numerator}[a] / \texttt{total\_T}$
+\EndFor
+\State \Return $\delta^{\log Z}$
+\end{algorithmic}
+\end{algorithm}
+
+\noindent\textbf{Note 1 (why GreedyTrajectory).}
+Using a deterministic base trajectory reduces variance and improves reproducibility:
+the sampled positions and forced prefixes are anchored to one stable rollout per
+example.
+
+\noindent\textbf{Note 2 (why without replacement).}
+Sampling positions/tokens without replacement avoids duplicate draws within one
+example, improves sample efficiency, and matches the Horvitz--Thompson factors
+used in the estimator.
+
+\end{document}

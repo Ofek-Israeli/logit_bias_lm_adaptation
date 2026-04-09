@@ -25,10 +25,12 @@ from config_loader import (
     get_devices,
     get_float,
     get_int,
+    get_reward_mode,
     get_str,
     load_config,
     require_designation,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from reinforce_common import center_delta
@@ -36,6 +38,20 @@ from val_evaluator import evaluate_validation
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
+
+
+def _write_predictions(predictions: list[dict], path: Path) -> None:
+    with jsonlines.open(str(path), mode="w") as w:
+        for p in predictions:
+            w.write(p)
+
+
+def _label_to_filename(label: str) -> str:
+    return label.replace("/", "_").replace(" ", "_")
+
+
+def _state_dict_to_cpu(state_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    return {k: v.detach().cpu() for k, v in state_dict.items()}
 
 
 def _cluster_aggregate(values: np.ndarray, cluster_map: np.ndarray, k: int) -> np.ndarray:
@@ -80,6 +96,82 @@ def _resolve_heads(ckpt: dict, want_q: bool, want_logz: bool) -> dict[str, torch
             raise ValueError("log(z) requested but checkpoint has no log(z) values")
 
     return out
+
+
+def _resolve_ffn_checkpoint_heads(
+    ckpt: dict,
+    cfg: dict[str, str],
+    *,
+    model_name: str,
+    trust_remote: bool,
+    want_q: bool,
+    want_logz: bool,
+) -> dict[str, torch.Tensor]:
+    """Materialize a bias vector from a saved best-FFN checkpoint payload."""
+    if "model_state" not in ckpt or "ffn_config" not in ckpt:
+        raise ValueError("FFN checkpoint must include both 'model_state' and 'ffn_config'")
+
+    from encoder_model import TokenBiasFFN, materialize_bias_vector, parse_hidden_dims
+    from pca_embeddings import extract_and_reduce
+
+    ffn_cfg = ckpt.get("ffn_config")
+    if not isinstance(ffn_cfg, dict):
+        raise ValueError("Invalid FFN checkpoint: 'ffn_config' must be a dict")
+
+    hidden_dims_raw = ffn_cfg.get("hidden_dims", [256, 64])
+    if isinstance(hidden_dims_raw, str):
+        hidden_dims = parse_hidden_dims(hidden_dims_raw)
+    elif isinstance(hidden_dims_raw, list):
+        hidden_dims = [int(x) for x in hidden_dims_raw]
+    else:
+        raise ValueError(f"Unsupported hidden_dims in ffn_config: {type(hidden_dims_raw)!r}")
+
+    activation = str(ffn_cfg.get("activation", "ReLU"))
+    dropout = float(ffn_cfg.get("dropout", 0.0))
+    use_layernorm = bool(ffn_cfg.get("use_layernorm", False))
+
+    pca_enable = get_bool(cfg, "EVAL_CF_FFN_PCA_ENABLE", True)
+    pca_dim = get_int(cfg, "EVAL_CF_FFN_PCA_DIM", 128)
+    pca_whiten = get_bool(cfg, "EVAL_CF_FFN_PCA_WHITEN", False)
+    pca_seed = get_int(cfg, "EVAL_CF_FFN_PCA_RANDOM_STATE", 42)
+    reduced, _pca, _raw_emb = extract_and_reduce(
+        model_name,
+        pca_enable,
+        pca_dim,
+        pca_whiten,
+        pca_seed,
+        device="cpu",
+        trust_remote_code=trust_remote,
+    )
+    reduced_t = torch.from_numpy(reduced).float()
+
+    ffn = TokenBiasFFN(
+        input_dim=int(reduced_t.shape[1]),
+        hidden_dims=hidden_dims,
+        activation=activation,
+        dropout=dropout,
+        use_layernorm=use_layernorm,
+    ).to("cpu")
+    ffn.load_state_dict(ckpt["model_state"], strict=True)
+    bias = materialize_bias_vector(ffn, reduced_t, center=False).float()
+
+    head = str(ckpt.get("head", "")).strip().lower()
+    if head not in {"q", "logz"}:
+        if want_logz and not want_q:
+            head = "logz"
+        elif want_q and not want_logz:
+            head = "q"
+        else:
+            raise ValueError(
+                "FFN checkpoint missing valid 'head' and request is ambiguous. "
+                "Set exactly one of EVAL_CF_HEAD_Q / EVAL_CF_HEAD_LOGZ."
+            )
+    if head == "q" and not want_q:
+        raise ValueError("FFN checkpoint head is 'q' but EVAL_CF_HEAD_Q is disabled")
+    if head == "logz" and not want_logz:
+        raise ValueError("FFN checkpoint head is 'logz' but EVAL_CF_HEAD_LOGZ is disabled")
+
+    return {head: bias}
 
 
 def _build_ffn_from_cfg(cfg: dict[str, str], prefix: str, input_dim: int, device: str):
@@ -131,6 +223,60 @@ def _fit_ffn_exact_epochs(
         final_l2_loss = float(l2_loss.item())
 
     return final_total_loss, final_mse_loss, final_l2_loss
+
+
+def _fit_ffn_with_intervals(
+    *,
+    ffn,
+    optimizer,
+    reduced_t: torch.Tensor,
+    targets_t: torch.Tensor,
+    num_epochs: int,
+    val_interval: int,
+    delta_l2_coef: float,
+    on_interval_eval,
+):
+    """Train FFN for exact epochs and run callback every interval.
+
+    The callback receives:
+      epoch, total_loss, mse_loss, l2_loss
+    and should return evaluation metrics for that snapshot.
+    """
+    if num_epochs <= 0:
+        raise ValueError(f"num_epochs must be > 0, got {num_epochs}")
+    if val_interval <= 0:
+        raise ValueError(f"val_interval must be > 0, got {val_interval}")
+
+    ffn.train()
+    snapshots: list[dict[str, float | int | dict]] = []
+    for epoch in range(1, num_epochs + 1):
+        pred = ffn(reduced_t).squeeze(-1)
+        mse_loss = torch.mean((pred - targets_t) ** 2)
+        l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
+        total_loss = mse_loss + (delta_l2_coef * l2_loss)
+        optimizer.zero_grad()
+        total_loss.backward()
+        optimizer.step()
+
+        should_validate = (epoch % val_interval == 0) or (epoch == num_epochs)
+        if not should_validate:
+            continue
+        metrics = on_interval_eval(
+            epoch,
+            float(total_loss.item()),
+            float(mse_loss.item()),
+            float(l2_loss.item()),
+        )
+        snapshots.append(
+            {
+                "epoch": epoch,
+                "total_loss": float(total_loss.item()),
+                "mse_loss": float(mse_loss.item()),
+                "l2_loss": float(l2_loss.item()),
+                "metrics": metrics,
+            }
+        )
+    return snapshots
 
 
 def main() -> None:
@@ -194,15 +340,32 @@ def main() -> None:
     ckpt = torch.load(str(cp), map_location="cpu", weights_only=False)
     if not isinstance(ckpt, dict):
         raise ValueError("Only dict-style .pt checkpoints are supported")
-    head_vectors = _resolve_heads(ckpt, want_q, want_logz)
-    log.info("Resolved checkpoint heads: %s", sorted(head_vectors.keys()))
+    if "delta" in ckpt:
+        head_vectors = _resolve_heads(ckpt, want_q, want_logz)
+        log.info("Resolved delta checkpoint heads: %s", sorted(head_vectors.keys()))
+    elif "model_state" in ckpt and "ffn_config" in ckpt:
+        head_vectors = _resolve_ffn_checkpoint_heads(
+            ckpt,
+            cfg,
+            model_name=model_name,
+            trust_remote=trust_remote,
+            want_q=want_q,
+            want_logz=want_logz,
+        )
+        log.info("Resolved FFN checkpoint head(s): %s", sorted(head_vectors.keys()))
+    else:
+        raise ValueError(
+            "Unsupported checkpoint format. Expected either a delta checkpoint "
+            "(with 'delta') or a saved FFN checkpoint (with 'model_state' + 'ffn_config')."
+        )
 
     meta = ckpt.get("metadata") if isinstance(ckpt.get("metadata"), dict) else {}
     reward_mode = str(meta.get("reward_mode") or meta.get("reward_fn") or "").strip()
     if not reward_mode:
-        raise ValueError(
-            "Checkpoint metadata is missing reward mode. Expected metadata['reward_mode'] "
-            "or metadata['reward_fn']."
+        reward_mode = get_reward_mode(cfg)
+        log.info(
+            "Checkpoint metadata missing reward mode; falling back to config reward mode: %s",
+            reward_mode,
         )
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
@@ -233,9 +396,20 @@ def main() -> None:
     out_dir = Path(output_dir) / "eval_closed_form_cp" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     metrics_path = out_dir / "train_log.jsonl"
     metrics_writer = jsonlines.open(str(metrics_path), mode="w")
+    save_generated_answers = get_bool(cfg, "EVAL_CF_SAVE_GENERATED_ANSWERS", False)
+    answers_dir = out_dir / get_str(cfg, "EVAL_CF_ANSWERS_DIR", "predictions")
+    if save_generated_answers:
+        answers_dir.mkdir(parents=True, exist_ok=True)
+        log.info("Generated answers will be saved under: %s", answers_dir)
+    save_best_ffn = get_bool(cfg, "EVAL_CF_SAVE_BEST_FFN", False)
+    best_ffn_dir = out_dir / get_str(cfg, "EVAL_CF_BEST_FFN_DIR", "best_ffn")
+    if mode_ffn and save_best_ffn:
+        best_ffn_dir.mkdir(parents=True, exist_ok=True)
+        log.info("Best FFN snapshots will be saved under: %s", best_ffn_dir)
     plot_enable = get_bool(cfg, "EVAL_CF_PLOT_ENABLE", True)
     plot_writer = None
     if plot_enable:
@@ -282,6 +456,8 @@ def main() -> None:
             "model_name": model_name,
             "reward_mode": reward_mode,
             "ffn_delta_l2_coef": eval_cf_ffn_delta_l2_coef,
+            "save_generated_answers": save_generated_answers,
+            "save_best_ffn": bool(mode_ffn and save_best_ffn),
             "timestamp": timestamp,
         },
     )
@@ -295,7 +471,7 @@ def main() -> None:
 
     eval_calls = 0
 
-    def _eval_bias(bias: torch.Tensor, label: str) -> dict[str, float]:
+    def _eval_bias(bias: torch.Tensor, label: str) -> dict[str, object]:
         nonlocal eval_calls
         eval_calls += 1
         t0 = time.perf_counter()
@@ -310,7 +486,7 @@ def main() -> None:
                 lambda_correctness=lambda_c,
                 lambda_length=lambda_l,
                 batch_size=8,
-                collect_predictions=False,
+                collect_predictions=save_generated_answers,
             )
         else:
             if model is None:
@@ -325,8 +501,13 @@ def main() -> None:
                 max_length=max_length,
                 lambda_correctness=lambda_c,
                 lambda_length=lambda_l,
-                collect_predictions=False,
+                collect_predictions=save_generated_answers,
             )
+        if save_generated_answers and "predictions" in result:
+            safe_label = _label_to_filename(label)
+            preds_path = answers_dir / f"val_predictions_{eval_calls:04d}_{safe_label}.jsonl"
+            _write_predictions(result.pop("predictions"), preds_path)
+            result["val_predictions_path"] = str(preds_path)
         elapsed = time.perf_counter() - t0
         log.info(
             "Validation pass %d done: %s | val_correctness=%.4f val_reward=%.4f val_len=%.2f elapsed=%.1fs",
@@ -341,6 +522,7 @@ def main() -> None:
 
     cluster_map = None
     k_clusters = 0
+    best_ffn_paths: dict[str, str] = {}
     initial_plot_row: dict[str, object] = {
         "step": checkpoint_step,
         "cumulative_reward_evals": checkpoint_step,
@@ -468,10 +650,14 @@ def main() -> None:
         )
         if num_ffn_epochs <= 0:
             raise ValueError(f"EVAL_CF_FFN_NUM_EPOCHS must be > 0, got {num_ffn_epochs}")
+        val_interval = get_int(cfg, "EVAL_CF_FFN_VAL_INTERVAL", 50)
+        if val_interval <= 0:
+            raise ValueError(f"EVAL_CF_FFN_VAL_INTERVAL must be > 0, got {val_interval}")
         delta_l2_coef = eval_cf_ffn_delta_l2_coef
         log.info(
-            "FFN mode: exact epochs=%d, delta-output L2 coefficient=%g",
+            "FFN mode: exact epochs=%d, validation interval=%d, delta-output L2 coefficient=%g",
             num_ffn_epochs,
+            val_interval,
             delta_l2_coef,
         )
 
@@ -479,22 +665,118 @@ def main() -> None:
             log.info("Training FFN for head=%s", head)
             ffn, opt, ffn_cfg = _build_ffn_from_cfg(cfg, "EVAL_CF", reduced_t.shape[1], ffn_device)
             targets_t = vec.to(ffn_device)
-            final_loss, final_mse_loss, final_l2_loss = _fit_ffn_exact_epochs(
+            k_corr, k_reward, k_len = _metric_keys(head, "ffn")
+            best_correctness = float("-inf")
+
+            def _on_interval_eval(epoch: int, total_loss: float, mse_loss: float, l2_loss: float):
+                bias = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
+                return _eval_bias(bias, label=f"ffn/{head}/epoch_{epoch}")
+
+            streaming_snaps: list[dict[str, float | int | dict]] = []
+
+            def _stream_interval_row(epoch: int, total_loss: float, mse_loss: float, l2_loss: float):
+                metrics = _on_interval_eval(epoch, total_loss, mse_loss, l2_loss)
+                plot_step = int(checkpoint_step + int(epoch))
+                interval_entry: dict[str, object] = {
+                    "checkpoint": str(cp),
+                    "step": plot_step,
+                    "cumulative_reward_evals": plot_step,
+                    "ffn_epoch": int(epoch),
+                    "ffn_head": head,
+                    f"encoder_loss_{head}_ffn": float(total_loss),
+                    f"encoder_loss_mse_{head}_ffn": float(mse_loss),
+                    f"encoder_loss_l2_{head}_ffn": float(l2_loss),
+                    f"ffn_delta_l2_coef_{head}": delta_l2_coef,
+                    f"ffn_config_{head}": ffn_cfg,
+                }
+                interval_entry[k_corr] = metrics["val_correctness"]
+                interval_entry[k_reward] = metrics["val_mean_reward"]
+                interval_entry[k_len] = metrics["val_mean_gen_length"]
+                if head == "q":
+                    interval_entry["val_num_correct_ffn"] = metrics["val_num_correct"]
+                elif head == "logz":
+                    interval_entry["val_num_correct_ffn_logz"] = metrics["val_num_correct"]
+                interval_entry["val_correctness"] = interval_entry[k_corr]
+                interval_entry["val_mean_reward"] = interval_entry[k_reward]
+                interval_entry["val_mean_gen_length"] = interval_entry[k_len]
+                interval_entry["val_num_correct"] = (
+                    interval_entry.get("val_num_correct_ffn")
+                    if head == "q"
+                    else interval_entry.get("val_num_correct_ffn_logz")
+                )
+
+                metrics_writer.write(interval_entry)
+                metrics_writer._fp.flush()
+                _update_plot(step=plot_step)
+                log.info("Wrote FFN interval metrics online: head=%s epoch=%d", head, int(epoch))
+
+                nonlocal best_correctness
+                current_correctness = float(metrics["val_correctness"])
+                if save_best_ffn and current_correctness > best_correctness:
+                    best_correctness = current_correctness
+                    best_path = best_ffn_dir / f"best_ffn_{head}.pt"
+                    best_payload = {
+                        "checkpoint": str(cp),
+                        "step": checkpoint_step,
+                        "head": head,
+                        "ffn_epoch": int(epoch),
+                        "model_state": _state_dict_to_cpu(ffn.state_dict()),
+                        "ffn_config": ffn_cfg,
+                        "metrics": {
+                            "val_correctness": current_correctness,
+                            "val_mean_reward": float(metrics["val_mean_reward"]),
+                            "val_mean_gen_length": float(metrics["val_mean_gen_length"]),
+                            "val_num_correct": int(metrics["val_num_correct"]),
+                            "val_total": int(metrics["val_total"]),
+                        },
+                        "losses": {
+                            "total_loss": float(total_loss),
+                            "mse_loss": float(mse_loss),
+                            "l2_loss": float(l2_loss),
+                            "delta_l2_coef": float(delta_l2_coef),
+                        },
+                    }
+                    torch.save(best_payload, best_path)
+                    best_ffn_paths[head] = str(best_path)
+                    log.info(
+                        "Saved new best FFN: head=%s epoch=%d val_correctness=%.4f",
+                        head,
+                        int(epoch),
+                        current_correctness,
+                    )
+
+                streaming_snaps.append(
+                    {
+                        "epoch": int(epoch),
+                        "total_loss": float(total_loss),
+                        "mse_loss": float(mse_loss),
+                        "l2_loss": float(l2_loss),
+                        "metrics": metrics,
+                    }
+                )
+                return metrics
+
+            _fit_ffn_with_intervals(
                 ffn=ffn,
                 optimizer=opt,
                 reduced_t=reduced_t,
                 targets_t=targets_t,
                 num_epochs=num_ffn_epochs,
+                val_interval=val_interval,
                 delta_l2_coef=delta_l2_coef,
+                on_interval_eval=_stream_interval_row,
             )
 
-            final_bias = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
-            final_metrics = _eval_bias(final_bias, label=f"ffn/{head}/final")
-            entry[f"encoder_loss_{head}_ffn"] = final_loss
-            entry[f"encoder_loss_mse_{head}_ffn"] = final_mse_loss
-            entry[f"encoder_loss_l2_{head}_ffn"] = final_l2_loss
+            if not streaming_snaps:
+                raise RuntimeError(
+                    f"Internal error: no FFN validation snapshots collected for head={head}"
+                )
+            final_snap = streaming_snaps[-1]
+            final_metrics = final_snap["metrics"]
+            entry[f"encoder_loss_{head}_ffn"] = float(final_snap["total_loss"])
+            entry[f"encoder_loss_mse_{head}_ffn"] = float(final_snap["mse_loss"])
+            entry[f"encoder_loss_l2_{head}_ffn"] = float(final_snap["l2_loss"])
             entry[f"ffn_delta_l2_coef_{head}"] = delta_l2_coef
-            k_corr, k_reward, k_len = _metric_keys(head, "ffn")
             entry[k_corr] = final_metrics["val_correctness"]
             entry[k_reward] = final_metrics["val_mean_reward"]
             entry[k_len] = final_metrics["val_mean_gen_length"]
@@ -503,6 +785,12 @@ def main() -> None:
             elif head == "logz":
                 entry["val_num_correct_ffn_logz"] = final_metrics["val_num_correct"]
             entry[f"ffn_config_{head}"] = ffn_cfg
+            if save_best_ffn and head in best_ffn_paths:
+                entry[f"best_ffn_path_{head}"] = best_ffn_paths[head]
+
+        if save_best_ffn and best_ffn_paths:
+            with open(best_ffn_dir / "best_ffn_index.json", "w") as f:
+                json.dump(best_ffn_paths, f, indent=2, sort_keys=True)
 
     # canonical fields for summary sorting
     for key in sorted(entry.keys()):

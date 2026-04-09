@@ -6,6 +6,10 @@ the Minerva-style "Final Answer" extraction and SymPy-based equivalence.
 
 from __future__ import annotations
 
+import re
+
+from aime_harness_adapter import get_aime_answer_key
+from lm_eval.tasks.aime.utils import process_results as aime_process_results
 from lm_eval.tasks.minerva_math.utils import (
     get_unnormalized_answer,
     is_equiv,
@@ -28,8 +32,23 @@ def extract_answer(generated: str) -> str:
     return normalize_final_answer(raw)
 
 
-def compute_correctness(generated: str, gold_solution: str) -> float:
-    """Binary correctness via minerva_math's SymPy-based is_equiv."""
+def compute_correctness(generated: str, gold_solution: str, problem: dict | None = None) -> float:
+    """Binary correctness for Minerva-style and GPQA-style targets."""
+    benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
+    if benchmark == "aime":
+        doc: dict = {}
+        if isinstance(problem, dict) and isinstance(problem.get("aime_doc"), dict):
+            doc.update(problem["aime_doc"])
+        answer_key = get_aime_answer_key(problem or {})
+        doc[answer_key] = str(gold_solution)
+        result = aime_process_results(doc, [generated])
+        return float(result.get("exact_match", 0))
+
+    mc_gold = _extract_choice_label(gold_solution)
+    if mc_gold is not None:
+        mc_pred = _extract_choice_label(generated)
+        return 1.0 if mc_pred == mc_gold else 0.0
+
     boxed = last_boxed_only_string(gold_solution)
     if boxed is None:
         return 0.0
@@ -50,6 +69,7 @@ def compute_reward(
     num_tokens: int,
     lambda_correctness: float = 1.0,
     lambda_length: float = 1.0,
+    problem: dict | None = None,
 ) -> float:
     """Compute reward under the configured mode.
 
@@ -64,7 +84,7 @@ def compute_reward(
             f"Supported: {SUPPORTED_REWARD_MODES}"
         )
 
-    c = compute_correctness(generated, gold_solution)
+    c = compute_correctness(generated, gold_solution, problem=problem)
 
     if mode == "correctness":
         return lambda_correctness * c
@@ -72,3 +92,25 @@ def compute_reward(
         if max_length <= 0:
             raise ValueError(f"max_length must be > 0, got {max_length}")
         return lambda_correctness * c - lambda_length * (num_tokens / max_length)
+
+
+def _extract_choice_label(text: str) -> str | None:
+    """Extract a normalized multiple-choice label from free text.
+
+    Returns one of "(A)", "(B)", "(C)", "(D)" when detected.
+    """
+    # Prefer explicit "Answer: X" style if present.
+    m = re.search(r"answer\s*[:\-]?\s*\(?\s*([ABCD])\s*\)?", text, flags=re.IGNORECASE)
+    if m:
+        return f"({m.group(1).upper()})"
+
+    # Fall back to first standalone option token.
+    m = re.search(r"\(([ABCD])\)", text, flags=re.IGNORECASE)
+    if m:
+        return f"({m.group(1).upper()})"
+
+    m = re.search(r"\b([ABCD])\b", text, flags=re.IGNORECASE)
+    if m:
+        return f"({m.group(1).upper()})"
+
+    return None

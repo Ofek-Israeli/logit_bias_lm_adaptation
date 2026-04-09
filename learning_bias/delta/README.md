@@ -14,6 +14,48 @@ make eval-closed-form-cp # Evaluate one checkpoint on validation subset
 make test             # Test best checkpoint on test subset
 ```
 
+## GPQA Benchmark
+
+`learning_bias` now supports GPQA via split YAML. A ready-to-use split file is:
+
+- `learning_bias/gpqa_train_valid_test.yaml`
+
+Use it by setting:
+
+```bash
+make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg menuconfig
+# Set:
+#   CONFIG_SPLIT_YAML_PATH="gpqa_train_valid_test.yaml"
+```
+
+Important: GPQA is a gated HF dataset (`Idavidrein/gpqa`).
+Accept terms on HF and login (`huggingface-cli login`) before running GPQA jobs.
+
+## AIME Benchmark
+
+`learning_bias` now supports AIME via split YAML with multi-variant entries. A ready-to-use
+split file is:
+
+- `learning_bias/aime_train_valid_test.yaml`
+
+Use it by setting:
+
+```bash
+make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg menuconfig
+# Set:
+#   CONFIG_SPLIT_YAML_PATH="aime_train_valid_test.yaml"
+```
+
+Supported AIME variants in YAML:
+
+- `aime` (`gneubig/aime-1983-2024`)
+- `aime24` (`Maxwell-Jia/AIME_2024`)
+- `aime25` (`math-ai/aime25`)
+
+For AIME, prompting and stop strings use lm-eval built-in task templates
+(`lm_eval/tasks/aime/*.yaml`) and correctness uses lm-eval built-in
+`lm_eval.tasks.aime.utils.process_results`.
+
 ## Learning Targets
 
 ### `make learn-deltas`
@@ -107,7 +149,10 @@ python3 eval/dataset_index_manifest.py --task minerva_math --split test
 
 Two modes, configured via the "Reward mode" choice in menuconfig:
 
-1. `correctness` -- binary 0/1 via SymPy-based `is_equiv` from minerva_math
+1. `correctness` -- binary 0/1
+   - Minerva: SymPy-based `is_equiv` from `minerva_math`
+   - GPQA: multiple-choice label match (`(A)`/`(B)`/`(C)`/`(D)`)
+   - AIME: lm-eval built-in AIME scorer (`process_results`) with task-native normalization
 2. `correctness - length/max_length` -- correctness minus generated tokens / max_length
 
 `length` = number of generated output tokens.

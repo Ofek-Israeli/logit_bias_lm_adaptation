@@ -26,6 +26,7 @@ from config_loader import (
     load_config,
     require_designation,
     write_config_snapshot,
+    write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
 from val_evaluator import evaluate_validation
@@ -62,7 +63,11 @@ def main() -> None:
                 "Set one to specify which problems to evaluate."
             )
         test_indices = parse_index_string(test_indices_str)
-        problems = load_problems("minerva_math", baseline_split, test_indices)
+        problems = load_problems(
+            task="minerva_math",
+            split=baseline_split,
+            indices=test_indices,
+        )
 
     log.info(f"Model: {model_name}")
     log.info(f"Problems: {len(problems)} on split={baseline_split}")
@@ -121,6 +126,7 @@ def main() -> None:
     out_dir = Path(output_dir) / model_slug / "baseline" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
 
     out_metrics = {
         "exact_match": metrics.get("val_correctness", 0.0),
