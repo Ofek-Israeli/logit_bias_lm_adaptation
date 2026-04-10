@@ -156,16 +156,6 @@ make lm-eval-smoke
 make kill-gpu-processes
 ```
 
----
-
-If you want, I can also provide:
-1. a shorter “README-style” wiki homepage, and  
-2. separate subpages (Setup, Training, Evaluation, Clustering, Troubleshooting).
-
-
-
-
-
 
 
 
