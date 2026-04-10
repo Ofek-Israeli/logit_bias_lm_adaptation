@@ -151,10 +151,34 @@ config DELTA_NUM_CANDIDATE_TOKENS
 config DELTA_CONTINUATION_BATCH_SIZE
     int "Batch size for continuation generation"
     default 8
+    help
+      Number of (position, token) rows generated in one continuation forward
+      pass, per worker/device.
+
+      Think of this as "micro-batch size" inside each worker:
+        - larger -> better GPU utilization, higher memory use
+        - smaller -> lower memory use, more kernel launch overhead
+
+      This is NOT automatically computed from GPU count.
+      In multi-GPU worker mode, every worker uses this value independently.
+      Approximate total concurrent rows ~= active_workers * this value.
 
 config DELTA_TRAJ_BATCH_SIZE
     int "Number of trajectories to generate in parallel"
     default 4
+    help
+      Number of problems grouped into one outer learn-deltas batch.
+
+      In single-process mode:
+        - this is the trajectory-generation batch size on one device.
+
+      In multi-GPU worker mode:
+        - this controls how many problem-items are dispatched per parent batch,
+          which affects how well workers stay busy.
+
+      This is not a direct function of GPU count, but practical tuning usually
+      scales with available workers. A common rule of thumb is to keep
+      DELTA_TRAJ_BATCH_SIZE >= number_of_workers to reduce idle devices.
 
 config DELTA_NUM_CONTINUATIONS
     int "M continuations per (position, token)"
@@ -183,6 +207,28 @@ config DELTA_Q_ENABLE
 config DELTA_LOGZ_ENABLE
     bool "Compute direct logZ bias estimator"
     default n
+
+choice
+    prompt "logZ inner estimator mode"
+    default DELTA_LOGZ_ESTIMATOR_ORIGINAL
+    depends on DELTA_LOGZ_ENABLE
+
+config DELTA_LOGZ_ESTIMATOR_ORIGINAL
+    bool "original (current behavior)"
+    help
+      Use the existing inner estimator:
+        log(mean(exp(r/tau)))
+      This preserves current arithmetic behavior.
+
+config DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED
+    bool "delta-bias-corrected"
+    help
+      Use the delta-method corrected inner estimator:
+        log(Wbar) + s^2 / (2*M*Wbar^2),
+      where W = exp(r/tau), Wbar is the sample mean, and s^2 is the
+      sample variance.
+
+endchoice
 
 config DELTA_L2_COEF
     string "Shared L2 regularization coefficient"

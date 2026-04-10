@@ -10,7 +10,7 @@ cluster:
 train:
    - train:0-7499
 valid:
-   - train:0-255
+   - train:0-7499
 test:
   - test:0-4999
 

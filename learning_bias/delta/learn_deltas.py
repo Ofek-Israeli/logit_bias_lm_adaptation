@@ -24,7 +24,7 @@ import jsonlines
 import numpy as np
 import torch
 from tqdm import tqdm
-from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
+from transformers import AutoTokenizer, GenerationConfig
 
 sys.path.insert(0, os.path.dirname(__file__))
 import bisect
@@ -38,6 +38,7 @@ from checkpoint_utils import (
     save_metadata,
 )
 from config_loader import (
+    get_delta_logz_estimator_mode,
     get_bool,
     get_devices,
     get_float,
@@ -52,7 +53,9 @@ from config_loader import (
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from model_load_utils import load_causal_lm
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from logz_estimator import compute_logz_row_estimate
 from reinforce_common import center_delta
 from reward import SUPPORTED_REWARD_MODES, compute_reward
 
@@ -210,6 +213,7 @@ def main() -> None:
     cluster_map_path = get_str(cfg, "CLUSTER_MAP_PATH", "")
     q_enable = get_bool(cfg, "DELTA_Q_ENABLE", True)
     logz_enable = get_bool(cfg, "DELTA_LOGZ_ENABLE", False)
+    logz_estimator_mode = get_delta_logz_estimator_mode(cfg)
     mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
 
     if tau <= 0:
@@ -224,6 +228,8 @@ def main() -> None:
         raise ValueError(f"DELTA_MAX_LENGTH must be > 0, got {max_length}")
     if not q_enable and not logz_enable:
         raise ValueError("At least one of DELTA_Q_ENABLE and DELTA_LOGZ_ENABLE must be set")
+    if logz_estimator_mode not in {"original", "delta_bias_corrected"}:
+        raise ValueError(f"Unsupported DELTA_LOGZ estimator mode: {logz_estimator_mode!r}")
     if resume_path and not Path(resume_path).exists():
         raise FileNotFoundError(f"DELTA_RESUME_PATH does not exist: {resume_path}")
     if resume_path:
@@ -271,7 +277,7 @@ def main() -> None:
         log.info(f"Multi-GPU mode (learn-deltas): {len(devices)} workers on {devices}")
     else:
         model_device_map = delta_model_device_map or compute_device
-        model = AutoModelForCausalLM.from_pretrained(
+        model = load_causal_lm(
             model_name,
             trust_remote_code=trust_remote,
             torch_dtype=torch.float16,
@@ -419,6 +425,7 @@ def main() -> None:
         "raw_vector_enable": raw_vector_enable, "encoder_enable": encoder_enable,
         "cluster_tied": cluster_tied, "K": K, "cluster_map_path": cluster_map_path,
         "q_enable": q_enable, "logz_enable": logz_enable, "timestamp": timestamp,
+        "logz_estimator_mode": logz_estimator_mode,
     }
     save_metadata(run_dir / "metadata.json", meta)
 
@@ -564,12 +571,18 @@ def main() -> None:
     if val_enable and val_problems:
         if start_step == 1:
             zero_bias = torch.zeros(vocab_size, dtype=torch.float32)
+            log.info(
+                "Starting checkpoint-0 baseline validation on %d problems "
+                "(this can take a while for large validation splits).",
+                len(val_problems),
+            )
             baseline_metrics = _eval_val(zero_bias, val_problems, collect_preds=True)
             _write_predictions(baseline_metrics.pop("predictions"), run_dir / "val_predictions_step_0_baseline.jsonl")
             log.info(
                 f"Checkpoint 0 baseline: correctness={baseline_metrics['val_correctness']:.4f} "
                 f"({baseline_metrics['val_num_correct']}/{baseline_metrics['val_total']})"
             )
+            log.info("Checkpoint-0 baseline validation complete.")
             baseline_entry = {"step": 0, "epoch": 0, "cumulative_reward_evals": 0,
                               "checkpoint": 0, "tag": "checkpoint_0_baseline"}
             baseline_entry.update(baseline_metrics)
@@ -631,6 +644,7 @@ def main() -> None:
 
     orig_padding_side = tokenizer.padding_side
     need_buffer = logz_enable or (q_enable and M > 1 and logz_enable)
+    logz_estimator_stats: dict[str, int] = {}
 
     def _is_cuda_oom(exc: BaseException) -> bool:
         return isinstance(exc, torch.OutOfMemoryError) or ("CUDA out of memory" in str(exc))
@@ -736,6 +750,7 @@ def main() -> None:
                         tau=tau,
                         q_enable=q_enable,
                         logz_enable=logz_enable,
+                        logz_estimator_mode=logz_estimator_mode,
                     )
                     distributed_results_by_step = {int(r["step"]): r for r in distributed_results}
             else:
@@ -785,6 +800,10 @@ def main() -> None:
                         z_ids = result["logz_token_ids"]
                         if z_ids.size > 0:
                             logz_numerator[z_ids] += result["logz_values"]
+                        worker_stats = result.get("logz_estimator_stats")
+                        if isinstance(worker_stats, dict):
+                            for k, v in worker_stats.items():
+                                logz_estimator_stats[k] = int(logz_estimator_stats.get(k, 0)) + int(v)
                 else:
                     plen = int(prompt_lens[bi])
                     gen_ids = traj_outputs[bi, plen:]
@@ -888,7 +907,12 @@ def main() -> None:
                                     # Horvitz-Thompson correction for token subsampling.
                                     numerator[tok] += weight * token_weight * mean_r
                                 if logz_enable:
-                                    logz_val = np.log(np.mean(np.exp(reward_buf[j] / tau)))
+                                    logz_val = compute_logz_row_estimate(
+                                        reward_buf[j],
+                                        tau=tau,
+                                        mode=logz_estimator_mode,
+                                        stats=logz_estimator_stats,
+                                    )
                                     # Horvitz-Thompson correction for token subsampling.
                                     logz_numerator[tok] += weight * token_weight * logz_val
 
@@ -931,6 +955,8 @@ def main() -> None:
                     log_entry["delta_logz_mean"] = float(np.mean(delta_logz_raw))
                     log_entry["delta_logz_std"] = float(np.std(delta_logz_raw))
                     log_entry["delta_logz_max_abs"] = float(np.max(np.abs(delta_logz_raw)))
+                    if logz_estimator_stats:
+                        log_entry["logz_estimator_fallback_total"] = int(sum(logz_estimator_stats.values()))
                     if cluster_tied and delta_logz_cluster is not None:
                         log_entry["delta_cluster_logz_mean"] = float(np.mean(delta_logz_cluster))
                         log_entry["delta_cluster_logz_std"] = float(np.std(delta_logz_cluster))
@@ -1185,6 +1211,8 @@ def main() -> None:
         "total_T": total_T,
         "cumulative_reward_evals": cumulative_reward_evals,
         "visited": visited,
+        "logz_estimator_mode": logz_estimator_mode,
+        "logz_estimator_stats": dict(logz_estimator_stats),
     }
     if q_enable and numerator is not None:
         final_state["numerator"] = numerator

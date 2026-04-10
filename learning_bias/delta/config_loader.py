@@ -213,3 +213,14 @@ def get_reward_mode(cfg: dict[str, str]) -> str:
     if get_bool(cfg, "REWARD_MODE_CORRECTNESS_LENGTH", False):
         return "correctness - length/max_length"
     return "correctness"
+
+
+def get_delta_logz_estimator_mode(cfg: dict[str, str]) -> str:
+    """Return logZ inner estimator mode for learn-deltas.
+
+    Defaults to "original" for backward compatibility when the new
+    Kconfig symbols are absent in older config files.
+    """
+    if get_bool(cfg, "DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED", False):
+        return "delta_bias_corrected"
+    return "original"

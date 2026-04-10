@@ -88,6 +88,23 @@ used to compute a second bias via:
 logZ[a] = (1/N) * sum_i log( (1/M) * sum_m exp(r_m / tau) )
 ```
 
+The inner row estimator mode is configurable:
+
+- `CONFIG_DELTA_LOGZ_ESTIMATOR_ORIGINAL=y` (default): preserves the current
+  inner arithmetic path `log(mean(exp(r/tau)))`.
+- `CONFIG_DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED=y`: applies the
+  delta-method correction to the same inner estimate:
+
+```
+ell_bc = log(Wbar) + s^2 / (2 * M * Wbar^2)
+W_m = exp(r_m / tau), Wbar = mean(W), s^2 = sample_variance(W)
+```
+
+For numerical stability, the corrected mode is computed from stabilized
+quantities equivalent to `W` (without changing the estimator definition).
+If `M < 2`, corrected mode falls back to the original stabilized quantity
+for that row.
+
 This differs from the standard `(1/tau) * mean(r)` because
 `log E[exp(r/tau)] >= (1/tau) E[r]` by Jensen's inequality.  Both bias
 vectors are saved in every checkpoint (`delta` and `delta_logz`), logged,
