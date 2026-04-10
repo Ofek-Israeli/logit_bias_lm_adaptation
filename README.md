@@ -1,3 +1,179 @@
+# Learning Bias Project Wiki
+
+## Overview
+`learning_bias` is a framework for learning and evaluating **decode-time token bias vectors** for LLMs.
+
+It supports:
+- **Closed-form Monte Carlo bias estimation** (`learn-deltas`)
+- **Policy-gradient optimization** (`reinforce-deltas`)
+- **Cluster-based bias tying**
+- **Checkpoint evaluation** on validation/test splits
+- **Multiple benchmarks** (Minerva-Math, GPQA, AIME)
+
+---
+
+## Project Layout
+
+- `learning_bias/Kconfig` — all configurable options
+- `learning_bias/Makefile` — main entry points (`make <target>`)
+- `learning_bias/delta/` — training + clustering + checkpoint eval scripts
+- `learning_bias/eval/` — `lm-evaluation-harness` integration
+- `learning_bias/configs/targets/` — ready-to-run target configs
+- `learning_bias/*_train_valid_test.yaml` — split definitions
+
+---
+
+## Main Workflows
+
+### 1) Baseline
+Run the unmodified model on configured split:
+```bash
+make LB_CONFIG_FILE=configs/targets/baseline.cfg baseline
+```
+
+### 2) Closed-form Delta Learning
+Estimate per-token bias vectors via Monte Carlo:
+```bash
+make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas
+```
+
+### 3) REINFORCE Bias Learning
+Optimize bias vector with policy gradients:
+```bash
+make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas
+```
+
+### 4) Evaluate Checkpoints
+Single closed-form checkpoint:
+```bash
+make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp
+```
+
+REINFORCE checkpoints:
+```bash
+make LB_CONFIG_FILE=configs/targets/eval_reinforce_cp.cfg eval-reinforce-cp
+```
+
+Test best checkpoint:
+```bash
+make LB_CONFIG_FILE=path/to/your.cfg test
+```
+
+---
+
+## Clustering Modes
+
+### A) Answer-Token Clustering
+```bash
+make LB_CONFIG_FILE=configs/targets/build_clusters.cfg build-answer-token-clusters
+```
+- Generates answers on cluster split
+- Builds unique answer-token corpus
+- Embeds strings
+- Fits KMeans
+- Assigns all vocab tokens to nearest centroid
+
+### B) Vocab-Embedding Clustering
+```bash
+make LB_CONFIG_FILE=configs/targets/build_vocab_clusters.cfg build-vocab-embedding-clusters
+```
+- Clusters model token embeddings directly (optional PCA / K-sweep)
+
+---
+
+## Key Configuration Concepts
+
+Use interactive editor:
+```bash
+make LB_CONFIG_FILE=configs/targets/<target>.cfg menuconfig
+```
+
+Important options:
+- `MODEL_NAME_OR_PATH`
+- `DEVICE` (single or multi-GPU list)
+- `SPLIT_YAML_PATH`
+- `DELTA_NUM_SAMPLED_POSITIONS`
+- `DELTA_NUM_CANDIDATE_TOKENS`
+- `DELTA_NUM_CONTINUATIONS` (M)
+- `DELTA_LOGZ_ENABLE`
+- `DELTA_LOGZ_ESTIMATOR_*` (original vs delta-bias-corrected)
+
+---
+
+## Datasets / Splits
+
+Supported via YAML split files:
+- `minerva_math_train_valid_test.yaml`
+- `gpqa_train_valid_test.yaml` (gated on HF)
+- `aime_train_valid_test.yaml`
+
+Notes:
+- Indices are 0-based global indices within dataset manifest
+- GPQA requires HF acceptance + login (`huggingface-cli login`)
+
+---
+
+## Outputs and Artifacts
+
+Typical run directory contains:
+- `config_used.cfg` / `split_used.yaml` snapshots
+- `metadata.json`
+- `train_log.jsonl`
+- `checkpoints/`
+- validation/test predictions and plots (depending on target)
+
+---
+
+## Multi-GPU Behavior (learn-deltas)
+
+- Uses worker pool (one model copy per configured GPU)
+- Dynamic scheduling with bounded in-flight pipeline
+- Progress logs show dispatch + completion counts
+- Throughput depends strongly on:
+  - `DELTA_MAX_LENGTH`
+  - sampled positions/tokens
+  - continuations `M`
+
+---
+
+## Troubleshooting
+
+- **No progress logs for a long time**: often due to startup validation on a large validation split.
+- **Very slow epoch**: reduce sampled positions/tokens, continuations `M`, or max generation length.
+- **Mixed/strange log behavior**: ensure only one active `learn_deltas.py` run writes to a log.
+- **HF access errors (GPQA/Llama gated)**: authenticate with HF token/login.
+- **OOM**: lower continuation batch size / max length.
+
+---
+
+## Useful Commands
+
+```bash
+make help
+make print-config
+make verify-config
+make lm-eval-smoke
+make kill-gpu-processes
+```
+
+---
+
+If you want, I can also provide:
+1. a shorter “README-style” wiki homepage, and  
+2. separate subpages (Setup, Training, Evaluation, Clustering, Troubleshooting).
+
+
+
+
+
+
+
+
+
+
+# llm-evaluation-harness original README
+
+
 # Language Model Evaluation Harness
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.10256836.svg)](https://doi.org/10.5281/zenodo.10256836)
