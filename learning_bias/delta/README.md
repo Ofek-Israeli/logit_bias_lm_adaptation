@@ -9,6 +9,7 @@ cd learning_bias
 make defconfig
 make menuconfig       # Configure model, indices, reward mode, etc.
 make print-config     # Verify configuration
+make build-logz-dataset # Materialize counterfactual tuples (paper z-first mode)
 make learn-deltas     # Learn delta vector via MC estimation
 make eval-closed-form-cp # Evaluate one checkpoint on validation subset
 make test             # Test best checkpoint on test subset
@@ -88,12 +89,14 @@ used to compute a second bias via:
 logZ[a] = (1/N) * sum_i log( (1/M) * sum_m exp(r_m / tau) )
 ```
 
-The inner row estimator mode is configurable:
+The reward-to-Z mapping is fixed as `z = exp(r/tau)` throughout the codebase
+(`tau` remains configurable via `CONFIG_DELTA_TAU`); there is no separate
+formula toggle.
 
-- `CONFIG_DELTA_LOGZ_ESTIMATOR_ORIGINAL=y` (default): preserves the current
-  inner arithmetic path `log(mean(exp(r/tau)))`.
-- `CONFIG_DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED=y`: applies the
-  delta-method correction to the same inner estimate:
+Optional **bias correction** for the inner per-row logZ estimate (`CONFIG_DELTA_LOGZ_BIAS_CORRECTION`):
+
+- `n` (default): inner arithmetic `log(mean(exp(r/tau)))`.
+- `y`: applies the delta-method correction to the same inner estimate:
 
 ```
 ell_bc = log(Wbar) + s^2 / (2 * M * Wbar^2)
@@ -106,10 +109,45 @@ If `M < 2`, corrected mode falls back to the original stabilized quantity
 for that row.
 
 This differs from the standard `(1/tau) * mean(r)` because
-`log E[exp(r/tau)] >= (1/tau) E[r]` by Jensen's inequality.  Both bias
-vectors are saved in every checkpoint (`delta` and `delta_logz`), logged,
-and validated side-by-side.  No additional rollouts are needed.  The
-feature is off by default and has no effect when disabled.
+`log E[exp(r/tau)] >= (1/tau) E[r]` by Jensen's inequality. Checkpoints
+persist all three representations when available (`z`, `logz`, and
+`delta`; with `delta_logz` kept for compatibility), and validation can
+compare heads side-by-side without additional rollouts.
+
+#### Paper z-first pipeline (`CONFIG_DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST=y`)
+
+`build-logz-dataset` sampling behavior is pipeline-mode-gated:
+
+- Legacy (`CONFIG_DELTA_LOGZ_PIPELINE_MODE_LEGACY=y`): keeps historical
+  behavior with random fixed-token candidates and greedy prefix/continuation
+  generation.
+- Paper z-first (`CONFIG_DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST=y`): enables
+  temperature-controlled sampling with:
+  - `CONFIG_DELTA_PAPER_TRAJECTORY_TEMPERATURE` (default `0.7`) for trajectory
+    generation (which defines prefixes),
+  - `CONFIG_DELTA_PAPER_CONTINUATION_TEMPERATURE` (default `0.7`) for
+    continuation generation,
+  - `CONFIG_DELTA_PAPER_FIXED_TOKEN_TEMPERATURE` (default `1.0`) for sampling
+    fixed middle tokens from model next-token probabilities (without
+    replacement).
+  In this paper mode, `CONFIG_DELTA_NUM_CANDIDATE_TOKENS` must be `> 0`.
+
+When paper z-first mode is enabled:
+
+- Stage A (`make build-logz-dataset`): persist tuple rows in
+  `counterfactual_dataset/examples.jsonl` with required fields
+  (`prompt_text`, `prompt_token_ids`, `prefix_text`, `prefix_token_ids`,
+  `sampled_token_text`, `sampled_token_id`, `suffix_text`, `suffix_token_ids`,
+  `corrected`, `length`, `reward`, and reward component fields).
+  This JSONL schema is fixed (no save-text/save-token-id format toggles).
+  Dataset generation auto-enables per-GPU worker parallelism when `DEVICE`
+  lists more than one effective CUDA device.
+- Stage B/C: aggregate raw `sum_z` and `count_z` from saved tuples, then
+  materialize `Z_raw(y)=S(y)/C(y)` for observed tokens.
+- Stage D/E: optional cluster/FFN paths and explicit `Z -> logZ -> centered delta`
+  postprocessing.
+- Unseen-token handling is paper-faithful (`zero_delta`): tokens with `C(y)=0`
+  are excluded from centering and forced to `delta(y)=0`.
 
 When cluster-tied is also active, both Q/tau and logZ are independently
 cluster-aggregated, yielding up to 4 curves on the same validation plot

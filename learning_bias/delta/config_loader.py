@@ -208,6 +208,14 @@ def get_devices(cfg: dict[str, str]) -> list[str]:
     return [d.strip() for d in raw.split(",") if d.strip()]
 
 
+def get_build_logz_use_worker_pool(cfg: dict[str, str]) -> bool:
+    """Whether build-logz dataset materialization should use worker parallelism.
+
+    Activation is automatic from the effective device list.
+    """
+    return len(get_devices(cfg)) > 1
+
+
 def get_reward_mode(cfg: dict[str, str]) -> str:
     """Derive reward mode string from Kconfig choice symbols."""
     if get_bool(cfg, "REWARD_MODE_CORRECTNESS_LENGTH", False):
@@ -216,11 +224,31 @@ def get_reward_mode(cfg: dict[str, str]) -> str:
 
 
 def get_delta_logz_estimator_mode(cfg: dict[str, str]) -> str:
-    """Return logZ inner estimator mode for learn-deltas.
+    """Return logZ inner estimator mode for learn-deltas ("original" vs delta-bias-corrected).
 
-    Defaults to "original" for backward compatibility when the new
-    Kconfig symbols are absent in older config files.
+    Controlled by ``DELTA_LOGZ_BIAS_CORRECTION``. Legacy configs may still set
+    ``DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED`` (removed from Kconfig).
     """
+    if get_bool(cfg, "DELTA_LOGZ_BIAS_CORRECTION", False):
+        return "delta_bias_corrected"
     if get_bool(cfg, "DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED", False):
         return "delta_bias_corrected"
     return "original"
+
+
+def get_delta_logz_pipeline_mode(cfg: dict[str, str]) -> str:
+    if get_bool(cfg, "DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST", False):
+        return "paper_z_first"
+    return "legacy_logmeanexp"
+
+
+def get_encoder_target_space(cfg: dict[str, str]) -> str:
+    if get_bool(cfg, "ENCODER_TARGET_SPACE_LOGZ", False):
+        return "logz"
+    if get_bool(cfg, "ENCODER_TARGET_SPACE_DELTA", False):
+        return "delta"
+    return "z"
+
+
+def get_encoder_c_min(cfg: dict[str, str]) -> int:
+    return get_int(cfg, "ENCODER_C_MIN", 1)

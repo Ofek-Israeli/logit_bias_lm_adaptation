@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
+from z_pipeline import reward_to_z
 
 
 def _bump(stats: dict | None, key: str) -> None:
@@ -30,13 +31,13 @@ def compute_logz_row_estimate(
         raise ValueError(f"tau must be > 0, got {tau}")
 
     if mode == "original":
-        # Keep exact current behavior for strict backward compatibility.
-        return float(np.log(np.mean(np.exp(arr / tau))))
+        # Shared primitive with z-first path: z_i = exp(r_i / tau).
+        return float(np.log(np.mean(reward_to_z(arr, tau=tau))))
 
     if mode != "delta_bias_corrected":
         raise ValueError(f"Unsupported logZ estimator mode: {mode!r}")
 
-    fallback_original = float(np.log(np.mean(np.exp(arr / tau))))
+    fallback_original = float(np.log(np.mean(reward_to_z(arr, tau=tau))))
     x = arr / tau
     alpha = float(np.max(x))
     if not np.isfinite(alpha):

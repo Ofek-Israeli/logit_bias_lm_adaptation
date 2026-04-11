@@ -355,10 +355,17 @@ def _run_logz_only_eval(
         ckpt_data = torch.load(str(cp), map_location="cpu", weights_only=False)
         if not isinstance(ckpt_data, dict):
             raise ValueError(f"Checkpoint payload is not a dict: {cp}")
+        metadata = ckpt_data.get("metadata") if isinstance(ckpt_data.get("metadata"), dict) else {}
+        value_domain = str(metadata.get("value_domain", "delta"))
+        if value_domain != "delta":
+            raise ValueError(
+                f"Checkpoint {cp} has value_domain={value_domain!r}; convert to delta domain before eval."
+            )
 
         delta_logz = ckpt_data.get("delta_logz")
+        if delta_logz is None and "logz" in ckpt_data:
+            delta_logz = ckpt_data["logz"]
         if delta_logz is None:
-            metadata = ckpt_data.get("metadata") if isinstance(ckpt_data.get("metadata"), dict) else {}
             md_q_enable = metadata.get("q_enable")
             md_logz_enable = metadata.get("logz_enable")
             metadata_says_logz_only = (md_logz_enable is True) and (md_q_enable is False)
@@ -658,6 +665,9 @@ def main() -> None:
 
         ckpt_data = torch.load(str(cp), map_location="cpu", weights_only=False)
         if isinstance(ckpt_data, dict) and "delta_logz" in ckpt_data:
+            metadata = ckpt_data.get("metadata") if isinstance(ckpt_data.get("metadata"), dict) else {}
+            if str(metadata.get("value_domain", "delta")) != "delta":
+                continue
             logz_delta = ckpt_data["delta_logz"]
             if not isinstance(logz_delta, torch.Tensor):
                 logz_delta = torch.tensor(logz_delta)

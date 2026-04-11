@@ -38,10 +38,10 @@ def _worker_fn(
     result_queue: mp.Queue,
 ) -> None:
     """Worker loop: load model on *device*, then process tasks until shutdown."""
-    from logz_estimator import compute_logz_row_estimate
     from minerva_prompt import build_prompt, get_stop_strings_for_prompt
     from reward import compute_reward
     from val_evaluator import evaluate_validation
+    from z_pipeline import reward_to_z
 
     log_w = logging.getLogger(f"learn.worker.{device}")
     log_w.info(f"Loading model on {device}")
@@ -288,29 +288,31 @@ def _worker_fn(
                     )
 
         q_updates: dict[int, float] = {}
-        logz_updates: dict[int, float] = {}
+        z_sum_updates: dict[int, float] = {}
+        z_count_updates: dict[int, float] = {}
         for j, tok in enumerate(row_meta):
             if q_enable:
                 # Horvitz-Thompson correction for token subsampling.
                 q_updates[tok] = q_updates.get(tok, 0.0) + (weight * token_weight * float(np.mean(reward_buf[j])))
             if logz_enable:
-                logz_val = compute_logz_row_estimate(
-                    reward_buf[j],
-                    tau=tau,
-                    mode=logz_estimator_mode,
-                    stats=estimator_stats,
-                )
+                z_vals = reward_to_z(reward_buf[j], tau=tau)
                 # Horvitz-Thompson correction for token subsampling.
-                logz_updates[tok] = logz_updates.get(tok, 0.0) + (
-                    weight * token_weight * float(logz_val)
+                z_sum_updates[tok] = z_sum_updates.get(tok, 0.0) + (
+                    weight * token_weight * float(np.mean(z_vals))
                 )
+                z_count_updates[tok] = z_count_updates.get(tok, 0.0) + (weight * token_weight)
 
         q_token_ids = np.fromiter(q_updates.keys(), dtype=np.int64) if q_updates else np.array([], dtype=np.int64)
         q_values = np.array([q_updates[int(t)] for t in q_token_ids], dtype=np.float64) if q_updates else np.array([], dtype=np.float64)
-        logz_token_ids = np.fromiter(logz_updates.keys(), dtype=np.int64) if logz_updates else np.array([], dtype=np.int64)
-        logz_values = (
-            np.array([logz_updates[int(t)] for t in logz_token_ids], dtype=np.float64)
-            if logz_updates
+        z_token_ids = np.fromiter(z_sum_updates.keys(), dtype=np.int64) if z_sum_updates else np.array([], dtype=np.int64)
+        z_sum_values = (
+            np.array([z_sum_updates[int(t)] for t in z_token_ids], dtype=np.float64)
+            if z_sum_updates
+            else np.array([], dtype=np.float64)
+        )
+        z_count_values = (
+            np.array([z_count_updates[int(t)] for t in z_token_ids], dtype=np.float64)
+            if z_count_updates
             else np.array([], dtype=np.float64)
         )
 
@@ -322,8 +324,9 @@ def _worker_fn(
             "visited_token_ids": np.fromiter(visited_set, dtype=np.int64),
             "q_token_ids": q_token_ids,
             "q_values": q_values,
-            "logz_token_ids": logz_token_ids,
-            "logz_values": logz_values,
+            "z_token_ids": z_token_ids,
+            "z_sum_values": z_sum_values,
+            "z_count_values": z_count_values,
             "logz_estimator_stats": dict(estimator_stats),
         }
 

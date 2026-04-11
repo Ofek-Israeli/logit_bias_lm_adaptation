@@ -96,7 +96,7 @@ Important options:
 - `DELTA_NUM_CANDIDATE_TOKENS`
 - `DELTA_NUM_CONTINUATIONS` (M)
 - `DELTA_LOGZ_ENABLE`
-- `DELTA_LOGZ_ESTIMATOR_*` (original vs delta-bias-corrected)
+- `DELTA_LOGZ_BIAS_CORRECTION` (optional delta-method correction for inner logZ)
 
 ---
 

@@ -28,6 +28,7 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    require_designation,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
@@ -71,6 +72,7 @@ def resolve_checkpoint(cfg: dict) -> Path:
 
 def main() -> None:
     cfg = load_config()
+    require_designation(cfg, "test")
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     device = get_str(cfg, "DEVICE", "cuda:0")
@@ -110,7 +112,18 @@ def main() -> None:
     processor = DeltaLogitsProcessor.from_checkpoint(cp_path, model_name, vocab_size)
 
     ckpt_data = torch.load(str(cp_path), map_location="cpu", weights_only=False)
-    has_logz = isinstance(ckpt_data, dict) and "delta_logz" in ckpt_data
+    ckpt_meta = ckpt_data.get("metadata", {}) if isinstance(ckpt_data, dict) else {}
+    value_domain = ckpt_meta.get("value_domain", "delta")
+    if value_domain != "delta":
+        raise ValueError(
+            f"Checkpoint value_domain={value_domain!r} is not directly applicable at inference time. "
+            "Convert to delta domain first."
+        )
+    has_logz = (
+        isinstance(ckpt_data, dict)
+        and "delta_logz" in ckpt_data
+        and ckpt_meta.get("delta_logz_domain", "delta") == "delta"
+    )
 
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     out_dir = Path(output_dir) / "test_eval" / timestamp

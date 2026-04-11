@@ -196,6 +196,11 @@ def main() -> None:
         run_dir = cp.parent.parent
         split_yaml = ""
         meta = ckpt.get("metadata") if isinstance(ckpt.get("metadata"), dict) else {}
+        value_domain = str(meta.get("value_domain", "delta"))
+        if value_domain != "delta":
+            raise ValueError(
+                f"Checkpoint {cp} has value_domain={value_domain!r}; convert to delta before eval_reinforce_cp."
+            )
         reward_mode = str(meta.get("reward_mode") or meta.get("reward_fn") or "").strip()
         if not reward_mode:
             raise ValueError(

@@ -268,5 +268,8 @@ class TestKconfigLogZ:
         assert get_bool({}, "DELTA_LOGZ_ENABLE", False) is False
         assert get_delta_logz_estimator_mode({}) == "original"
 
-        cfg3 = {"DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED": "y"}
+        cfg3 = {"DELTA_LOGZ_BIAS_CORRECTION": "y"}
         assert get_delta_logz_estimator_mode(cfg3) == "delta_bias_corrected"
+
+        cfg_legacy = {"DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED": "y"}
+        assert get_delta_logz_estimator_mode(cfg_legacy) == "delta_bias_corrected"

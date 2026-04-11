@@ -39,6 +39,9 @@ from checkpoint_utils import (
 )
 from config_loader import (
     get_delta_logz_estimator_mode,
+    get_delta_logz_pipeline_mode,
+    get_encoder_c_min,
+    get_encoder_target_space,
     get_bool,
     get_devices,
     get_float,
@@ -53,11 +56,13 @@ from config_loader import (
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from dataset_artifacts import accumulate_raw_stats_from_examples, read_examples_jsonl
 from model_load_utils import load_causal_lm
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
-from logz_estimator import compute_logz_row_estimate
 from reinforce_common import center_delta
 from reward import SUPPORTED_REWARD_MODES, compute_reward
+from z_pipeline import center_logz_to_delta, materialize_z_raw, reward_to_z, z_to_logz
+from ffn_targets import build_ffn_targets, ffn_output_to_delta
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -214,6 +219,11 @@ def main() -> None:
     q_enable = get_bool(cfg, "DELTA_Q_ENABLE", True)
     logz_enable = get_bool(cfg, "DELTA_LOGZ_ENABLE", False)
     logz_estimator_mode = get_delta_logz_estimator_mode(cfg)
+    pipeline_mode = get_delta_logz_pipeline_mode(cfg)
+    encoder_target_space = get_encoder_target_space(cfg)
+    encoder_c_min = get_encoder_c_min(cfg)
+    dataset_materialize_enable = get_bool(cfg, "DELTA_DATASET_MATERIALIZE_ENABLE", False)
+    dataset_output_dir = get_str(cfg, "DELTA_DATASET_OUTPUT_DIR", "").strip()
     mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
 
     if tau <= 0:
@@ -426,6 +436,13 @@ def main() -> None:
         "cluster_tied": cluster_tied, "K": K, "cluster_map_path": cluster_map_path,
         "q_enable": q_enable, "logz_enable": logz_enable, "timestamp": timestamp,
         "logz_estimator_mode": logz_estimator_mode,
+        "pipeline_mode": pipeline_mode,
+        "z_exp_formula": "exp_r_over_tau",
+        "paper_faithful_mode": True,
+        "value_domain": "delta",
+        "delta_logz_domain": "delta",
+        "ffn_target_space": encoder_target_space,
+        "schema_version": "paper_logz_v1",
     }
     save_metadata(run_dir / "metadata.json", meta)
 
@@ -474,7 +491,8 @@ def main() -> None:
 
     # Accumulator for the estimator: numerator[a] and total_T
     numerator = np.zeros(vocab_size, dtype=np.float64) if q_enable else None
-    logz_numerator = np.zeros(vocab_size, dtype=np.float64) if logz_enable else None
+    sum_z = np.zeros(vocab_size, dtype=np.float64) if logz_enable else None
+    count_z = np.zeros(vocab_size, dtype=np.float64) if logz_enable else None
     visited = np.zeros(vocab_size, dtype=np.bool_)
     total_T = 0
     cumulative_reward_evals = 0
@@ -507,11 +525,19 @@ def main() -> None:
                 log.warning("Resuming with DELTA_Q_ENABLE=y but state file has no numerator; starting Q from zeros")
                 numerator = np.zeros(vocab_size, dtype=np.float64)
         if logz_enable:
-            if "logz_numerator" in ckpt:
-                logz_numerator = ckpt["logz_numerator"].copy() if isinstance(ckpt["logz_numerator"], np.ndarray) else ckpt["logz_numerator"]
+            if "sum_z" in ckpt and "count_z" in ckpt:
+                sum_z = ckpt["sum_z"].copy() if isinstance(ckpt["sum_z"], np.ndarray) else ckpt["sum_z"]
+                count_z = ckpt["count_z"].copy() if isinstance(ckpt["count_z"], np.ndarray) else ckpt["count_z"]
+            elif "logz_numerator" in ckpt:
+                # Compatibility resume path from legacy checkpoints.
+                legacy_logz = ckpt["logz_numerator"].copy() if isinstance(ckpt["logz_numerator"], np.ndarray) else ckpt["logz_numerator"]
+                sum_z = np.exp(np.asarray(legacy_logz, dtype=np.float64))
+                count_z = np.ones(vocab_size, dtype=np.float64)
+                log.warning("Resuming from legacy logz_numerator without raw Z stats; using compatibility bootstrap")
             else:
-                log.warning("Resuming with DELTA_LOGZ_ENABLE=y but state file has no logz_numerator; starting logZ from zeros")
-                logz_numerator = np.zeros(vocab_size, dtype=np.float64)
+                log.warning("Resuming with DELTA_LOGZ_ENABLE=y but state file has no sum_z/count_z; starting Z stats from zeros")
+                sum_z = np.zeros(vocab_size, dtype=np.float64)
+                count_z = np.zeros(vocab_size, dtype=np.float64)
         cumulative_reward_evals = int(ckpt.get("cumulative_reward_evals", 0))
         log.info(f"Resumed: start_step={start_step}, total_T={total_T}, cumulative_reward_evals={cumulative_reward_evals}, visited={visited.sum()}/{vocab_size}")
     elif resume_existing_run:
@@ -624,9 +650,17 @@ def main() -> None:
                     f"correctness={resumed_metrics['val_correctness']:.4f} "
                     f"({resumed_metrics['val_num_correct']}/{resumed_metrics['val_total']})"
                 )
-            if raw_vector_enable and logz_enable and logz_numerator is not None:
-                resumed_logz = logz_numerator / max(total_T, 1)
-                resumed_logz_bias = torch.from_numpy(resumed_logz).float()
+            if raw_vector_enable and logz_enable and sum_z is not None and count_z is not None:
+                resumed_z_raw, resumed_observed = materialize_z_raw(sum_z, count_z)
+                resumed_logz = z_to_logz(
+                    resumed_z_raw,
+                    resumed_observed,
+                )
+                resumed_delta = center_logz_to_delta(
+                    resumed_logz,
+                    resumed_observed,
+                )
+                resumed_logz_bias = torch.from_numpy(resumed_delta).float()
                 resumed_logz_bias = center_delta(resumed_logz_bias) if mean_zero else resumed_logz_bias
                 resumed_logz_metrics = _eval_val(resumed_logz_bias, val_problems, collect_preds=True)
                 _write_predictions(
@@ -638,6 +672,34 @@ def main() -> None:
                     f"correctness={resumed_logz_metrics['val_correctness']:.4f} "
                     f"({resumed_logz_metrics['val_num_correct']}/{resumed_logz_metrics['val_total']})"
                 )
+
+    if pipeline_mode == "paper_z_first" and dataset_materialize_enable:
+        dataset_dir = Path(dataset_output_dir) if dataset_output_dir else (run_dir / "counterfactual_dataset")
+        examples_path = dataset_dir / "examples.jsonl"
+        if examples_path.exists():
+            log.info("Loading persisted counterfactual dataset from %s", examples_path)
+            examples = read_examples_jsonl(examples_path)
+            ds_sum_z, ds_count_z, ds_sum_r, ds_visited = accumulate_raw_stats_from_examples(
+                examples,
+                vocab_size=vocab_size,
+                tau=tau,
+            )
+            if logz_enable and sum_z is not None and count_z is not None:
+                sum_z += ds_sum_z
+                count_z += ds_count_z
+            if q_enable and numerator is not None:
+                numerator += ds_sum_r
+            visited |= ds_visited
+            total_T += int(np.sum(ds_count_z))
+            cumulative_reward_evals += int(np.sum(ds_count_z))
+            # Dataset-first mode: use materialized dataset as canonical source.
+            num_epochs = 0
+            log.info("Dataset-first aggregation complete: rows=%d, observed=%d", int(np.sum(ds_count_z)), int(np.sum(ds_visited)))
+        else:
+            log.warning(
+                "paper_z_first mode enabled but dataset not found at %s; falling back to online generation",
+                examples_path,
+            )
 
     step = 0
     t0 = time.time()
@@ -796,10 +858,11 @@ def main() -> None:
                         q_ids = result["q_token_ids"]
                         if q_ids.size > 0:
                             numerator[q_ids] += result["q_values"]
-                    if logz_enable and logz_numerator is not None:
-                        z_ids = result["logz_token_ids"]
+                    if logz_enable and sum_z is not None and count_z is not None:
+                        z_ids = result["z_token_ids"]
                         if z_ids.size > 0:
-                            logz_numerator[z_ids] += result["logz_values"]
+                            sum_z[z_ids] += result["z_sum_values"]
+                            count_z[z_ids] += result["z_count_values"]
                         worker_stats = result.get("logz_estimator_stats")
                         if isinstance(worker_stats, dict):
                             for k, v in worker_stats.items():
@@ -906,31 +969,49 @@ def main() -> None:
                                     mean_r = np.mean(reward_buf[j])
                                     # Horvitz-Thompson correction for token subsampling.
                                     numerator[tok] += weight * token_weight * mean_r
-                                if logz_enable:
-                                    logz_val = compute_logz_row_estimate(
-                                        reward_buf[j],
-                                        tau=tau,
-                                        mode=logz_estimator_mode,
-                                        stats=logz_estimator_stats,
-                                    )
+                                if logz_enable and sum_z is not None and count_z is not None:
+                                    z_vals = reward_to_z(reward_buf[j], tau=tau)
                                     # Horvitz-Thompson correction for token subsampling.
-                                    logz_numerator[tok] += weight * token_weight * logz_val
+                                    sum_z[tok] += weight * token_weight * float(np.mean(z_vals))
+                                    count_z[tok] += weight * token_weight
 
                 total_T += traj_len
 
                 delta_raw = numerator / (tau * max(total_T, 1)) if q_enable else None
 
                 delta_logz_raw = None
+                z_raw = None
+                logz_raw = None
+                observed_mask = None
                 delta_logz_cluster = None
-                if logz_enable:
-                    delta_logz_raw = logz_numerator / max(total_T, 1)
+                if logz_enable and sum_z is not None and count_z is not None:
+                    z_raw, observed_mask = materialize_z_raw(sum_z, count_z)
+                    logz_raw = z_to_logz(
+                        z_raw,
+                        observed_mask,
+                    )
+                    delta_logz_raw = center_logz_to_delta(
+                        logz_raw,
+                        observed_mask,
+                    )
 
                 beta = None
                 delta_cluster = None
                 if cluster_tied and q_enable and delta_raw is not None:
                     beta, delta_cluster = _cluster_aggregate(delta_raw, cluster_map_np, K)
                 if cluster_tied and logz_enable and delta_logz_raw is not None:
-                    _, delta_logz_cluster = _cluster_aggregate(delta_logz_raw, cluster_map_np, K)
+                    if pipeline_mode == "paper_z_first" and z_raw is not None:
+                        _, z_tied = _cluster_aggregate(z_raw, cluster_map_np, K)
+                        tied_logz = z_to_logz(
+                            z_tied,
+                            observed_mask if observed_mask is not None else np.ones_like(z_tied, dtype=bool),
+                        )
+                        delta_logz_cluster = center_logz_to_delta(
+                            tied_logz,
+                            observed_mask if observed_mask is not None else np.ones_like(z_tied, dtype=bool),
+                        )
+                    else:
+                        _, delta_logz_cluster = _cluster_aggregate(delta_logz_raw, cluster_map_np, K)
 
                 elapsed = time.time() - t0
                 log_entry = {
@@ -955,6 +1036,8 @@ def main() -> None:
                     log_entry["delta_logz_mean"] = float(np.mean(delta_logz_raw))
                     log_entry["delta_logz_std"] = float(np.std(delta_logz_raw))
                     log_entry["delta_logz_max_abs"] = float(np.max(np.abs(delta_logz_raw)))
+                    if observed_mask is not None:
+                        log_entry["observed_support_size"] = int(np.sum(observed_mask))
                     if logz_estimator_stats:
                         log_entry["logz_estimator_fallback_total"] = int(sum(logz_estimator_stats.values()))
                     if cluster_tied and delta_logz_cluster is not None:
@@ -967,16 +1050,30 @@ def main() -> None:
                     cp_path = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}.pt"
                     primary_delta = delta_raw if q_enable else delta_logz_raw
                     logz_tensor = torch.from_numpy(delta_logz_raw).float() if logz_enable and q_enable and delta_logz_raw is not None else None
+                    z_tensor = torch.from_numpy(z_raw).float() if z_raw is not None else None
+                    logz_raw_tensor = torch.from_numpy(logz_raw).float() if logz_raw is not None else None
                     save_checkpoint(
                         cp_path, step=s,
                         delta=torch.from_numpy(primary_delta).float(),
                         metadata=meta | {"step": s, "elapsed_s": elapsed, "total_T": total_T},
                         delta_logz=logz_tensor,
+                        z_values=z_tensor,
+                        logz_values=logz_raw_tensor,
                     )
                     if cluster_tied:
                         primary_cluster = delta_cluster if q_enable else delta_logz_cluster
                         if primary_cluster is not None:
                             logz_cluster_tensor = torch.from_numpy(delta_logz_cluster).float() if logz_enable and q_enable and delta_logz_cluster is not None else None
+                            z_cluster_tensor = None
+                            logz_cluster_raw_tensor = None
+                            if logz_enable and pipeline_mode == "paper_z_first" and z_raw is not None:
+                                _, z_tied_for_save = _cluster_aggregate(z_raw, cluster_map_np, K)
+                                z_cluster_tensor = torch.from_numpy(z_tied_for_save).float()
+                                logz_tied_for_save = z_to_logz(
+                                    z_tied_for_save,
+                                    observed_mask if observed_mask is not None else np.ones_like(z_tied_for_save, dtype=bool),
+                                )
+                                logz_cluster_raw_tensor = torch.from_numpy(logz_tied_for_save).float()
                             cluster_cp = cp_path.with_name(cp_path.stem + "_cluster.pt")
                             save_checkpoint(
                                 cluster_cp, step=s,
@@ -985,6 +1082,8 @@ def main() -> None:
                                                  "total_T": total_T, "model_class": "cluster",
                                                  "K": K, "cluster_map_path": cluster_map_path},
                                 delta_logz=logz_cluster_tensor,
+                                z_values=z_cluster_tensor,
+                                logz_values=logz_cluster_raw_tensor,
                             )
                     state_path = cp_path.with_name(cp_path.stem + "_state.pt")
                     state_dict = {
@@ -997,8 +1096,9 @@ def main() -> None:
                         state_dict["numerator"] = numerator
                     if cluster_tied and beta is not None:
                         state_dict["beta"] = beta
-                    if logz_enable and logz_numerator is not None:
-                        state_dict["logz_numerator"] = logz_numerator
+                    if logz_enable and sum_z is not None and count_z is not None:
+                        state_dict["sum_z"] = sum_z
+                        state_dict["count_z"] = count_z
                     torch.save(state_dict, state_path)
                     log.info(f"Saved checkpoint at step {s} (evals={evals_tag}): {cp_path}")
 
@@ -1025,19 +1125,36 @@ def main() -> None:
 
                     ffn_logz_delta_tensor = None
                     if encoder_enable and logz_enable and ffn_logz is not None and delta_logz_raw is not None:
-                        targets_logz_t = torch.from_numpy(delta_logz_raw).float().to(compute_device)
-                        visited_mask = torch.from_numpy(visited).float().to(compute_device)
+                        if z_raw is None or observed_mask is None or count_z is None:
+                            raise RuntimeError("logZ FFN requires z_raw/observed/count_z to be materialized")
+                        targets_np, train_mask_np = build_ffn_targets(
+                            target_space=encoder_target_space,
+                            z_raw=z_raw,
+                            observed_mask=observed_mask,
+                            count_z=count_z,
+                            c_min=encoder_c_min,
+                        )
+                        targets_logz_t = torch.from_numpy(targets_np).float().to(compute_device)
+                        visited_mask = torch.from_numpy(train_mask_np.astype(np.float32)).to(compute_device)
                         enc_logz_loss = _train_ffn_to_convergence(
                             ffn_logz, ffn_logz_optimizer, reduced_t, targets_logz_t, visited_mask, compute_device,
                             enc_max_epochs, enc_convergence, delta_l2_coef,
                         )
                         ffn_logz.eval()
-                        ffn_logz_delta_tensor = materialize_bias_vector(ffn_logz, reduced_t, center=mean_zero)
+                        raw_ffn_output = materialize_bias_vector(ffn_logz, reduced_t, center=False)
+                        ffn_logz_delta_tensor = ffn_output_to_delta(
+                            raw_ffn_output,
+                            target_space=encoder_target_space,
+                            observed_mask=observed_mask,
+                        )
+                        if mean_zero:
+                            ffn_logz_delta_tensor = center_delta(ffn_logz_delta_tensor)
                         ffn_logz_cp = ckpt_dir / f"checkpoint_evals_{evals_tag:08d}_ffn_logz.pt"
                         torch.save({
                             "step": s, "model_state": ffn_logz.state_dict(),
                             "ffn_delta_logz": ffn_logz_delta_tensor,
                             "encoder_logz_loss": enc_logz_loss,
+                            "ffn_target_space": encoder_target_space,
                             "ffn_config": ffn_resume_config,
                             "optimizer_state": ffn_logz_optimizer.state_dict() if ffn_logz_optimizer is not None else None,
                         }, ffn_logz_cp)
@@ -1063,6 +1180,8 @@ def main() -> None:
                                     delta=torch.from_numpy(primary_delta).float(),
                                     metadata=meta | {"step": s, "val_correctness": best_val_correctness},
                                     delta_logz=logz_tensor,
+                                    z_values=z_tensor,
+                                    logz_values=logz_raw_tensor,
                                 )
                                 log.info(f"New best checkpoint at step {s} (val_correctness={best_val_correctness:.4f})")
 
@@ -1171,16 +1290,31 @@ def main() -> None:
     final_path = ckpt_dir / "checkpoint_final.pt"
     delta_raw_final = numerator / (tau * max(total_T, 1)) if q_enable and numerator is not None else None
     delta_logz_raw_final = None
+    z_raw_final = None
+    logz_raw_final = None
+    observed_final = None
     logz_final_tensor = None
-    if logz_enable and logz_numerator is not None:
-        delta_logz_raw_final = logz_numerator / max(total_T, 1)
+    if logz_enable and sum_z is not None and count_z is not None:
+        z_raw_final, observed_final = materialize_z_raw(sum_z, count_z)
+        logz_raw_final = z_to_logz(
+            z_raw_final,
+            observed_final,
+        )
+        delta_logz_raw_final = center_logz_to_delta(
+            logz_raw_final,
+            observed_final,
+        )
         logz_final_tensor = torch.from_numpy(delta_logz_raw_final).float()
     primary_delta_final = delta_raw_final if q_enable else delta_logz_raw_final
+    z_final_tensor = torch.from_numpy(z_raw_final).float() if z_raw_final is not None else None
+    logz_raw_final_tensor = torch.from_numpy(logz_raw_final).float() if logz_raw_final is not None else None
     save_checkpoint(
         final_path, step=step,
         delta=torch.from_numpy(primary_delta_final).float(),
         metadata=meta | {"step": step, "elapsed_s": time.time() - t0, "total_T": total_T},
         delta_logz=logz_final_tensor if logz_enable and q_enable else None,
+        z_values=z_final_tensor,
+        logz_values=logz_raw_final_tensor,
     )
 
     beta_final = None
@@ -1191,12 +1325,33 @@ def main() -> None:
             beta_final, delta_cluster_final = _cluster_aggregate(delta_raw_final, cluster_map_np, K)
             primary_cluster_final = delta_cluster_final
         if logz_enable and delta_logz_raw_final is not None:
-            _, delta_logz_cluster_final = _cluster_aggregate(delta_logz_raw_final, cluster_map_np, K)
+            if pipeline_mode == "paper_z_first" and z_raw_final is not None:
+                _, z_tied_final = _cluster_aggregate(z_raw_final, cluster_map_np, K)
+                tied_logz_final = z_to_logz(
+                    z_tied_final,
+                    observed_final if observed_final is not None else np.ones_like(z_tied_final, dtype=bool),
+                )
+                delta_logz_cluster_final = center_logz_to_delta(
+                    tied_logz_final,
+                    observed_final if observed_final is not None else np.ones_like(z_tied_final, dtype=bool),
+                )
+            else:
+                _, delta_logz_cluster_final = _cluster_aggregate(delta_logz_raw_final, cluster_map_np, K)
             if q_enable:
                 logz_cluster_final_tensor = torch.from_numpy(delta_logz_cluster_final).float()
             else:
                 primary_cluster_final = delta_logz_cluster_final
         if primary_cluster_final is not None:
+            z_cluster_final_tensor = None
+            logz_cluster_raw_final_tensor = None
+            if logz_enable and pipeline_mode == "paper_z_first" and z_raw_final is not None:
+                _, z_tied_for_save_final = _cluster_aggregate(z_raw_final, cluster_map_np, K)
+                z_cluster_final_tensor = torch.from_numpy(z_tied_for_save_final).float()
+                logz_tied_for_save_final = z_to_logz(
+                    z_tied_for_save_final,
+                    observed_final if observed_final is not None else np.ones_like(z_tied_for_save_final, dtype=bool),
+                )
+                logz_cluster_raw_final_tensor = torch.from_numpy(logz_tied_for_save_final).float()
             save_checkpoint(
                 ckpt_dir / "checkpoint_final_cluster.pt", step=step,
                 delta=torch.from_numpy(primary_cluster_final).float(),
@@ -1204,6 +1359,8 @@ def main() -> None:
                                  "total_T": total_T, "model_class": "cluster",
                                  "K": K, "cluster_map_path": cluster_map_path},
                 delta_logz=logz_cluster_final_tensor,
+                z_values=z_cluster_final_tensor,
+                logz_values=logz_cluster_raw_final_tensor,
             )
 
     final_state = {
@@ -1218,8 +1375,9 @@ def main() -> None:
         final_state["numerator"] = numerator
     if cluster_tied and beta_final is not None:
         final_state["beta"] = beta_final
-    if logz_enable and logz_numerator is not None:
-        final_state["logz_numerator"] = logz_numerator
+    if logz_enable and sum_z is not None and count_z is not None:
+        final_state["sum_z"] = sum_z
+        final_state["count_z"] = count_z
     torch.save(final_state, ckpt_dir / "checkpoint_final_state.pt")
     log.info(f"Saved final checkpoint: {final_path}")
 

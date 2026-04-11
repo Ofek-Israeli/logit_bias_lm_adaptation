@@ -13,9 +13,8 @@ export LB_GPU := $(GPU)
 .PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
-        learn-deltas reinforce-deltas \
+        learn-deltas reinforce-deltas build-logz-dataset materialize-logz-dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
-        build-clusters build-vocab-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
         kill-gpu-processes kill-gpu
 
@@ -42,20 +41,20 @@ help:
 	@echo ""
 	@echo "  Baseline & learning:"
 	@echo "    make LB_CONFIG_FILE=configs/targets/baseline.cfg baseline  - unmodified model on configured split"
+	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg build-logz-dataset  - generate persisted counterfactual dataset"
+	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg materialize-logz-dataset  - alias of build-logz-dataset"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas  - Monte Carlo closed-form bias estimation"
 	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
 	@echo ""
 	@echo "  Cluster builders:"
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_clusters.cfg build-answer-token-clusters  - corpus-answer token clustering"
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_vocab_clusters.cfg build-vocab-embedding-clusters  - vocab embedding KMeans"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_clusters.cfg build-clusters  - deprecated alias (answer-token)"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_vocab_clusters.cfg build-vocab-clusters  - deprecated alias (vocab)"
 	@echo ""
 	@echo "  Checkpoint evaluation:"
 	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp  - one checkpoint (Q/log(z), raw/cluster/ffn)"
 	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp_dym_ol_opt.cfg eval-closed-form-cp-dym-ol-opt  - checkpoint dir + warmstart FFN"
 	@echo "    make LB_CONFIG_FILE=configs/targets/eval_reinforce_cp.cfg eval-reinforce-cp  - multiple checkpoints + online plots"
-	@echo "    make LB_CONFIG_FILE=path/to/your.cfg test  - best checkpoint on test (no dedicated targets/*.cfg)"
+	@echo "    make LB_CONFIG_FILE=configs/targets/test.cfg test  - best checkpoint on test split"
 	@echo ""
 	@echo "  Maintenance:"
 	@echo "    make kill-gpu-processes  - kill ALL NVIDIA GPU-using processes system-wide"
@@ -115,7 +114,16 @@ baseline:
 # ---------------------------------------------------------------------------
 
 learn-deltas:
+	@PIPELINE_MODE="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config, get_delta_logz_pipeline_mode; cfg=load_config(); print(get_delta_logz_pipeline_mode(cfg))" )"; \
+	if [ "$$PIPELINE_MODE" = "paper_z_first" ]; then \
+		$(PYTHON) delta/build_logz_dataset.py; \
+	fi
 	$(PYTHON) delta/learn_deltas.py
+
+build-logz-dataset:
+	$(PYTHON) delta/build_logz_dataset.py
+
+materialize-logz-dataset: build-logz-dataset
 
 # ---------------------------------------------------------------------------
 # REINFORCE
@@ -133,14 +141,6 @@ build-answer-token-clusters:
 
 build-vocab-embedding-clusters:
 	$(PYTHON) delta/build_vocab_clusters.py
-
-build-clusters:
-	@echo "DEPRECATED: use 'make build-answer-token-clusters' instead."
-	$(MAKE) build-answer-token-clusters
-
-build-vocab-clusters:
-	@echo "DEPRECATED: use 'make build-vocab-embedding-clusters' instead."
-	$(MAKE) build-vocab-embedding-clusters
 
 # ---------------------------------------------------------------------------
 # Checkpoint evaluation

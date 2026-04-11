@@ -75,9 +75,15 @@ def _resolve_heads(ckpt: dict, want_q: bool, want_logz: bool) -> dict[str, torch
     meta = ckpt.get("metadata") if isinstance(ckpt.get("metadata"), dict) else {}
     md_q_enable = meta.get("q_enable")
     md_logz_enable = meta.get("logz_enable")
+    value_domain = meta.get("value_domain", "delta")
 
     out: dict[str, torch.Tensor] = {}
     delta = _to_tensor(ckpt["delta"])
+    if value_domain != "delta":
+        raise ValueError(
+            f"Checkpoint value_domain={value_domain!r} is not directly evaluable as delta/Q head. "
+            "Convert artifact to delta domain first."
+        )
 
     if want_q:
         if md_q_enable is False:
@@ -90,6 +96,8 @@ def _resolve_heads(ckpt: dict, want_q: bool, want_logz: bool) -> dict[str, torch
     if want_logz:
         if "delta_logz" in ckpt:
             out["logz"] = _to_tensor(ckpt["delta_logz"])
+        elif "logz" in ckpt:
+            out["logz"] = _to_tensor(ckpt["logz"])
         elif md_logz_enable is True and md_q_enable is False:
             out["logz"] = delta
         else:

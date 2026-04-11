@@ -53,6 +53,14 @@ class DeltaLogitsProcessor:
             delta = torch.from_numpy(np.load(str(path)))
         elif path.suffix == ".pt":
             ckpt = torch.load(str(path), map_location="cpu", weights_only=False)
+            if isinstance(ckpt, dict):
+                metadata = ckpt.get("metadata", {}) if isinstance(ckpt.get("metadata"), dict) else {}
+                value_domain = metadata.get("value_domain")
+                if value_domain is not None and value_domain != "delta":
+                    raise ValueError(
+                        f"Checkpoint value_domain={value_domain!r} cannot be applied directly. "
+                        "Convert artifact to delta domain first."
+                    )
             delta = ckpt["delta"] if isinstance(ckpt, dict) and "delta" in ckpt else ckpt
         else:
             raise ValueError(f"Unknown checkpoint format: {path.suffix}")

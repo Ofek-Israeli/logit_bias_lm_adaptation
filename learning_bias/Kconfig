@@ -18,6 +18,9 @@ config DESIGNATION_LEARN_DELTAS
 config DESIGNATION_REINFORCE_DELTAS
     bool "reinforce-deltas"
 
+config DESIGNATION_BUILD_LOGZ_DATASET
+    bool "build-logz-dataset"
+
 config DESIGNATION_BUILD_CLUSTERS
     bool "build-clusters"
 
@@ -33,6 +36,9 @@ config DESIGNATION_EVAL_CLOSED_FORM_CP_DYM_OL_OPT
 config DESIGNATION_EVAL_REINFORCE_CP
     bool "eval-reinforce-cp"
 
+config DESIGNATION_TEST
+    bool "test"
+
 endchoice
 
 config DESIGNATION
@@ -40,11 +46,13 @@ config DESIGNATION
     default "baseline" if DESIGNATION_BASELINE
     default "learn-deltas" if DESIGNATION_LEARN_DELTAS
     default "reinforce-deltas" if DESIGNATION_REINFORCE_DELTAS
+    default "build-logz-dataset" if DESIGNATION_BUILD_LOGZ_DATASET
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
     default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
     default "eval-closed-form-cp-dym-ol-opt" if DESIGNATION_EVAL_CLOSED_FORM_CP_DYM_OL_OPT
     default "eval-reinforce-cp" if DESIGNATION_EVAL_REINFORCE_CP
+    default "test" if DESIGNATION_TEST
     help
       Canonical target designation string. Scripts hard-validate this value.
 
@@ -64,6 +72,13 @@ config DEVICE
     help
       Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
       or "cpu". All designated targets parse this setting for device usage.
+
+      build-logz-dataset uses this list directly:
+        - if one effective device is configured, it runs single-process,
+        - if multiple CUDA devices are configured, it auto-enables
+          per-GPU worker parallelism for dataset materialization.
+
+      Note: setting LB_GPU overrides DEVICE to a single "cuda:N" entry.
 
 config TRUST_REMOTE_CODE
     bool "Trust remote code"
@@ -86,7 +101,7 @@ config DELTA_MAX_LENGTH
 choice
     prompt "Reward mode"
     default REWARD_MODE_CORRECTNESS
-    depends on DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS
+    depends on DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST
 
 config REWARD_MODE_CORRECTNESS
     bool "correctness (binary 0/1)"
@@ -99,12 +114,12 @@ endchoice
 config REWARD_LAMBDA_CORRECTNESS
     string "Lambda for correctness term"
     default "1.0"
-    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS)
+    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST)
 
 config REWARD_LAMBDA_LENGTH
     string "Lambda for length penalty term"
     default "1.0"
-    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS)
+    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST)
 
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
@@ -133,8 +148,8 @@ config BASELINE_INDICES
 
 endmenu
 
-menu "learn-deltas target config"
-    depends on DESIGNATION_LEARN_DELTAS
+menu "learn-deltas/build-logz-dataset target config"
+    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_BUILD_LOGZ_DATASET
 
 config DELTA_TAU
     string "Tau"
@@ -147,6 +162,11 @@ config DELTA_NUM_SAMPLED_POSITIONS
 config DELTA_NUM_CANDIDATE_TOKENS
     int "Candidate tokens forced per position (0 = all)"
     default 0
+    range 1 2147483647 if DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
+    help
+      Legacy mode keeps the original behavior where 0 means "all vocab".
+      In build-logz-dataset paper z-first mode, this must be > 0 because
+      candidates are sampled from model logits without replacement.
 
 config DELTA_CONTINUATION_BATCH_SIZE
     int "Batch size for continuation generation"
@@ -162,6 +182,8 @@ config DELTA_CONTINUATION_BATCH_SIZE
       This is NOT automatically computed from GPU count.
       In multi-GPU worker mode, every worker uses this value independently.
       Approximate total concurrent rows ~= active_workers * this value.
+      For build-logz-dataset, active_workers is auto-derived from DEVICE
+      when more than one CUDA device is listed.
 
 config DELTA_TRAJ_BATCH_SIZE
     int "Number of trajectories to generate in parallel"
@@ -184,9 +206,58 @@ config DELTA_NUM_CONTINUATIONS
     int "M continuations per (position, token)"
     default 1
 
+config DELTA_PAPER_TRAJECTORY_TEMPERATURE
+    string "Paper mode trajectory/prefix sampling temperature"
+    default "0.7"
+    depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
+    help
+      Sampling temperature for trajectory generation (which defines prefixes)
+      in build-logz-dataset when paper z-first mode is active.
+
+config DELTA_PAPER_CONTINUATION_TEMPERATURE
+    string "Paper mode continuation sampling temperature"
+    default "0.7"
+    depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
+    help
+      Sampling temperature for continuation generation in build-logz-dataset
+      when paper z-first mode is active.
+
+config DELTA_PAPER_FIXED_TOKEN_TEMPERATURE
+    string "Paper mode fixed-token sampling temperature"
+    default "1.0"
+    depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
+    help
+      Sampling temperature for choosing fixed middle token candidates from the
+      model next-token distribution in build-logz-dataset paper z-first mode.
+      Candidate sampling is without replacement.
+
 config DELTA_MODEL_DEVICE_MAP
     string "HF model device_map override"
     default ""
+    help
+      Passed to Hugging Face AutoModelForCausalLM.from_pretrained(..., device_map=...).
+      This Kconfig field is a single string; use one of the forms below.
+
+      Empty (default): learn-deltas uses the first comma-separated entry from DEVICE
+      as a single-device load (e.g. DEVICE="cuda:0,cuda:1" -> device_map="cuda:0").
+
+      Non-empty string values you can set (HF / Accelerate string device_map modes):
+        - "auto"          -- let Accelerate place layers across available GPUs
+        - "balanced"      -- balance layer placement by estimated memory
+        - "sequential"    -- fill GPUs in index order
+      Single-device placement (whole model on one device):
+        - "cuda:0", "cuda:1", ...  -- a specific GPU
+        - "cpu"                    -- CPU (slow; mostly for debugging)
+
+      When DEVICE lists multiple GPUs, any non-empty value here disables the
+      multi-process LearnDeltaWorkerPool and loads one model in this process
+      with this device_map.
+
+      Not supported via this text field: a Python dict mapping layer names to
+      devices. Use code or a small loader script if you need a custom dict map.
+
+      Requires: for "auto" / "balanced" / "sequential", install accelerate (and
+      usually enough GPU memory or offload settings as per HF docs).
 
 config DELTA_SEED
     int "Random seed"
@@ -205,52 +276,98 @@ config DELTA_Q_ENABLE
     default y
 
 config DELTA_LOGZ_ENABLE
-    bool "Compute direct logZ bias estimator"
+    bool "Compute logZ bias estimator"
     default n
 
 choice
-    prompt "logZ inner estimator mode"
-    default DELTA_LOGZ_ESTIMATOR_ORIGINAL
+    prompt "logZ pipeline mode"
+    default DELTA_LOGZ_PIPELINE_MODE_LEGACY
     depends on DELTA_LOGZ_ENABLE
 
-config DELTA_LOGZ_ESTIMATOR_ORIGINAL
-    bool "original (current behavior)"
-    help
-      Use the existing inner estimator:
-        log(mean(exp(r/tau)))
-      This preserves current arithmetic behavior.
+config DELTA_LOGZ_PIPELINE_MODE_LEGACY
+    bool "legacy log(mean(exp(r/tau))) aggregation"
 
-config DELTA_LOGZ_ESTIMATOR_DELTA_BIAS_CORRECTED
-    bool "delta-bias-corrected"
+config DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
+    bool "z-first (estimate Z then logZ then center)"
+
+endchoice
+
+config DELTA_DATASET_MATERIALIZE_ENABLE
+    bool "Enable persisted counterfactual dataset materialization"
+    default y
+    depends on DELTA_LOGZ_ENABLE && DESIGNATION_LEARN_DELTAS
+
+config DELTA_DATASET_OUTPUT_DIR
+    string "Counterfactual dataset output directory"
+    default ""
+    depends on DELTA_DATASET_MATERIALIZE_ENABLE && DESIGNATION_LEARN_DELTAS
+
+config DELTA_DATASET_OVERWRITE
+    bool "Overwrite existing dataset directory"
+    default n
+    depends on DELTA_DATASET_MATERIALIZE_ENABLE && DESIGNATION_LEARN_DELTAS
+
+config DELTA_DATASET_RESUME
+    bool "Reuse existing dataset if present"
+    default y
+    depends on DELTA_DATASET_MATERIALIZE_ENABLE && DESIGNATION_LEARN_DELTAS
+
+config DELTA_LOGZ_BIAS_CORRECTION
+    bool "Bias correction"
+    default n
+    depends on DELTA_LOGZ_ENABLE
     help
-      Use the delta-method corrected inner estimator:
+      When disabled (default): inner per-row logZ uses log(mean(exp(r/tau))).
+      When enabled: use the delta-method corrected inner estimate
         log(Wbar) + s^2 / (2*M*Wbar^2),
       where W = exp(r/tau), Wbar is the sample mean, and s^2 is the
       sample variance.
 
-endchoice
-
 config DELTA_L2_COEF
     string "Shared L2 regularization coefficient"
     default "0.0"
+    depends on DESIGNATION_LEARN_DELTAS
 
 config VAL_NUM_CHECKPOINTS
     int "Total number of checkpoints during training"
     default 5
+    depends on DESIGNATION_LEARN_DELTAS
 
 config VAL_CURVE_ENABLE
     bool "Enable validation during training"
     default y
+    depends on DESIGNATION_LEARN_DELTAS
 
 config VAL_SAVE_BEST
     bool "Save best checkpoint"
     default y
-    depends on VAL_CURVE_ENABLE
+    depends on VAL_CURVE_ENABLE && DESIGNATION_LEARN_DELTAS
 
 config VAL_KEEP_LAST
     int "Keep last N checkpoints (0 = all)"
     default 0
-    depends on VAL_CURVE_ENABLE
+    depends on VAL_CURVE_ENABLE && DESIGNATION_LEARN_DELTAS
+
+endmenu
+
+menu "test target config"
+    depends on DESIGNATION_TEST
+
+config TEST_EXPLICIT_CHECKPOINT_PATH
+    string "Explicit checkpoint path override"
+    default ""
+
+config TEST_BEST_CHECKPOINT_FILE
+    string "Path to best_checkpoint.txt file"
+    default ""
+
+config TEST_SPLIT
+    string "Evaluation split"
+    default "test"
+
+config TEST_INDICES
+    string "Fallback indices when YAML unavailable"
+    default ""
 
 endmenu
 
@@ -347,6 +464,60 @@ menu "FFN (PCA + FFN)"
 config ENCODER_ENABLE
     bool "Enable FFN"
     default n
+
+choice
+    prompt "FFN target space"
+    default ENCODER_TARGET_SPACE_Z
+    depends on ENCODER_ENABLE
+
+config ENCODER_TARGET_SPACE_Z
+    bool "z (canonical)"
+
+config ENCODER_TARGET_SPACE_LOGZ
+    bool "logz (compatibility)"
+
+config ENCODER_TARGET_SPACE_DELTA
+    bool "delta (compatibility)"
+
+endchoice
+
+config ENCODER_C_MIN
+    int "Minimum token count C(y) for FFN training labels"
+    default 1
+    depends on ENCODER_ENABLE
+
+choice
+    prompt "FFN dataset support"
+    default ENCODER_DATASET_SUPPORT_COUNT_GE_CMIN
+    depends on ENCODER_ENABLE
+
+config ENCODER_DATASET_SUPPORT_COUNT_GE_CMIN
+    bool "count_ge_cmin"
+
+config ENCODER_DATASET_SUPPORT_ALL_VOCAB
+    bool "all_vocab"
+
+endchoice
+
+config ENCODER_BATCH_SIZE
+    int "FFN batch size"
+    default 256
+    depends on ENCODER_ENABLE
+
+config ENCODER_OUTPUT_POSTPROCESS_CONVERT_TO_LOGZ
+    bool "Convert FFN output to logZ before runtime use"
+    default y
+    depends on ENCODER_ENABLE
+
+config ENCODER_OUTPUT_POSTPROCESS_CENTER_TO_DELTA
+    bool "Center FFN output to delta for inference"
+    default y
+    depends on ENCODER_ENABLE
+
+config ENCODER_COMPAT_TARGETS_PHASEOUT
+    string "Target-space compatibility phaseout marker"
+    default ""
+    depends on ENCODER_ENABLE
 
 config ENCODER_PCA_ENABLE
     bool "Enable PCA"
@@ -530,6 +701,20 @@ config CLUSTER_VOCAB_USE_GPU_METRICS
 config CLUSTER_VOCAB_MODEL_DEVICE_MAP
     string "HF model device_map override"
     default ""
+    help
+      Passed to AutoModelForCausalLM.from_pretrained(..., device_map=...) inside
+      extract_embeddings (delta/pca_embeddings.py). Same string forms as
+      DELTA_MODEL_DEVICE_MAP.
+
+      Empty (default): uses DEVICE as device_map (string passed through as-is;
+      prefer a single device such as "cuda:0" in DEVICE for predictable behavior).
+
+      Non-empty: set explicitly, e.g. one of:
+        - "auto", "balanced", "sequential"  -- multi-GPU / large-model placement
+        - "cuda:0", "cuda:1", ...           -- single GPU
+        - "cpu"                             -- CPU
+
+      Dict device maps are not expressible in this string field; use code if needed.
 
 config CLUSTER_VOCAB_K
     int "Single-K fallback"
