@@ -44,6 +44,7 @@ from reward import compute_correctness, compute_reward
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 ONLINE_FLUSH_EVERY_ROWS = 256
+PROGRESS_LOG_EVERY_PROBLEMS = 10
 
 
 def _normalize_output_dir(base_out: str, configured: str) -> Path:
@@ -382,6 +383,27 @@ def _write_serialized_rows(
     return count, rows_since_flush
 
 
+def _log_progress(
+    *,
+    completed_problems: int,
+    total_problems: int,
+    count_rows: int,
+    every_problems: int = PROGRESS_LOG_EVERY_PROBLEMS,
+) -> None:
+    should_log = (
+        completed_problems == total_problems
+        or completed_problems == 1
+        or completed_problems % every_problems == 0
+    )
+    if should_log:
+        log.info(
+            "build-logz-dataset progress: problems=%d/%d rows_written=%d",
+            completed_problems,
+            total_problems,
+            count_rows,
+        )
+
+
 def main() -> None:
     cfg = load_config()
     designation = get_designation(cfg)
@@ -463,6 +485,7 @@ def main() -> None:
         log.info("build-logz-dataset: auto multi-GPU worker mode enabled (devices=%s)", devices)
     else:
         log.info("build-logz-dataset: single-process mode on device=%s", device)
+    log.info("build-logz-dataset: writing examples online to %s", examples_path)
 
     mat_kwargs = _build_materialization_kwargs(
         reward_mode=reward_mode,
@@ -511,6 +534,11 @@ def main() -> None:
                         rows_since_flush=rows_since_flush,
                         flush_every_rows=ONLINE_FLUSH_EVERY_ROWS,
                     )
+                _log_progress(
+                    completed_problems=i + 1,
+                    total_problems=len(problems),
+                    count_rows=count,
+                )
         else:
             ctx = mp.get_context("spawn")
             task_queue = ctx.Queue()
@@ -534,14 +562,21 @@ def main() -> None:
                 task_queue.put((i, prob))
             for _ in workers:
                 task_queue.put(None)
+            log.info(
+                "build-logz-dataset: dispatched %d problems to %d workers",
+                len(problems),
+                len(workers),
+            )
 
             pending: dict[int, list[dict]] = {}
             next_idx = 0
+            completed = 0
             for _ in range(len(problems)):
                 status, idx, payload = result_queue.get()
                 if status != "ok":
                     raise RuntimeError(f"Worker failed during build-logz-dataset: {payload}")
                 pending[int(idx)] = payload
+                completed += 1
                 while next_idx in pending:
                     row_dicts = pending.pop(next_idx)
                     count, rows_since_flush = _write_serialized_rows(
@@ -551,6 +586,11 @@ def main() -> None:
                         rows_since_flush=rows_since_flush,
                     )
                     next_idx += 1
+                _log_progress(
+                    completed_problems=completed,
+                    total_problems=len(problems),
+                    count_rows=count,
+                )
             for p in workers:
                 p.join(timeout=5.0)
                 if p.is_alive():
