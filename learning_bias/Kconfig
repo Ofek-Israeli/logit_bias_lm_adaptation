@@ -15,6 +15,9 @@ config DESIGNATION_BASELINE
 config DESIGNATION_LEARN_DELTAS
     bool "learn-deltas"
 
+config DESIGNATION_LEARN_DELTAS_FROM_DATASET
+    bool "learn-deltas-from-dataset"
+
 config DESIGNATION_REINFORCE_DELTAS
     bool "reinforce-deltas"
 
@@ -45,6 +48,7 @@ config DESIGNATION
     string "Designation string"
     default "baseline" if DESIGNATION_BASELINE
     default "learn-deltas" if DESIGNATION_LEARN_DELTAS
+    default "learn-deltas-from-dataset" if DESIGNATION_LEARN_DELTAS_FROM_DATASET
     default "reinforce-deltas" if DESIGNATION_REINFORCE_DELTAS
     default "build-logz-dataset" if DESIGNATION_BUILD_LOGZ_DATASET
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
@@ -347,6 +351,66 @@ config VAL_KEEP_LAST
     int "Keep last N checkpoints (0 = all)"
     default 0
     depends on VAL_CURVE_ENABLE && DESIGNATION_LEARN_DELTAS
+
+endmenu
+
+menu "learn-deltas-from-dataset target config"
+    depends on DESIGNATION_LEARN_DELTAS_FROM_DATASET
+
+config DELTA_DATASET_EXAMPLES_PATH
+    string "Path to counterfactual examples.jsonl"
+    default ""
+    help
+      Absolute or relative path to the persisted counterfactual dataset JSONL.
+      This target loads rows from this file and computes deltas from it.
+
+config DELTA_TAU
+    string "Tau"
+    default "1.0"
+
+config DELTA_Q_ENABLE
+    bool "Compute Q/tau bias estimator"
+    default y
+
+config DELTA_LOGZ_ENABLE
+    bool "Compute logZ bias estimator"
+    default y
+
+config DELTA_LOGZ_BIAS_CORRECTION
+    bool "Bias correction"
+    default n
+    depends on DELTA_LOGZ_ENABLE
+
+config DELTA_NUM_EPOCHS
+    int "Number of online training epochs (0 = dataset-only)"
+    default 0
+
+config DELTA_SEED
+    int "Random seed"
+    default 42
+
+config DELTA_RESUME_PATH
+    string "Resume state path (*_state.pt)"
+    default ""
+
+config VAL_CURVE_ENABLE
+    bool "Enable validation during training"
+    default n
+
+config VAL_NUM_CHECKPOINTS
+    int "Total number of checkpoints during training"
+    default 5
+    depends on VAL_CURVE_ENABLE
+
+config VAL_SAVE_BEST
+    bool "Save best checkpoint"
+    default y
+    depends on VAL_CURVE_ENABLE
+
+config VAL_KEEP_LAST
+    int "Keep last N checkpoints (0 = all)"
+    default 0
+    depends on VAL_CURVE_ENABLE
 
 endmenu
 
@@ -882,10 +946,32 @@ config EVAL_CF_FFN_WEIGHT_DECAY
     default "0.0"
     depends on EVAL_CF_MODE_FFN
 
+config EVAL_CF_FFN_BATCH_SIZE
+    int "FFN training batch size (0 = full-batch)"
+    default 0
+    depends on EVAL_CF_MODE_FFN
+    help
+      Mini-batch size for FFN fitting in eval-closed-form-cp.
+      Set 0 to keep the historical full-batch behavior.
+
 config EVAL_CF_FFN_DELTA_L2_COEF
     string "FFN delta-output L2 coefficient"
     default "0.0"
     depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_EARLY_STOP_ENABLE
+    bool "Enable FFN early stopping"
+    default n
+    depends on EVAL_CF_MODE_FFN
+
+config EVAL_CF_FFN_EARLY_STOP_PATIENCE
+    int "FFN early-stop patience (validation checkpoints)"
+    default 10
+    depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_EARLY_STOP_ENABLE
+    help
+      Number of consecutive FFN validation checkpoints (as scheduled by
+      EVAL_CF_FFN_VAL_INTERVAL) with no val_correctness improvement before
+      stopping FFN training for that head.
 
 config EVAL_CF_FFN_PCA_ENABLE
     bool "Enable PCA for FFN"

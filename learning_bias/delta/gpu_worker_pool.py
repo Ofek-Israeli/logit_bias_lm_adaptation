@@ -96,6 +96,14 @@ def _worker_fn(
 
             elif task["type"] == "evaluate":
                 bias = task["bias"].to(device)
+                local_batch_size = int(task.get("batch_size", 8))
+                local_total = len(task.get("problems", []))
+                local_batches = (local_total + max(local_batch_size, 1) - 1) // max(local_batch_size, 1)
+                auto_every = max(1, local_batches // 10)
+                requested_every = int(task.get("progress_log_every_batches", 0))
+                # Cap requested cadence by local chunk scale to avoid long silent
+                # windows when caller passes an interval derived from global size.
+                local_progress_every = auto_every if requested_every <= 0 else max(1, min(requested_every, auto_every))
                 metrics = evaluate_validation(
                     model, tokenizer, bias, task["problems"],
                     max_gen_tokens=task["max_gen_tokens"],
@@ -103,8 +111,10 @@ def _worker_fn(
                     max_length=task["max_length"],
                     lambda_correctness=task["lambda_correctness"],
                     lambda_length=task["lambda_length"],
-                    batch_size=task.get("batch_size", 8),
+                    batch_size=local_batch_size,
                     collect_predictions=task.get("collect_predictions", False),
+                    progress_label=task.get("progress_label", ""),
+                    progress_log_every_batches=local_progress_every,
                 )
                 result_queue.put({"status": "ok", "metrics": metrics})
 
@@ -209,14 +219,32 @@ class GPUWorkerPool:
         lambda_length: float = 1.0,
         batch_size: int = 8,
         collect_predictions: bool = False,
+        progress_label: str = "",
+        progress_log_every_batches: int = 0,
     ) -> dict:
         """Distribute validation across workers and aggregate metrics."""
         bias_cpu = bias.detach().cpu()
         chunks = self._split(val_problems)
         active_workers = 0
+        label = progress_label or "validation"
+        total_items = len(val_problems)
+        log.info(
+            "%s distributed start: workers=%d total_problems=%d batch_size=%d",
+            label,
+            self.num_workers,
+            total_items,
+            batch_size,
+        )
 
         for i, chunk in enumerate(chunks):
             if chunk:
+                worker_batches = (len(chunk) + max(batch_size, 1) - 1) // max(batch_size, 1)
+                worker_auto_every = max(1, worker_batches // 10)
+                worker_progress_every = (
+                    worker_auto_every
+                    if progress_log_every_batches <= 0
+                    else max(1, min(progress_log_every_batches, worker_auto_every))
+                )
                 self.task_queues[i].put({
                     "type": "evaluate",
                     "problems": chunk,
@@ -228,6 +256,8 @@ class GPUWorkerPool:
                     "lambda_length": lambda_length,
                     "batch_size": batch_size,
                     "collect_predictions": collect_predictions,
+                    "progress_label": f"{label} worker={self.devices[i]}",
+                    "progress_log_every_batches": worker_progress_every,
                 })
                 active_workers += 1
 
@@ -236,6 +266,7 @@ class GPUWorkerPool:
         total_gen_length = 0
         total_problems = 0
         all_predictions: list[dict] = []
+        completed_workers = 0
 
         for i, chunk in enumerate(chunks):
             if chunk:
@@ -250,6 +281,15 @@ class GPUWorkerPool:
                 total_problems += n
                 if collect_predictions and "predictions" in m:
                     all_predictions.extend(m["predictions"])
+                completed_workers += 1
+                log.info(
+                    "%s distributed progress: workers_done=%d/%d gathered=%d/%d",
+                    label,
+                    completed_workers,
+                    active_workers,
+                    total_problems,
+                    total_items,
+                )
 
         total = max(total_problems, 1)
         result = {
@@ -259,6 +299,12 @@ class GPUWorkerPool:
             "val_num_correct": total_correct,
             "val_total": total_problems,
         }
+        log.info(
+            "%s distributed done: workers=%d total_problems=%d",
+            label,
+            active_workers,
+            total_problems,
+        )
         if collect_predictions:
             result["predictions"] = all_predictions
         return result

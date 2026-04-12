@@ -38,6 +38,7 @@ from checkpoint_utils import (
     save_metadata,
 )
 from config_loader import (
+    get_designation,
     get_delta_logz_estimator_mode,
     get_delta_logz_pipeline_mode,
     get_encoder_c_min,
@@ -49,14 +50,17 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
-    require_designation,
     verify_resume_split_yaml_matches_from_checkpoint,
     verify_resume_split_yaml_matches,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
-from dataset_artifacts import accumulate_raw_stats_from_examples, read_examples_jsonl
+from dataset_artifacts import (
+    CounterfactualExample,
+    accumulate_raw_stats_from_examples,
+    read_examples_jsonl,
+)
 from model_load_utils import load_causal_lm
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import center_delta
@@ -84,6 +88,41 @@ def _write_predictions(predictions: list[dict], path) -> None:
     with jsonlines.open(str(path), mode="w") as w:
         for p in predictions:
             w.write(p)
+
+
+def _validate_and_filter_examples_for_required_prompts(
+    examples: list[CounterfactualExample],
+    required_prompt_to_indices: dict[str, list[int]],
+) -> list[CounterfactualExample]:
+    """Validate YAML->dataset coverage and keep only requested prompts.
+
+    Coverage rule:
+      - Error when any required prompt has zero rows in *examples*.
+      - Extra prompts in *examples* are allowed and will be ignored.
+    """
+    if not required_prompt_to_indices:
+        return examples
+
+    present_prompts = {str(ex.prompt_text) for ex in examples}
+    missing_prompts: list[str] = [
+        prompt for prompt in required_prompt_to_indices.keys() if prompt not in present_prompts
+    ]
+    if missing_prompts:
+        sample_lines: list[str] = []
+        for prompt in missing_prompts[:5]:
+            indices = required_prompt_to_indices.get(prompt, [])
+            idx_text = ",".join(str(i) for i in indices[:3]) if indices else "?"
+            preview = prompt.replace("\n", " ").strip()[:80]
+            sample_lines.append(f"idx={idx_text} prompt={preview!r}")
+        sample_text = "; ".join(sample_lines)
+        raise ValueError(
+            "Mismatch between SPLIT_YAML_PATH train subset and DELTA_DATASET_EXAMPLES_PATH: "
+            f"{len(missing_prompts)} train prompts are missing from dataset rows. "
+            f"Examples: {sample_text}"
+        )
+
+    required_prompts = set(required_prompt_to_indices.keys())
+    return [ex for ex in examples if str(ex.prompt_text) in required_prompts]
 
 
 def _train_ffn_to_convergence(
@@ -179,7 +218,13 @@ def _try_warmstart_ffn(
 
 def main() -> None:
     cfg = load_config()
-    require_designation(cfg, "learn-deltas")
+    designation = get_designation(cfg)
+    file_driven_mode = designation == "learn-deltas-from-dataset"
+    if designation not in {"learn-deltas", "learn-deltas-from-dataset"}:
+        raise ValueError(
+            "learn_deltas.py requires designation 'learn-deltas' or "
+            f"'learn-deltas-from-dataset', but config has {designation!r}."
+        )
 
     tau = get_float(cfg, "DELTA_TAU", 1.0)
     num_sampled_pos = get_int(cfg, "DELTA_NUM_SAMPLED_POSITIONS", 2)
@@ -207,6 +252,7 @@ def main() -> None:
     resume_path = get_str(cfg, "DELTA_RESUME_PATH", "")
     resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "").strip()
     split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    dataset_examples_path_cfg = get_str(cfg, "DELTA_DATASET_EXAMPLES_PATH", "").strip()
 
     val_enable = get_bool(cfg, "VAL_CURVE_ENABLE", False)
     val_save_best = get_bool(cfg, "VAL_SAVE_BEST", True)
@@ -242,13 +288,16 @@ def main() -> None:
         raise ValueError(f"Unsupported DELTA_LOGZ estimator mode: {logz_estimator_mode!r}")
     if resume_path and not Path(resume_path).exists():
         raise FileNotFoundError(f"DELTA_RESUME_PATH does not exist: {resume_path}")
-    if resume_path:
+    if resume_path and not file_driven_mode:
         verify_resume_split_yaml_matches_from_checkpoint(resume_path, split_yaml)
     if resume_run_dir and not Path(resume_run_dir).exists():
         raise FileNotFoundError(f"RESUME_RUN_DIR does not exist: {resume_run_dir}")
 
-    # Load training problems
-    if split_yaml and Path(split_yaml).exists():
+    # Load training problems for online mode only.
+    problems: list[dict]
+    if file_driven_mode:
+        problems = []
+    elif split_yaml and Path(split_yaml).exists():
         problems = load_problems_from_yaml(split_yaml, "train")
     else:
         test_indices_str = get_str(cfg, "TEST_INDICES")
@@ -280,7 +329,11 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
     model = None
     pool = None
-    if use_worker_pool:
+    need_runtime_model = (not file_driven_mode) or val_enable
+    if not need_runtime_model:
+        use_worker_pool = False
+        log.info("File-driven mode with validation disabled: skipping model load")
+    elif use_worker_pool:
         from learn_delta_worker_pool import LearnDeltaWorkerPool
 
         pool = LearnDeltaWorkerPool(devices, model_name, trust_remote)
@@ -350,7 +403,8 @@ def main() -> None:
         run_dir = Path(resume_run_dir)
         timestamp = run_dir.name
         log.info(f"Resuming into existing run directory: {run_dir}")
-        verify_resume_split_yaml_matches(run_dir, split_yaml)
+        if split_yaml and not file_driven_mode:
+            verify_resume_split_yaml_matches(run_dir, split_yaml)
     else:
         timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         run_name = get_str(cfg, "RUN_NAME", "") or "learn_deltas"
@@ -359,8 +413,9 @@ def main() -> None:
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     config_snapshot = write_config_snapshot(run_dir)
     log.info(f"Saved config snapshot: {config_snapshot}")
-    split_snapshot = write_split_yaml_snapshot(run_dir, split_yaml)
-    log.info(f"Saved split YAML snapshot: {split_snapshot}")
+    if split_yaml and Path(split_yaml).exists():
+        split_snapshot = write_split_yaml_snapshot(run_dir, split_yaml)
+        log.info(f"Saved split YAML snapshot: {split_snapshot}")
 
     # Encoder setup (if enabled and the corresponding estimator is on)
     ffn = None
@@ -673,7 +728,67 @@ def main() -> None:
                     f"({resumed_logz_metrics['val_num_correct']}/{resumed_logz_metrics['val_total']})"
                 )
 
-    if pipeline_mode == "paper_z_first" and dataset_materialize_enable:
+    if file_driven_mode:
+        if num_epochs != 0:
+            raise ValueError(
+                "learn-deltas-from-dataset requires DELTA_NUM_EPOCHS=0 "
+                "because this mode computes deltas directly from examples.jsonl."
+            )
+        if not dataset_examples_path_cfg:
+            raise ValueError(
+                "learn-deltas-from-dataset requires DELTA_DATASET_EXAMPLES_PATH "
+                "to point to an examples.jsonl file."
+            )
+        examples_path = Path(dataset_examples_path_cfg).expanduser()
+        if not examples_path.is_absolute():
+            examples_path = (Path(__file__).resolve().parent.parent / examples_path).resolve()
+        if not examples_path.exists():
+            raise FileNotFoundError(
+                f"DELTA_DATASET_EXAMPLES_PATH does not exist: {examples_path}"
+            )
+        if not examples_path.is_file():
+            raise ValueError(
+                f"DELTA_DATASET_EXAMPLES_PATH must be a file path: {examples_path}"
+            )
+        log.info("Loading file-driven counterfactual dataset from %s", examples_path)
+        examples = read_examples_jsonl(examples_path)
+        if split_yaml and Path(split_yaml).exists():
+            train_subset = load_problems_from_yaml(split_yaml, "train")
+            required_prompt_to_indices: dict[str, list[int]] = {}
+            for prob in train_subset:
+                prompt_text = build_prompt(prob["problem"], prob)
+                idx = int(prob.get("index", -1))
+                required_prompt_to_indices.setdefault(prompt_text, []).append(idx)
+            before_count = len(examples)
+            examples = _validate_and_filter_examples_for_required_prompts(
+                examples,
+                required_prompt_to_indices,
+            )
+            log.info(
+                "File-driven split filter: kept %d/%d rows for %d YAML train prompts",
+                len(examples),
+                before_count,
+                len(required_prompt_to_indices),
+            )
+        ds_sum_z, ds_count_z, ds_sum_r, ds_visited = accumulate_raw_stats_from_examples(
+            examples,
+            vocab_size=vocab_size,
+            tau=tau,
+        )
+        if logz_enable and sum_z is not None and count_z is not None:
+            sum_z += ds_sum_z
+            count_z += ds_count_z
+        if q_enable and numerator is not None:
+            numerator += ds_sum_r
+        visited |= ds_visited
+        total_T += int(np.sum(ds_count_z))
+        cumulative_reward_evals += int(np.sum(ds_count_z))
+        log.info(
+            "File-driven aggregation complete: rows=%d, observed=%d",
+            int(np.sum(ds_count_z)),
+            int(np.sum(ds_visited)),
+        )
+    elif pipeline_mode == "paper_z_first" and dataset_materialize_enable:
         dataset_dir = Path(dataset_output_dir) if dataset_output_dir else (run_dir / "counterfactual_dataset")
         examples_path = dataset_dir / "examples.jsonl"
         if examples_path.exists():
@@ -1104,7 +1219,10 @@ def main() -> None:
 
                     ffn_delta_tensor = None
                     if encoder_enable and q_enable and ffn is not None and delta_raw is not None:
-                        targets_t = torch.from_numpy(delta_raw).float().to(compute_device)
+                        targets_tensor = torch.from_numpy(delta_raw).float()
+                        if mean_zero:
+                            targets_tensor = center_delta(targets_tensor)
+                        targets_t = targets_tensor.to(compute_device)
                         visited_mask = torch.from_numpy(visited).float().to(compute_device)
                         enc_loss = _train_ffn_to_convergence(
                             ffn, ffn_optimizer, reduced_t, targets_t, visited_mask, compute_device,

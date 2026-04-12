@@ -8,6 +8,7 @@ generation for efficiency.
 from __future__ import annotations
 
 import logging
+import time
 
 import torch
 from transformers import GenerationConfig
@@ -31,6 +32,8 @@ def evaluate_validation(
     lambda_length: float = 1.0,
     batch_size: int = 8,
     collect_predictions: bool = False,
+    progress_label: str = "",
+    progress_log_every_batches: int = 0,
 ) -> dict:
     """Evaluate current bias on validation problems via batched greedy generation.
 
@@ -62,8 +65,10 @@ def evaluate_validation(
 
     prompts = [build_prompt(p["problem"], p) for p in val_problems]
     stop_strings = get_stop_strings_for_prompt(prompts[0], val_problems[0]) if prompts else ["Problem:"]
+    num_batches = (total + batch_size - 1) // max(batch_size, 1)
+    t_start = time.perf_counter()
 
-    for i in range(0, total, batch_size):
+    for batch_idx, i in enumerate(range(0, total, batch_size), start=1):
         batch_prompts = prompts[i : i + batch_size]
         batch_problems = val_problems[i : i + batch_size]
 
@@ -104,6 +109,27 @@ def evaluate_validation(
                     "reward": r,
                     "num_tokens": int(num_tokens),
                 })
+
+        if progress_log_every_batches > 0:
+            should_log = (
+                batch_idx % progress_log_every_batches == 0
+                or batch_idx == num_batches
+            )
+            if should_log:
+                processed = min(i + batch_size, total)
+                pct = (100.0 * processed / max(total, 1))
+                elapsed = time.perf_counter() - t_start
+                label = progress_label or "validation"
+                log.info(
+                    "%s progress: batch=%d/%d processed=%d/%d (%.1f%%) elapsed=%.1fs",
+                    label,
+                    batch_idx,
+                    num_batches,
+                    processed,
+                    total,
+                    pct,
+                    elapsed,
+                )
 
     tokenizer.padding_side = orig_padding_side
 

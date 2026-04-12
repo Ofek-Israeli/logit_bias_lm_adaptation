@@ -13,7 +13,7 @@ export LB_GPU := $(GPU)
 .PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
-        learn-deltas reinforce-deltas build-logz-dataset materialize-logz-dataset \
+        learn-deltas learn-deltas-from-dataset reinforce-deltas build-logz-dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
         kill-gpu-processes kill-gpu
@@ -42,8 +42,8 @@ help:
 	@echo "  Baseline & learning:"
 	@echo "    make LB_CONFIG_FILE=configs/targets/baseline.cfg baseline  - unmodified model on configured split"
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg build-logz-dataset  - generate persisted counterfactual dataset"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg materialize-logz-dataset  - alias of build-logz-dataset"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas  - Monte Carlo closed-form bias estimation"
+	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset  - compute deltas from persisted examples.jsonl"
 	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
 	@echo ""
 	@echo "  Cluster builders:"
@@ -120,10 +120,11 @@ learn-deltas:
 	fi
 	$(PYTHON) delta/learn_deltas.py
 
+learn-deltas-from-dataset:
+	$(PYTHON) delta/learn_deltas.py
+
 build-logz-dataset:
 	$(PYTHON) delta/build_logz_dataset.py
-
-materialize-logz-dataset: build-logz-dataset
 
 # ---------------------------------------------------------------------------
 # REINFORCE

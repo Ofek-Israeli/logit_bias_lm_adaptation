@@ -213,22 +213,53 @@ def _fit_ffn_exact_epochs(
     targets_t: torch.Tensor,
     num_epochs: int,
     delta_l2_coef: float,
+    batch_size: int = 0,
 ):
     ffn.train()
     final_total_loss = float("inf")
     final_mse_loss = float("inf")
     final_l2_loss = 0.0
+    n_samples = int(reduced_t.shape[0])
+    use_minibatch = batch_size > 0 and batch_size < n_samples
     for _ in range(1, num_epochs + 1):
-        pred = ffn(reduced_t).squeeze(-1)
-        mse_loss = torch.mean((pred - targets_t) ** 2)
-        l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
-        loss = mse_loss + (delta_l2_coef * l2_loss)
-        optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
-        final_total_loss = float(loss.item())
-        final_mse_loss = float(mse_loss.item())
-        final_l2_loss = float(l2_loss.item())
+        if not use_minibatch:
+            pred = ffn(reduced_t).squeeze(-1)
+            mse_loss = torch.mean((pred - targets_t) ** 2)
+            l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
+            loss = mse_loss + (delta_l2_coef * l2_loss)
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            final_total_loss = float(loss.item())
+            final_mse_loss = float(mse_loss.item())
+            final_l2_loss = float(l2_loss.item())
+            continue
+
+        perm = torch.randperm(n_samples, device=reduced_t.device)
+        total_loss_acc = 0.0
+        mse_loss_acc = 0.0
+        l2_loss_acc = 0.0
+        seen = 0
+        for s in range(0, n_samples, batch_size):
+            idx = perm[s : s + batch_size]
+            xb = reduced_t[idx]
+            yb = targets_t[idx]
+            pred = ffn(xb).squeeze(-1)
+            mse_loss = torch.mean((pred - yb) ** 2)
+            l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
+            loss = mse_loss + (delta_l2_coef * l2_loss)
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            batch_n = int(xb.shape[0])
+            total_loss_acc += float(loss.item()) * batch_n
+            mse_loss_acc += float(mse_loss.item()) * batch_n
+            l2_loss_acc += float(l2_loss.item()) * batch_n
+            seen += batch_n
+        denom = max(seen, 1)
+        final_total_loss = total_loss_acc / denom
+        final_mse_loss = mse_loss_acc / denom
+        final_l2_loss = l2_loss_acc / denom
 
     return final_total_loss, final_mse_loss, final_l2_loss
 
@@ -243,6 +274,9 @@ def _fit_ffn_with_intervals(
     val_interval: int,
     delta_l2_coef: float,
     on_interval_eval,
+    batch_size: int = 0,
+    early_stop_enable: bool = False,
+    early_stop_patience: int = 10,
 ):
     """Train FFN for exact epochs and run callback every interval.
 
@@ -254,36 +288,86 @@ def _fit_ffn_with_intervals(
         raise ValueError(f"num_epochs must be > 0, got {num_epochs}")
     if val_interval <= 0:
         raise ValueError(f"val_interval must be > 0, got {val_interval}")
+    if early_stop_enable and early_stop_patience <= 0:
+        raise ValueError(f"early_stop_patience must be > 0, got {early_stop_patience}")
 
     ffn.train()
     snapshots: list[dict[str, float | int | dict]] = []
+    n_samples = int(reduced_t.shape[0])
+    use_minibatch = batch_size > 0 and batch_size < n_samples
+    best_correctness = float("-inf")
+    stale_intervals = 0
     for epoch in range(1, num_epochs + 1):
-        pred = ffn(reduced_t).squeeze(-1)
-        mse_loss = torch.mean((pred - targets_t) ** 2)
-        l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
-        total_loss = mse_loss + (delta_l2_coef * l2_loss)
-        optimizer.zero_grad()
-        total_loss.backward()
-        optimizer.step()
+        if not use_minibatch:
+            pred = ffn(reduced_t).squeeze(-1)
+            mse_loss = torch.mean((pred - targets_t) ** 2)
+            l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
+            total_loss = mse_loss + (delta_l2_coef * l2_loss)
+            optimizer.zero_grad()
+            total_loss.backward()
+            optimizer.step()
+            total_loss_v = float(total_loss.item())
+            mse_loss_v = float(mse_loss.item())
+            l2_loss_v = float(l2_loss.item())
+        else:
+            perm = torch.randperm(n_samples, device=reduced_t.device)
+            total_loss_acc = 0.0
+            mse_loss_acc = 0.0
+            l2_loss_acc = 0.0
+            seen = 0
+            for s in range(0, n_samples, batch_size):
+                idx = perm[s : s + batch_size]
+                xb = reduced_t[idx]
+                yb = targets_t[idx]
+                pred = ffn(xb).squeeze(-1)
+                mse_loss = torch.mean((pred - yb) ** 2)
+                l2_loss = pred.pow(2).sum() if delta_l2_coef > 0 else pred.new_zeros(())
+                total_loss = mse_loss + (delta_l2_coef * l2_loss)
+                optimizer.zero_grad()
+                total_loss.backward()
+                optimizer.step()
+                batch_n = int(xb.shape[0])
+                total_loss_acc += float(total_loss.item()) * batch_n
+                mse_loss_acc += float(mse_loss.item()) * batch_n
+                l2_loss_acc += float(l2_loss.item()) * batch_n
+                seen += batch_n
+            denom = max(seen, 1)
+            total_loss_v = total_loss_acc / denom
+            mse_loss_v = mse_loss_acc / denom
+            l2_loss_v = l2_loss_acc / denom
 
         should_validate = (epoch % val_interval == 0) or (epoch == num_epochs)
         if not should_validate:
             continue
         metrics = on_interval_eval(
             epoch,
-            float(total_loss.item()),
-            float(mse_loss.item()),
-            float(l2_loss.item()),
+            total_loss_v,
+            mse_loss_v,
+            l2_loss_v,
         )
         snapshots.append(
             {
                 "epoch": epoch,
-                "total_loss": float(total_loss.item()),
-                "mse_loss": float(mse_loss.item()),
-                "l2_loss": float(l2_loss.item()),
+                "total_loss": total_loss_v,
+                "mse_loss": mse_loss_v,
+                "l2_loss": l2_loss_v,
                 "metrics": metrics,
             }
         )
+        if early_stop_enable:
+            current_correctness = float(metrics.get("val_correctness", float("-inf")))
+            if current_correctness > best_correctness:
+                best_correctness = current_correctness
+                stale_intervals = 0
+            else:
+                stale_intervals += 1
+                if stale_intervals >= early_stop_patience:
+                    log.info(
+                        "FFN early stopping at epoch=%d after %d non-improving validation checkpoints",
+                        epoch,
+                        stale_intervals,
+                    )
+                    break
     return snapshots
 
 
@@ -327,6 +411,16 @@ def main() -> None:
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     eval_cf_ffn_delta_l2_coef = get_float(cfg, "EVAL_CF_FFN_DELTA_L2_COEF", 0.0)
+    eval_cf_ffn_batch_size = get_int(cfg, "EVAL_CF_FFN_BATCH_SIZE", 0)
+    eval_cf_ffn_early_stop_enable = get_bool(cfg, "EVAL_CF_FFN_EARLY_STOP_ENABLE", False)
+    eval_cf_ffn_early_stop_patience = get_int(cfg, "EVAL_CF_FFN_EARLY_STOP_PATIENCE", 10)
+    if eval_cf_ffn_batch_size < 0:
+        raise ValueError(f"EVAL_CF_FFN_BATCH_SIZE must be >= 0, got {eval_cf_ffn_batch_size}")
+    if eval_cf_ffn_early_stop_enable and eval_cf_ffn_early_stop_patience <= 0:
+        raise ValueError(
+            f"EVAL_CF_FFN_EARLY_STOP_PATIENCE must be > 0 when early stopping is enabled, "
+            f"got {eval_cf_ffn_early_stop_patience}"
+        )
     log.info(
         "Starting eval-closed-form-cp: checkpoint=%s split=%s heads(q=%s,logz=%s) modes(raw=%s,cluster=%s,ffn=%s)",
         cp,
@@ -484,6 +578,7 @@ def main() -> None:
         eval_calls += 1
         t0 = time.perf_counter()
         log.info("Validation pass %d start: %s", eval_calls, label)
+        progress_every = max(1, (len(problems) + 79) // 80)  # About every 10% with batch_size=8.
         if pool is not None:
             result = pool.evaluate_validation_distributed(
                 bias,
@@ -495,6 +590,8 @@ def main() -> None:
                 lambda_length=lambda_l,
                 batch_size=8,
                 collect_predictions=save_generated_answers,
+                progress_label=label,
+                progress_log_every_batches=progress_every,
             )
         else:
             if model is None:
@@ -510,6 +607,8 @@ def main() -> None:
                 lambda_correctness=lambda_c,
                 lambda_length=lambda_l,
                 collect_predictions=save_generated_answers,
+                progress_label=label,
+                progress_log_every_batches=progress_every,
             )
         if save_generated_answers and "predictions" in result:
             safe_label = _label_to_filename(label)
@@ -625,8 +724,11 @@ def main() -> None:
     if len(initial_plot_row) > 3:
         metrics_writer.write(initial_plot_row)
         metrics_writer._fp.flush()
-        log.info("Wrote initial metrics row for plotting")
         _update_plot(step=int(ckpt.get("step", 0)))
+        if plot_writer is not None:
+            log.info("Wrote initial metrics row and refreshed plots")
+        else:
+            log.info("Wrote initial metrics row (plotting disabled)")
 
     if mode_ffn:
         from encoder_model import materialize_bias_vector
@@ -662,17 +764,27 @@ def main() -> None:
         if val_interval <= 0:
             raise ValueError(f"EVAL_CF_FFN_VAL_INTERVAL must be > 0, got {val_interval}")
         delta_l2_coef = eval_cf_ffn_delta_l2_coef
+        effective_ffn_batch_size = (
+            0
+            if eval_cf_ffn_batch_size <= 0 or eval_cf_ffn_batch_size >= int(reduced_t.shape[0])
+            else eval_cf_ffn_batch_size
+        )
         log.info(
-            "FFN mode: exact epochs=%d, validation interval=%d, delta-output L2 coefficient=%g",
+            "FFN mode: exact epochs=%d, validation interval=%d, delta-output L2 coefficient=%g, "
+            "batch_size=%s, early_stop=%s (patience=%d)",
             num_ffn_epochs,
             val_interval,
             delta_l2_coef,
+            "full-batch" if effective_ffn_batch_size == 0 else str(effective_ffn_batch_size),
+            eval_cf_ffn_early_stop_enable,
+            eval_cf_ffn_early_stop_patience,
         )
 
         for head, vec in head_vectors.items():
             log.info("Training FFN for head=%s", head)
             ffn, opt, ffn_cfg = _build_ffn_from_cfg(cfg, "EVAL_CF", reduced_t.shape[1], ffn_device)
-            targets_t = vec.to(ffn_device)
+            target_vec = center_delta(vec) if mean_zero else vec
+            targets_t = target_vec.to(ffn_device)
             k_corr, k_reward, k_len = _metric_keys(head, "ffn")
             best_correctness = float("-inf")
 
@@ -773,6 +885,9 @@ def main() -> None:
                 val_interval=val_interval,
                 delta_l2_coef=delta_l2_coef,
                 on_interval_eval=_stream_interval_row,
+                batch_size=effective_ffn_batch_size,
+                early_stop_enable=eval_cf_ffn_early_stop_enable,
+                early_stop_patience=eval_cf_ffn_early_stop_patience,
             )
 
             if not streaming_snaps:
@@ -813,7 +928,10 @@ def main() -> None:
     metrics_writer.write(entry)
     metrics_writer.close()
     _update_plot(step=int(ckpt.get("step", 0)))
-    log.info("Wrote final metrics row and refreshed plots")
+    if plot_writer is not None:
+        log.info("Wrote final metrics row and refreshed plots")
+    else:
+        log.info("Wrote final metrics row (plotting disabled)")
 
     df = pd.DataFrame([entry])
     df.to_csv(out_dir / "summary.csv", index=False)

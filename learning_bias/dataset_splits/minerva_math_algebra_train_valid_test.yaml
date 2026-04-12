@@ -1,0 +1,16 @@
+# Each entry is <hf_split>:<index> or <hf_split>:<start>-<end> (inclusive).
+# hf_split refers to the EleutherAI/hendrycks_math split name (train or test).
+# Indices are 0-based global indices across all subjects in fixed order.
+
+benchmark:
+  - minerva_math
+
+cluster:
+   - train:0-1743
+train:
+   - train:0-1743
+valid:
+   - train:0-1743
+test:
+  - test:0-1186
+
