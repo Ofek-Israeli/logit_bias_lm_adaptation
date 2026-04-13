@@ -20,12 +20,12 @@ CONFIG_DESIGNATION="eval-closed-form-cp"
 # General (shared core)
 #
 CONFIG_MODEL_NAME_OR_PATH="meta-llama/Meta-Llama-3.1-8B-Instruct"
-CONFIG_DEVICE="cuda:0,cuda:1,cuda:2,cuda:3,cuda:4,cuda:5,cuda:6,cuda:7"
+CONFIG_DEVICE="cuda:0"
 CONFIG_TRUST_REMOTE_CODE=y
 CONFIG_OUTPUT_DIR="eval-closed-form-cp-output"
 CONFIG_SPLIT_YAML_PATH="/workspace/ofek-lm-evaluation-harness/learning_bias/dataset_splits/minerva_math_algebra_train_valid_test.yaml"
 CONFIG_DELTA_MAX_LENGTH=512
-CONFIG_DELTA_MEAN_ZERO=y
+# CONFIG_DELTA_MEAN_ZERO is not set
 CONFIG_RUN_NAME=""
 CONFIG_RESUME_RUN_DIR=""
 # end of General (shared core)
@@ -41,9 +41,6 @@ CONFIG_EVAL_CF_HEAD_LOGZ=y
 CONFIG_EVAL_CF_MODE_RAW=y
 # CONFIG_EVAL_CF_MODE_CLUSTER is not set
 # CONFIG_EVAL_CF_MODE_FFN is not set
-CONFIG_EVAL_CF_SAVE_GENERATED_ANSWERS=y
-CONFIG_EVAL_CF_ANSWERS_DIR="predictions"
-CONFIG_EVAL_CF_PLOT_ENABLE=y
-CONFIG_EVAL_CF_PLOT_DIR="plots"
-CONFIG_EVAL_CF_PDFLATEX_BIN="pdflatex"
+# CONFIG_EVAL_CF_SAVE_GENERATED_ANSWERS is not set
+# CONFIG_EVAL_CF_PLOT_ENABLE is not set
 # end of eval-closed-form-cp target config

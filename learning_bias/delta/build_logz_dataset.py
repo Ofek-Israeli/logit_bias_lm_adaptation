@@ -1,5 +1,19 @@
 #!/usr/bin/env python3
-"""Materialize counterfactual tuple dataset for paper-style logZ pipeline."""
+"""Materialize the counterfactual dataset used by the logZ pipeline.
+
+This script builds a JSONL artifact where each row is a
+``CounterfactualExample``:
+
+- pick a training problem and generate a trajectory from its prompt;
+- choose one or more positions along that trajectory;
+- choose one or more candidate fixed tokens at each position;
+- generate continuations after forcing each candidate token;
+- score each continuation with the configured reward function.
+
+The resulting rows are consumed later by ``learn_deltas.py`` in
+``learn-deltas-from-dataset`` mode to aggregate ``sum_z/count_z`` and derive
+``z``, ``logz``, and centered delta vectors.
+"""
 
 from __future__ import annotations
 
@@ -43,11 +57,22 @@ from reward import compute_correctness, compute_reward
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
+# Flush JSONL output periodically so long runs leave usable partial artifacts.
 ONLINE_FLUSH_EVERY_ROWS = 256
+# Emit progress logs every N problems (plus first/last).
 PROGRESS_LOG_EVERY_PROBLEMS = 10
 
 
 def _normalize_output_dir(base_out: str, configured: str) -> Path:
+    """Resolve dataset output directory from config values.
+
+    Behavior:
+    - If ``configured`` is non-empty:
+      - absolute path => use as-is;
+      - relative path => resolve under ``base_out``.
+    - Otherwise create a timestamped default path under
+      ``<base_out>/logz_datasets/<timestamp>/counterfactual_dataset``.
+    """
     if configured.strip():
         p = Path(configured)
         if not p.is_absolute():
@@ -58,6 +83,12 @@ def _normalize_output_dir(base_out: str, configured: str) -> Path:
 
 
 def _resolve_mode_temperatures(cfg: dict[str, str], paper_mode: bool) -> tuple[float, float, float]:
+    """Return (trajectory, continuation, fixed-token) temperatures.
+
+    ``paper_mode`` (paper z-first) uses dedicated DELTA_PAPER_* knobs.
+    Legacy mode intentionally ignores these and uses 1.0 for all sampling
+    temperatures so behavior stays deterministic with old defaults.
+    """
     if not paper_mode:
         return (1.0, 1.0, 1.0)
     traj_temp = get_float(cfg, "DELTA_PAPER_TRAJECTORY_TEMPERATURE", 0.7)
@@ -74,6 +105,11 @@ def _validate_candidate_count(
     num_candidate_tok: int,
     vocab_size: int | None = None,
 ) -> None:
+    """Validate DELTA_NUM_CANDIDATE_TOKENS for active mode.
+
+    In paper mode, candidate-token sampling is part of the method and therefore
+    requires a strictly positive candidate count not exceeding vocab size.
+    """
     if not paper_mode:
         return
     if num_candidate_tok <= 0:
@@ -95,6 +131,12 @@ def _build_generation_configs(
     traj_temp: float,
     continuation_temp: float,
 ) -> tuple[GenerationConfig, GenerationConfig]:
+    """Build generation configs for trajectory and continuation phases.
+
+    Two generation passes are used:
+    - trajectory generation from the prompt (defines sampled positions/prefixes);
+    - continuation generation for forced-token contexts.
+    """
     traj_cfg = GenerationConfig(
         max_new_tokens=max_length,
         do_sample=paper_mode,
@@ -114,16 +156,26 @@ def _sample_tokens_from_logits(
     k: int,
     temperature: float,
 ) -> list[int]:
+    """Sample ``k`` unique token ids from next-token logits.
+
+    Sampling is temperature-scaled and performed *without replacement*, then
+    sorted to keep downstream processing stable/reproducible.
+    """
     probs = torch.softmax(logits.to(torch.float32) / float(temperature), dim=-1)
     sampled = torch.multinomial(probs, num_samples=int(k), replacement=False)
     return sorted(int(x) for x in sampled.detach().cpu().tolist())
 
 
 def _write_example_row(fp, row: CounterfactualExample) -> None:
+    """Append one ``CounterfactualExample`` row to JSONL output."""
     fp.write(json.dumps(row.to_dict(), default=str) + "\n")
 
 
 def _flush_examples_if_needed(fp, *, rows_since_flush: int, flush_every_rows: int) -> int:
+    """Flush output file every ``flush_every_rows`` writes.
+
+    Returns the updated in-memory counter (0 after flush).
+    """
     if rows_since_flush >= flush_every_rows:
         fp.flush()
         return 0
@@ -152,11 +204,24 @@ def _materialize_rows_for_problem(
     gen_config_cont: GenerationConfig,
     vocab_size: int,
 ) -> list[CounterfactualExample]:
+    """Materialize all counterfactual rows for one training problem.
+
+    High-level procedure:
+    1) Build prompt and sample one trajectory.
+    2) Select positions from the trajectory.
+    3) For each position, build candidate fixed tokens:
+       - paper mode: sample from model next-token distribution;
+       - legacy mode: uniform/random vocab sampling (or full vocab).
+    4) For each (position, token) pair, force that token and generate
+       ``num_continuations`` suffixes.
+    5) Score each suffix and emit a ``CounterfactualExample`` row.
+    """
     rows: list[CounterfactualExample] = []
     prompt_text = build_prompt(prob["problem"], prob)
     stop_strings = get_stop_strings_for_prompt(prompt_text, prob)
     prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
 
+    # Phase 1: sample one trajectory from the original prompt.
     with torch.no_grad():
         traj_outputs = model.generate(
             prompt_ids,
@@ -171,16 +236,21 @@ def _materialize_rows_for_problem(
     if traj_len <= 0:
         return rows
 
+    # Per-problem deterministic RNG so worker execution order does not affect
+    # which positions/tokens are sampled for a given problem index.
     rng = random.Random(seed * 1_000_003 + problem_index)
     if 0 < num_sampled_pos < traj_len:
         positions = sorted(rng.sample(range(traj_len), num_sampled_pos))
     else:
         positions = list(range(traj_len))
 
+    # Build all (context, forced_token_id, position) triplets for this problem.
     row_contexts: list[tuple[torch.Tensor, int, int]] = []
     for pos in positions:
         context_ids = torch.cat([prompt_ids[0], gen_ids[:pos]])
         if paper_mode:
+            # Paper z-first: choose candidate tokens from the model's
+            # next-token distribution at this exact prefix.
             with torch.no_grad():
                 logits = model(context_ids.unsqueeze(0)).logits[0, -1, :]
             sampled_tokens = _sample_tokens_from_logits(
@@ -189,6 +259,7 @@ def _materialize_rows_for_problem(
                 temperature=fixed_token_temp,
             )
         else:
+            # Legacy path: choose candidates uniformly (or exhaust vocab).
             if 0 < num_candidate_tok < vocab_size:
                 sampled_tokens = sorted(rng.sample(range(vocab_size), num_candidate_tok))
             else:
@@ -196,6 +267,7 @@ def _materialize_rows_for_problem(
         for tok_id in sampled_tokens:
             row_contexts.append((context_ids, tok_id, pos))
 
+    # Phase 2: batched continuation generation for forced-token rows.
     for chunk_start in range(0, len(row_contexts), cont_batch_size):
         chunk = row_contexts[chunk_start : chunk_start + cont_batch_size]
         if not chunk:
@@ -226,6 +298,7 @@ def _materialize_rows_for_problem(
         input_ids = torch.stack(input_rows)
         attention_mask = torch.stack(attn_rows)
 
+        # Repeat continuation sampling M times per (position, token).
         for _m in range(num_continuations):
             with torch.no_grad():
                 continuations = model.generate(
@@ -237,6 +310,7 @@ def _materialize_rows_for_problem(
                     tokenizer=tokenizer,
                 )
 
+            # Convert sampled continuations into schema rows.
             for j, (_ctx, tok_id, pos) in enumerate(chunk):
                 gen_part = continuations[j, input_ids.shape[1] :]
                 gen_part = gen_part[gen_part != tokenizer.pad_token_id]
@@ -302,6 +376,7 @@ def _build_materialization_kwargs(
     gen_config_cont: GenerationConfig,
     vocab_size: int,
 ) -> dict:
+    """Bundle shared row-materialization kwargs for reuse by parent/workers."""
     return {
         "reward_mode": reward_mode,
         "max_length": max_length,
@@ -329,6 +404,13 @@ def _worker_materialize_loop(
     trust_remote: bool,
     kwargs: dict,
 ) -> None:
+    """Worker process loop for distributed row materialization.
+
+    Each worker owns one model instance on one device. It receives
+    ``(problem_index, problem_dict)`` tasks and returns serialized row dicts via
+    ``result_queue``. Any exception is reported as a structured ``("error",...)``
+    payload so the parent can fail fast.
+    """
     try:
         tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
         if tokenizer.pad_token_id is None:
@@ -371,6 +453,7 @@ def _write_serialized_rows(
     count: int,
     rows_since_flush: int,
 ) -> tuple[int, int]:
+    """Write already-serialized row dicts and update counters."""
     for row_dict in row_dicts:
         fp.write(json.dumps(row_dict, default=str) + "\n")
         count += 1
@@ -390,6 +473,7 @@ def _log_progress(
     count_rows: int,
     every_problems: int = PROGRESS_LOG_EVERY_PROBLEMS,
 ) -> None:
+    """Log coarse progress for long-running dataset materialization."""
     should_log = (
         completed_problems == total_problems
         or completed_problems == 1
@@ -405,6 +489,15 @@ def _log_progress(
 
 
 def main() -> None:
+    """Entry point for build-logz-dataset artifact creation.
+
+    Steps:
+    - load and validate configuration;
+    - resolve output directory and resume/overwrite policy;
+    - load tokenizer/model config and generation settings;
+    - materialize rows either single-process or multi-worker;
+    - write dataset metadata + config/split snapshots.
+    """
     cfg = load_config()
     designation = get_designation(cfg)
     if designation not in {"build-logz-dataset", "learn-deltas"}:
@@ -457,6 +550,7 @@ def main() -> None:
             p.unlink()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # Keep Python/NumPy/PyTorch RNGs deterministic for reproducibility.
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -504,6 +598,7 @@ def main() -> None:
         vocab_size=vocab_size,
     )
 
+    # Running counters for output bookkeeping.
     count = 0
     rows_since_flush = 0
     examples_fp = examples_path.open("w", encoding="utf-8")

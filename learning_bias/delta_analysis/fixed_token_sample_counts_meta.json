@@ -1,0 +1,9 @@
+{
+  "source_jsonl": "/workspace/ofek-lm-evaluation-harness/learning_bias/7500_examples.jsonl",
+  "total_rows": 480000,
+  "bad_sampled_token_id_rows": 40,
+  "vocab_size_assumed": 128000,
+  "unique_sampled_token_ids": 5966,
+  "output_csv": "/workspace/ofek-lm-evaluation-harness/learning_bias/delta_analysis/fixed_token_sample_counts.csv",
+  "sort_order": "count descending, then token_id ascending (numeric)"
+}
