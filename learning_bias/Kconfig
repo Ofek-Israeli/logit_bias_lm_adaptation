@@ -854,10 +854,23 @@ menu "eval-closed-form-cp target config"
 config EVAL_CF_CHECKPOINT_PATH
     string "Checkpoint path (.pt/.npy/.safetensors)"
     default ""
+    help
+      Path to eval checkpoint.
+      For triplet-series checkpoints (metadata bias_series_format=token_triplet_taylor3),
+      tensors are expected as [vocab,3] with columns:
+      [p, p(1-p), p(1-p)(1-2p)].
 
 config EVAL_CF_SPLIT
     string "Validation split"
     default "valid"
+
+config EVAL_CF_TAU
+    string "Tau scaling applied at eval"
+    default "1.0"
+    help
+      Non-triplet checkpoints: bias <- bias / tau.
+      Triplet-series checkpoints: bias <- p/tau + p2/(2*tau^2) + p3/(6*tau^3),
+      where [p,p2,p3] are the 3 columns of the checkpoint vectors.
 
 config EVAL_CF_EVAL_CHECKPOINT_ZERO
     bool "Evaluate checkpoint-0 baseline (delta=0)"

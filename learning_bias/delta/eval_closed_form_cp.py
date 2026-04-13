@@ -40,6 +40,8 @@ from val_evaluator import evaluate_validation
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
+TRIPLET_BIAS_SERIES_FORMAT = "token_triplet_taylor3"
+
 
 def _write_predictions(predictions: list[dict], path: Path) -> None:
     with jsonlines.open(str(path), mode="w") as w:
@@ -56,12 +58,21 @@ def _state_dict_to_cpu(state_dict: dict[str, torch.Tensor]) -> dict[str, torch.T
 
 
 def _cluster_aggregate(values: np.ndarray, cluster_map: np.ndarray, k: int) -> np.ndarray:
-    beta = np.zeros(k, dtype=np.float64)
-    for i in range(k):
-        mask = cluster_map == i
-        if mask.any():
-            beta[i] = float(np.mean(values[mask]))
-    return beta[cluster_map]
+    if values.ndim == 1:
+        beta = np.zeros(k, dtype=np.float64)
+        for i in range(k):
+            mask = cluster_map == i
+            if mask.any():
+                beta[i] = float(np.mean(values[mask]))
+        return beta[cluster_map]
+    if values.ndim == 2:
+        beta = np.zeros((k, values.shape[1]), dtype=np.float64)
+        for i in range(k):
+            mask = cluster_map == i
+            if mask.any():
+                beta[i, :] = np.mean(values[mask, :], axis=0)
+        return beta[cluster_map]
+    raise ValueError(f"Unsupported values shape for cluster aggregation: {values.shape}")
 
 
 def _to_tensor(x) -> torch.Tensor:
@@ -70,13 +81,30 @@ def _to_tensor(x) -> torch.Tensor:
     return torch.tensor(x).float()
 
 
-def _resolve_heads(ckpt: dict, want_q: bool, want_logz: bool) -> dict[str, torch.Tensor]:
+def _is_triplet_series_metadata(meta: dict) -> bool:
+    tag = str(meta.get("bias_series_format", "")).strip().lower()
+    return tag == TRIPLET_BIAS_SERIES_FORMAT
+
+
+def _validate_resolved_head_shape(head: str, vec: torch.Tensor, *, is_triplet_series: bool) -> None:
+    if is_triplet_series:
+        if vec.ndim != 2 or int(vec.shape[1]) != 3:
+            raise ValueError(
+                f"Triplet checkpoint head '{head}' must have shape [vocab,3], got {tuple(vec.shape)}"
+            )
+        return
+    if vec.ndim != 1:
+        raise ValueError(f"Checkpoint head '{head}' must be 1D for non-triplet format, got {tuple(vec.shape)}")
+
+
+def _resolve_heads(ckpt: dict, want_q: bool, want_logz: bool) -> tuple[dict[str, torch.Tensor], bool]:
     if "delta" not in ckpt:
         raise ValueError("Checkpoint missing required 'delta' tensor")
     meta = ckpt.get("metadata") if isinstance(ckpt.get("metadata"), dict) else {}
     md_q_enable = meta.get("q_enable")
     md_logz_enable = meta.get("logz_enable")
     value_domain = meta.get("value_domain", "delta")
+    is_triplet_series = _is_triplet_series_metadata(meta)
 
     out: dict[str, torch.Tensor] = {}
     delta = _to_tensor(ckpt["delta"])
@@ -104,7 +132,10 @@ def _resolve_heads(ckpt: dict, want_q: bool, want_logz: bool) -> dict[str, torch
         else:
             raise ValueError("log(z) requested but checkpoint has no log(z) values")
 
-    return out
+    for head_name, vec in out.items():
+        _validate_resolved_head_shape(head_name, vec, is_triplet_series=is_triplet_series)
+
+    return out, is_triplet_series
 
 
 def _resolve_ffn_checkpoint_heads(
@@ -406,6 +437,7 @@ def main() -> None:
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     split = args.split or get_str(cfg, "EVAL_CF_SPLIT", "valid")
+    eval_tau = get_float(cfg, "EVAL_CF_TAU", 1.0)
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
     mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
@@ -417,6 +449,8 @@ def main() -> None:
     eval_cf_ffn_early_stop_patience = get_int(cfg, "EVAL_CF_FFN_EARLY_STOP_PATIENCE", 10)
     if eval_cf_ffn_batch_size < 0:
         raise ValueError(f"EVAL_CF_FFN_BATCH_SIZE must be >= 0, got {eval_cf_ffn_batch_size}")
+    if eval_tau <= 0:
+        raise ValueError(f"EVAL_CF_TAU must be > 0, got {eval_tau}")
     if eval_cf_ffn_early_stop_enable and eval_cf_ffn_early_stop_patience <= 0:
         raise ValueError(
             f"EVAL_CF_FFN_EARLY_STOP_PATIENCE must be > 0 when early stopping is enabled, "
@@ -432,7 +466,7 @@ def main() -> None:
         mode_cluster,
         mode_ffn,
     )
-    log.info("Model=%s devices=%s trust_remote=%s", model_name, devices, trust_remote)
+    log.info("Model=%s devices=%s trust_remote=%s tau=%s", model_name, devices, trust_remote, eval_tau)
 
     log.info("Loading split from %s (subset=%s)", split_yaml, split)
     problems = load_problems_from_yaml(split_yaml, split)
@@ -441,9 +475,12 @@ def main() -> None:
     ckpt = torch.load(str(cp), map_location="cpu", weights_only=False)
     if not isinstance(ckpt, dict):
         raise ValueError("Only dict-style .pt checkpoints are supported")
+    is_triplet_series_ckpt = False
     if "delta" in ckpt:
-        head_vectors = _resolve_heads(ckpt, want_q, want_logz)
+        head_vectors, is_triplet_series_ckpt = _resolve_heads(ckpt, want_q, want_logz)
         log.info("Resolved delta checkpoint heads: %s", sorted(head_vectors.keys()))
+        if is_triplet_series_ckpt:
+            log.info("Detected triplet series checkpoint format: %s", TRIPLET_BIAS_SERIES_FORMAT)
     elif "model_state" in ckpt and "ffn_config" in ckpt:
         head_vectors = _resolve_ffn_checkpoint_heads(
             ckpt,
@@ -556,6 +593,7 @@ def main() -> None:
             "eval_checkpoint_zero": eval_checkpoint_zero,
             "model_name": model_name,
             "reward_mode": reward_mode,
+            "tau": eval_tau,
             "ffn_delta_l2_coef": eval_cf_ffn_delta_l2_coef,
             "save_generated_answers": save_generated_answers,
             "save_best_ffn": bool(mode_ffn and save_best_ffn),
@@ -626,6 +664,17 @@ def main() -> None:
         )
         return result
 
+    def _transform_bias_for_eval(vec: torch.Tensor) -> torch.Tensor:
+        tau = float(eval_tau)
+        if is_triplet_series_ckpt:
+            p = vec[:, 0]
+            p2 = vec[:, 1]
+            p3 = vec[:, 2]
+            scaled = (p / tau) + (p2 / (2.0 * tau * tau)) + (p3 / (6.0 * tau * tau * tau))
+        else:
+            scaled = vec / tau
+        return center_delta(scaled) if mean_zero else scaled
+
     cluster_map = None
     k_clusters = 0
     best_ffn_paths: dict[str, str] = {}
@@ -666,7 +715,7 @@ def main() -> None:
     if mode_raw:
         log.info("Evaluating RAW mode")
         for head, vec in head_vectors.items():
-            bias = center_delta(vec) if mean_zero else vec
+            bias = _transform_bias_for_eval(vec)
             metrics = _eval_bias(bias, label=f"raw/{head}")
             entry[f"val_correctness_{head}_raw"] = metrics["val_correctness"]
             entry[f"val_mean_reward_{head}_raw"] = metrics["val_mean_reward"]
@@ -686,7 +735,7 @@ def main() -> None:
         for head, vec in head_vectors.items():
             agg = _cluster_aggregate(vec.cpu().numpy().astype(np.float64), cluster_map, k_clusters)
             bias = torch.from_numpy(agg).float()
-            bias = center_delta(bias) if mean_zero else bias
+            bias = _transform_bias_for_eval(bias)
             metrics = _eval_bias(bias, label=f"cluster/{head}")
             entry[f"val_correctness_{head}_cluster"] = metrics["val_correctness"]
             entry[f"val_mean_reward_{head}_cluster"] = metrics["val_mean_reward"]
@@ -782,13 +831,14 @@ def main() -> None:
         for head, vec in head_vectors.items():
             log.info("Training FFN for head=%s", head)
             ffn, opt, ffn_cfg = _build_ffn_from_cfg(cfg, "EVAL_CF", reduced_t.shape[1], ffn_device)
-            target_vec = center_delta(vec) if mean_zero else vec
+            target_vec = _transform_bias_for_eval(vec)
             targets_t = target_vec.to(ffn_device)
             k_corr, k_reward, k_len = _metric_keys(head, "ffn")
             best_correctness = float("-inf")
 
             def _on_interval_eval(epoch: int, total_loss: float, mse_loss: float, l2_loss: float):
-                bias = materialize_bias_vector(ffn, reduced_t, center=mean_zero)
+                bias = materialize_bias_vector(ffn, reduced_t, center=False)
+                bias = _transform_bias_for_eval(bias)
                 return _eval_bias(bias, label=f"ffn/{head}/epoch_{epoch}")
 
             streaming_snaps: list[dict[str, float | int | dict]] = []
