@@ -35,6 +35,7 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
@@ -218,7 +219,7 @@ def main() -> None:
     devices = get_devices(cfg)
     device = devices[0] if devices else "cuda:0"
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "train_valid_test.yaml")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", "train_valid_test.yaml"))
     max_gen_tokens = get_int(cfg, "DELTA_MAX_LENGTH", 2048)
 
     embed_model_name = get_str(cfg, "CLUSTER_EMBEDDING_MODEL",

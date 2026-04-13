@@ -42,6 +42,7 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
@@ -511,7 +512,7 @@ def main() -> None:
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     devices = get_devices(cfg)
     device = devices[0] if devices else "cuda:0"
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
 
     tau = get_float(cfg, "DELTA_TAU", 1.0)
@@ -531,9 +532,6 @@ def main() -> None:
     dataset_out_cfg = get_str(cfg, "DELTA_DATASET_OUTPUT_DIR", "")
     allow_overwrite = get_bool(cfg, "DELTA_DATASET_OVERWRITE", False)
     allow_resume = get_bool(cfg, "DELTA_DATASET_RESUME", True)
-
-    if not split_yaml or not Path(split_yaml).exists():
-        raise FileNotFoundError(f"SPLIT_YAML_PATH not found: {split_yaml!r}")
 
     out_dir = _normalize_output_dir(output_dir, dataset_out_cfg)
     examples_path = out_dir / "examples.jsonl"

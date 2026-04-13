@@ -41,6 +41,7 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    require_split_yaml_path,
     write_split_yaml_snapshot,
     write_config_snapshot,
 )
@@ -563,15 +564,9 @@ def main() -> None:
     device = devices[0] if devices else "cuda:0"
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     eval_split = get_str(cfg, "CP_EVAL_SPLIT", "valid")
     logz_only = bool(args.logz_only or get_bool(cfg, "CP_EVAL_LOGZ_ONLY", False))
-
-    if not split_yaml or not Path(split_yaml).exists():
-        raise ValueError(
-            f"SPLIT_YAML_PATH is required for checkpoint evaluation "
-            f"(got: {split_yaml!r}). It must define a {eval_split!r} subset."
-        )
     problems = load_problems_from_yaml(split_yaml, eval_split)
 
     checkpoints = discover_checkpoints(ckpt_root, ckpt_glob)

@@ -29,6 +29,7 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
@@ -129,7 +130,7 @@ def main() -> None:
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     eval_split = get_str(cfg, "EVAL_RF_SPLIT", "valid")
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
-    global_split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    global_split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     log_samples = get_bool(cfg, "EVAL_RF_LOG_SAMPLES", True)
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
@@ -167,7 +168,7 @@ def main() -> None:
     out_dir = Path(output_dir) / "eval_reinforce_cp" / timestamp
     out_dir.mkdir(parents=True, exist_ok=True)
     write_config_snapshot(out_dir)
-    write_split_yaml_snapshot(out_dir, split_yaml)
+    write_split_yaml_snapshot(out_dir, global_split_yaml)
 
     metrics_path = out_dir / "train_log.jsonl"
     writer = jsonlines.open(str(metrics_path), mode="w")

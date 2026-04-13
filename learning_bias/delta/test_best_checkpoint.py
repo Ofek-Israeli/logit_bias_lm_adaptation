@@ -3,7 +3,7 @@
 
 Resolves the checkpoint from CONFIG_TEST_EXPLICIT_CHECKPOINT_PATH or
 CONFIG_TEST_BEST_CHECKPOINT_FILE, compiles the delta into a vLLM logits
-processor, verifies it, and evaluates on CONFIG_TEST_INDICES.
+processor, verifies it, and evaluates on YAML-defined test subset.
 """
 
 from __future__ import annotations
@@ -29,10 +29,11 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
-from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
@@ -82,24 +83,12 @@ def main() -> None:
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
 
     test_split = get_str(cfg, "TEST_SPLIT", "test")
 
-    # Load test problems: prefer YAML, fall back to TEST_INDICES
     test_indices: list[int] | None = None
-    if split_yaml and Path(split_yaml).exists():
-        problems = load_problems_from_yaml(split_yaml, test_split)
-    else:
-        test_indices_str = get_str(cfg, "TEST_INDICES")
-        if not test_indices_str:
-            raise ValueError("No SPLIT_YAML_PATH and TEST_INDICES is empty.")
-        test_indices = parse_index_string(test_indices_str)
-        problems = load_problems(
-            task="minerva_math",
-            split="test",
-            indices=test_indices,
-        )
+    problems = load_problems_from_yaml(split_yaml, test_split)
 
     cp_path = resolve_checkpoint(cfg)
     log.info(f"Testing checkpoint: {cp_path}")

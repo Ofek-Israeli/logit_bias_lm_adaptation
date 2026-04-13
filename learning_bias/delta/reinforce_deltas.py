@@ -44,12 +44,13 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    require_split_yaml_path,
     verify_resume_split_yaml_matches_from_checkpoint,
     verify_resume_split_yaml_matches,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
-from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import center_delta, export_bias_vector, sample_trajectories
 
@@ -89,7 +90,7 @@ def main() -> None:
     init_mode = get_str(cfg, "REINFORCE_DELTAS_INIT", "zeros")
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     plot_enable = get_bool(cfg, "REINFORCE_PLOT_ENABLE", True)
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
 
     # Validation & checkpoints config
     num_checkpoints = get_int(cfg, "VAL_NUM_CHECKPOINTS", 5)
@@ -108,17 +109,8 @@ def main() -> None:
     np.random.seed(seed)
     torch.manual_seed(seed)
 
-    # Load training problems
-    if split_yaml and Path(split_yaml).exists():
-        problems = load_problems_from_yaml(split_yaml, "train")
-    else:
-        test_indices_str = get_str(cfg, "TEST_INDICES")
-        test_indices = parse_index_string(test_indices_str)
-        problems = load_problems(
-            task="minerva_math",
-            split="test",
-            indices=test_indices,
-        )
+    # REINFORCE training always uses YAML-defined train split.
+    problems = load_problems_from_yaml(split_yaml, "train")
 
     log.info(f"Loading model: {model_name}")
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
@@ -142,12 +134,7 @@ def main() -> None:
     # Load validation problems
     val_problems: list[dict] = []
     if val_enable:
-        if split_yaml and Path(split_yaml).exists():
-            all_val = load_problems_from_yaml(split_yaml, "valid")
-        else:
-            log.warning("VAL_CURVE_ENABLE=y but no SPLIT_YAML_PATH; skipping val curve")
-            val_enable = False
-            all_val = []
+        all_val = load_problems_from_yaml(split_yaml, "valid")
         if val_enable and all_val:
             val_problems = all_val
             log.info(f"Validation curve: {len(val_problems)} problems, eval at each checkpoint")

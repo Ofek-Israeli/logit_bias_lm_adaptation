@@ -29,6 +29,7 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
@@ -403,7 +404,7 @@ def main() -> None:
     devices = get_devices(cfg)
     device = devices[0] if devices else "cuda:0"
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     split = args.split or get_str(cfg, "EVAL_CF_SPLIT", "valid")
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
     mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
@@ -433,8 +434,6 @@ def main() -> None:
     )
     log.info("Model=%s devices=%s trust_remote=%s", model_name, devices, trust_remote)
 
-    if not split_yaml or not Path(split_yaml).exists():
-        raise FileNotFoundError(f"SPLIT_YAML_PATH not found: {split_yaml!r}")
     log.info("Loading split from %s (subset=%s)", split_yaml, split)
     problems = load_problems_from_yaml(split_yaml, split)
     log.info("Loaded %d validation problems", len(problems))

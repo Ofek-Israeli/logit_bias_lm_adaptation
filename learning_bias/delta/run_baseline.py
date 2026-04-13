@@ -25,10 +25,11 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
-from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from dataset_subset import load_problems_from_yaml
 from val_evaluator import evaluate_validation
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -48,26 +49,12 @@ def main() -> None:
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     baseline_split = get_str(cfg, "BASELINE_SPLIT", "test")
 
-    # Load test problems: prefer YAML, fall back to BASELINE_INDICES
+    # Baseline evaluation always uses YAML-defined splits.
     test_indices: list[int] | None = None
-    if split_yaml and Path(split_yaml).exists():
-        problems = load_problems_from_yaml(split_yaml, baseline_split)
-    else:
-        test_indices_str = get_str(cfg, "BASELINE_INDICES")
-        if not test_indices_str:
-            raise ValueError(
-                "No SPLIT_YAML_PATH and BASELINE_INDICES is empty. "
-                "Set one to specify which problems to evaluate."
-            )
-        test_indices = parse_index_string(test_indices_str)
-        problems = load_problems(
-            task="minerva_math",
-            split=baseline_split,
-            indices=test_indices,
-        )
+    problems = load_problems_from_yaml(split_yaml, baseline_split)
 
     log.info(f"Model: {model_name}")
     log.info(f"Problems: {len(problems)} on split={baseline_split}")

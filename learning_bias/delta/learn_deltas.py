@@ -50,12 +50,13 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    require_split_yaml_path,
     verify_resume_split_yaml_matches_from_checkpoint,
     verify_resume_split_yaml_matches,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
-from dataset_subset import load_problems, load_problems_from_yaml, parse_index_string
+from dataset_subset import load_problems_from_yaml
 from dataset_artifacts import (
     CounterfactualExample,
     accumulate_raw_stats_from_examples,
@@ -251,7 +252,7 @@ def main() -> None:
     num_epochs = get_int(cfg, "DELTA_NUM_EPOCHS", 1)
     resume_path = get_str(cfg, "DELTA_RESUME_PATH", "")
     resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "").strip()
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     dataset_examples_path_cfg = get_str(cfg, "DELTA_DATASET_EXAMPLES_PATH", "").strip()
 
     val_enable = get_bool(cfg, "VAL_CURVE_ENABLE", False)
@@ -288,7 +289,7 @@ def main() -> None:
         raise ValueError(f"Unsupported DELTA_LOGZ estimator mode: {logz_estimator_mode!r}")
     if resume_path and not Path(resume_path).exists():
         raise FileNotFoundError(f"DELTA_RESUME_PATH does not exist: {resume_path}")
-    if resume_path and not file_driven_mode:
+    if resume_path:
         verify_resume_split_yaml_matches_from_checkpoint(resume_path, split_yaml)
     if resume_run_dir and not Path(resume_run_dir).exists():
         raise FileNotFoundError(f"RESUME_RUN_DIR does not exist: {resume_run_dir}")
@@ -297,21 +298,8 @@ def main() -> None:
     problems: list[dict]
     if file_driven_mode:
         problems = []
-    elif split_yaml and Path(split_yaml).exists():
-        problems = load_problems_from_yaml(split_yaml, "train")
     else:
-        test_indices_str = get_str(cfg, "TEST_INDICES")
-        if not test_indices_str:
-            raise ValueError(
-                "No SPLIT_YAML_PATH and TEST_INDICES is empty; "
-                "one is required for learn-deltas."
-            )
-        test_indices = parse_index_string(test_indices_str)
-        problems = load_problems(
-            task="minerva_math",
-            split="test",
-            indices=test_indices,
-        )
+        problems = load_problems_from_yaml(split_yaml, "train")
 
     N = len(problems)
     V_label = num_candidate_tok if num_candidate_tok > 0 else "all"
@@ -387,12 +375,7 @@ def main() -> None:
     # Load validation problems
     val_problems: list[dict] = []
     if val_enable:
-        if split_yaml and Path(split_yaml).exists():
-            all_val = load_problems_from_yaml(split_yaml, "valid")
-        else:
-            log.warning("VAL_CURVE_ENABLE=y but no SPLIT_YAML_PATH; skipping val curve")
-            val_enable = False
-            all_val = []
+        all_val = load_problems_from_yaml(split_yaml, "valid")
         if val_enable and all_val:
             val_problems = all_val
             log.info(f"Validation curve: {len(val_problems)} problems, eval at each checkpoint")
@@ -403,8 +386,7 @@ def main() -> None:
         run_dir = Path(resume_run_dir)
         timestamp = run_dir.name
         log.info(f"Resuming into existing run directory: {run_dir}")
-        if split_yaml and not file_driven_mode:
-            verify_resume_split_yaml_matches(run_dir, split_yaml)
+        verify_resume_split_yaml_matches(run_dir, split_yaml)
     else:
         timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         run_name = get_str(cfg, "RUN_NAME", "") or "learn_deltas"
@@ -413,9 +395,8 @@ def main() -> None:
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     config_snapshot = write_config_snapshot(run_dir)
     log.info(f"Saved config snapshot: {config_snapshot}")
-    if split_yaml and Path(split_yaml).exists():
-        split_snapshot = write_split_yaml_snapshot(run_dir, split_yaml)
-        log.info(f"Saved split YAML snapshot: {split_snapshot}")
+    split_snapshot = write_split_yaml_snapshot(run_dir, split_yaml)
+    log.info(f"Saved split YAML snapshot: {split_snapshot}")
 
     # Encoder setup (if enabled and the corresponding estimator is on)
     ffn = None
@@ -752,24 +733,23 @@ def main() -> None:
             )
         log.info("Loading file-driven counterfactual dataset from %s", examples_path)
         examples = read_examples_jsonl(examples_path)
-        if split_yaml and Path(split_yaml).exists():
-            train_subset = load_problems_from_yaml(split_yaml, "train")
-            required_prompt_to_indices: dict[str, list[int]] = {}
-            for prob in train_subset:
-                prompt_text = build_prompt(prob["problem"], prob)
-                idx = int(prob.get("index", -1))
-                required_prompt_to_indices.setdefault(prompt_text, []).append(idx)
-            before_count = len(examples)
-            examples = _validate_and_filter_examples_for_required_prompts(
-                examples,
-                required_prompt_to_indices,
-            )
-            log.info(
-                "File-driven split filter: kept %d/%d rows for %d YAML train prompts",
-                len(examples),
-                before_count,
-                len(required_prompt_to_indices),
-            )
+        train_subset = load_problems_from_yaml(split_yaml, "train")
+        required_prompt_to_indices: dict[str, list[int]] = {}
+        for prob in train_subset:
+            prompt_text = build_prompt(prob["problem"], prob)
+            idx = int(prob.get("index", -1))
+            required_prompt_to_indices.setdefault(prompt_text, []).append(idx)
+        before_count = len(examples)
+        examples = _validate_and_filter_examples_for_required_prompts(
+            examples,
+            required_prompt_to_indices,
+        )
+        log.info(
+            "File-driven split filter: kept %d/%d rows for %d YAML train prompts",
+            len(examples),
+            before_count,
+            len(required_prompt_to_indices),
+        )
         ds_sum_z, ds_count_z, ds_sum_r, ds_visited = accumulate_raw_stats_from_examples(
             examples,
             vocab_size=vocab_size,

@@ -19,6 +19,7 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
@@ -59,9 +60,7 @@ def main() -> None:
         raise FileNotFoundError(f"No checkpoints found in {ckpt_root} with pattern checkpoint_evals_*")
 
     eval_split = get_str(cfg, "EVAL_CF_DYM_SPLIT", "valid")
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
-    if not split_yaml or not Path(split_yaml).exists():
-        raise FileNotFoundError(f"SPLIT_YAML_PATH is required and must exist (got: {split_yaml!r})")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     problems = load_problems_from_yaml(split_yaml, eval_split)
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")

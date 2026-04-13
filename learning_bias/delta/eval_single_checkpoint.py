@@ -31,6 +31,7 @@ from config_loader import (
     get_reward_mode,
     get_str,
     load_config,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
@@ -79,14 +80,8 @@ def main() -> None:
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
-
-    if not split_yaml or not Path(split_yaml).exists():
-        raise FileNotFoundError(
-            f"SPLIT_YAML_PATH not set or not found: {split_yaml!r}. "
-            "A split YAML is required for eval-single."
-        )
 
     log.info(f"Checkpoint: {cp_path}")
     log.info(f"Split: {args.split}")

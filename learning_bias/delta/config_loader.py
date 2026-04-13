@@ -49,6 +49,18 @@ def resolve_split_yaml_path(split_yaml_path: str) -> Path:
     return path.resolve()
 
 
+def require_split_yaml_path(split_yaml_path: str) -> str:
+    """Validate SPLIT_YAML_PATH exists and return the resolved absolute path."""
+    if not split_yaml_path or not str(split_yaml_path).strip():
+        raise FileNotFoundError("SPLIT_YAML_PATH is required and must point to an existing YAML file.")
+    resolved = resolve_split_yaml_path(split_yaml_path)
+    if not resolved.is_file():
+        raise FileNotFoundError(
+            f"SPLIT_YAML_PATH not found: {split_yaml_path!r} (resolved: {resolved})"
+        )
+    return str(resolved)
+
+
 def write_split_yaml_snapshot(
     destination_dir: str | Path,
     split_yaml_path: str,

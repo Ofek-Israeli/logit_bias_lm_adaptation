@@ -45,6 +45,7 @@ from config_loader import (
     get_str,
     load_config,
     require_designation,
+    require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
@@ -490,7 +491,7 @@ def main() -> None:
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     devices = get_devices(cfg)
     device = devices[0] if devices else "cuda:0"
-    split_yaml = get_str(cfg, "SPLIT_YAML_PATH", "")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
 
     output_root = get_str(cfg, "CLUSTER_VOCAB_OUTPUT_DIR", "")
     if not output_root:
