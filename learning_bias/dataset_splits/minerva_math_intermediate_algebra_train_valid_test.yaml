@@ -2,6 +2,8 @@
 # hf_split refers to the EleutherAI/hendrycks_math split name (train or test).
 # Indices are 0-based global indices across all subjects in fixed order.
 
+# intermediate_algebra
+
 benchmark:
   - minerva_math
 
