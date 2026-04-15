@@ -24,6 +24,9 @@ config DESIGNATION_REINFORCE_DELTAS
 config DESIGNATION_BUILD_LOGZ_DATASET
     bool "build-logz-dataset"
 
+config DESIGNATION_BUILD_Q_DATASET
+    bool "build_q_dataset"
+
 config DESIGNATION_BUILD_CLUSTERS
     bool "build-clusters"
 
@@ -51,6 +54,7 @@ config DESIGNATION
     default "learn-deltas-from-dataset" if DESIGNATION_LEARN_DELTAS_FROM_DATASET
     default "reinforce-deltas" if DESIGNATION_REINFORCE_DELTAS
     default "build-logz-dataset" if DESIGNATION_BUILD_LOGZ_DATASET
+    default "build_q_dataset" if DESIGNATION_BUILD_Q_DATASET
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
     default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
@@ -351,6 +355,53 @@ config VAL_KEEP_LAST
     int "Keep last N checkpoints (0 = all)"
     default 0
     depends on VAL_CURVE_ENABLE && DESIGNATION_LEARN_DELTAS
+
+endmenu
+
+menu "build_q_dataset target config"
+    depends on DESIGNATION_BUILD_Q_DATASET
+
+config DELTA_NUM_OUTPUTS_PER_EXAMPLE
+    int "Number of generated outputs per example"
+    default 1
+
+config TEMPERATURE
+    string "Sampling temperature"
+    default "1.0"
+
+config Q_DATASET_BATCH_SIZE
+    int "Generation batch size per worker/device"
+    default 8
+    help
+      Number of prompts processed together in one generation call for each
+      worker. In multi-GPU mode, each worker uses this independently.
+
+config Q_DATASET_OUTPUT_DIR
+    string "Q dataset output directory"
+    default ""
+    help
+      Optional override for output directory. If relative, resolved under
+      OUTPUT_DIR. If empty, a timestamped path under OUTPUT_DIR is used.
+
+config Q_DATASET_OVERWRITE
+    bool "Overwrite existing q dataset directory"
+    default n
+
+config Q_DATASET_RESUME
+    bool "Reuse existing q dataset if present"
+    default y
+
+config DELTA_SEED
+    int "Random seed"
+    default 42
+
+config DELTA_NUM_EPOCHS
+    int "Number of epochs metadata field"
+    default 1
+
+config DELTA_RESUME_PATH
+    string "Resume state path (*_state.pt)"
+    default ""
 
 endmenu
 

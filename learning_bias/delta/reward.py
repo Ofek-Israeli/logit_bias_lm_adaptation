@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from lm_eval.api.metrics import exact_match_hf_evaluate
 from aime_harness_adapter import get_aime_answer_key
 from lm_eval.tasks.aime.utils import process_results as aime_process_results
 from lm_eval.tasks.minerva_math.utils import (
@@ -19,6 +20,7 @@ from lm_eval.tasks.minerva_math.utils import (
 )
 
 SUPPORTED_REWARD_MODES = {"correctness", "correctness - length/max_length"}
+GSM8K_EXACT_MATCH_REGEXES_TO_IGNORE = [",", r"\$", r"(?s).*#### ", r"\.$"]
 
 
 def extract_answer(generated: str) -> str:
@@ -43,6 +45,15 @@ def compute_correctness(generated: str, gold_solution: str, problem: dict | None
         doc[answer_key] = str(gold_solution)
         result = aime_process_results(doc, [generated])
         return float(result.get("exact_match", 0))
+    if benchmark == "gsm8k":
+        result = exact_match_hf_evaluate(
+            predictions=[str(generated)],
+            references=[str(gold_solution)],
+            regexes_to_ignore=GSM8K_EXACT_MATCH_REGEXES_TO_IGNORE,
+            ignore_case=True,
+            ignore_punctuation=False,
+        )
+        return float(result.get("exact_match", 0.0) >= 1.0)
 
     mc_gold = _extract_choice_label(gold_solution)
     if mc_gold is not None:

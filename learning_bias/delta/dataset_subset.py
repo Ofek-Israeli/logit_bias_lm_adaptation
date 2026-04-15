@@ -196,6 +196,8 @@ def load_problems(
     """
     if task == "minerva_math":
         all_problems = _load_all_problems_for_split("minerva_math", split)
+    elif task == "gsm8k":
+        all_problems = _load_all_problems_for_split("gsm8k", split)
     elif task == "gpqa":
         variants = gpqa_variants or list(GPQA_VARIANTS)
         all_problems = _load_all_gpqa_for_split(split, variants)
@@ -389,6 +391,8 @@ def _load_all_problems_for_split(
     """Load all problems for a benchmark split, in global-index order."""
     if benchmark == "minerva_math":
         return _load_all_minerva_for_split(hf_split)
+    if benchmark == "gsm8k":
+        return _load_all_gsm8k_for_split(hf_split)
     if benchmark == "gpqa":
         if gpqa_variant is None:
             raise ValueError("gpqa_variant is required when benchmark='gpqa'")
@@ -418,6 +422,24 @@ def _load_all_minerva_for_split(hf_split: str) -> list[dict]:
                 }
             )
             global_idx += 1
+    return all_problems
+
+
+def _load_all_gsm8k_for_split(hf_split: str) -> list[dict]:
+    """Load GSM8K problems for a single HF split."""
+    ds = load_dataset("openai/gsm8k", name="main", split=hf_split)
+    all_problems: list[dict] = []
+    for global_idx, row in enumerate(ds):
+        all_problems.append(
+            {
+                "index": global_idx,
+                "problem": row["question"],
+                "solution": row["answer"],
+                "subject": "gsm8k",
+                "level": "",
+                "benchmark": "gsm8k",
+            }
+        )
     return all_problems
 
 
@@ -606,7 +628,7 @@ def _parse_benchmark(raw: dict) -> str:
     else:
         benchmark = str(benchmark_raw).strip()
     benchmark = benchmark or "minerva_math"
-    if benchmark not in {"minerva_math", "gpqa", "aime"}:
+    if benchmark not in {"minerva_math", "gsm8k", "gpqa", "aime"}:
         raise ValueError(f"Unsupported benchmark in split YAML: {benchmark!r}")
     return benchmark
 

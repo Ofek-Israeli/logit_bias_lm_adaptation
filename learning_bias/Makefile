@@ -13,7 +13,7 @@ export LB_GPU := $(GPU)
 .PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
-        learn-deltas learn-deltas-from-dataset reinforce-deltas build-logz-dataset \
+        learn-deltas learn-deltas-from-dataset reinforce-deltas build-logz-dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
         kill-gpu-processes kill-gpu
@@ -42,6 +42,7 @@ help:
 	@echo "  Baseline & learning:"
 	@echo "    make LB_CONFIG_FILE=configs/targets/baseline.cfg baseline  - unmodified model on configured split"
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg build-logz-dataset  - generate persisted counterfactual dataset"
+	@echo "    make LB_CONFIG_FILE=configs/targets/build_q_dataset.cfg build_q_dataset  - generate Q dataset (outputs + correctness)"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas  - Monte Carlo closed-form bias estimation"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset  - compute deltas from persisted examples.jsonl"
 	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
@@ -125,6 +126,11 @@ learn-deltas-from-dataset:
 
 build-logz-dataset:
 	$(PYTHON) delta/build_logz_dataset.py
+
+build-q-dataset:
+	$(PYTHON) delta/build_q_dataset.py
+
+build_q_dataset: build-q-dataset
 
 # ---------------------------------------------------------------------------
 # REINFORCE
