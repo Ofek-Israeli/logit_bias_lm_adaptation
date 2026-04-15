@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""Materialize a Q dataset: generated outputs + correctness on train split."""
+
+from __future__ import annotations
+
+import json
+import logging
+import multiprocessing as mp
+import os
+import random
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import torch
+from transformers import AutoTokenizer, GenerationConfig
+
+sys.path.insert(0, os.path.dirname(__file__))
+from config_loader import (
+    get_bool,
+    get_designation,
+    get_devices,
+    get_float,
+    get_int,
+    get_str,
+    load_config,
+    require_split_yaml_path,
+    write_config_snapshot,
+    write_split_yaml_snapshot,
+)
+from dataset_subset import load_problems_from_yaml
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from model_load_utils import load_causal_lm
+from reward import compute_correctness
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger(__name__)
+
+ONLINE_FLUSH_EVERY_ROWS = 256
+PROGRESS_LOG_EVERY_PROBLEMS = 10
+
+
+def _normalize_output_dir(base_out: str, configured: str, run_name: str) -> Path:
+    if configured.strip():
+        p = Path(configured)
+        if not p.is_absolute():
+            return (Path(base_out) / p).resolve()
+        return p.resolve()
+    stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+    run_slug = run_name.strip() if run_name.strip() else stamp
+    return (Path(base_out) / "q_datasets" / run_slug).resolve()
+
+
+def _build_generation_config(max_length: int, temperature: float) -> GenerationConfig:
+    if temperature <= 0.0:
+        return GenerationConfig(max_new_tokens=max_length, do_sample=False, temperature=1.0)
+    return GenerationConfig(max_new_tokens=max_length, do_sample=True, temperature=temperature)
+
+
+def _write_rows_if_needed(fp, rows: list[dict], *, count: int, rows_since_flush: int) -> tuple[int, int]:
+    for row in rows:
+        fp.write(json.dumps(row, default=str) + "\n")
+        count += 1
+        rows_since_flush += 1
+        if rows_since_flush >= ONLINE_FLUSH_EVERY_ROWS:
+            fp.flush()
+            rows_since_flush = 0
+    return count, rows_since_flush
+
+
+def _log_progress(*, completed_problems: int, total_problems: int, count_rows: int) -> None:
+    should_log = (
+        completed_problems == total_problems
+        or completed_problems == 1
+        or completed_problems % PROGRESS_LOG_EVERY_PROBLEMS == 0
+    )
+    if should_log:
+        log.info(
+            "build-q-dataset progress: problems=%d/%d rows_written=%d",
+            completed_problems,
+            total_problems,
+            count_rows,
+        )
+
+
+def _generate_rows_for_problem(
+    *,
+    problem_index: int,
+    prob: dict,
+    model,
+    tokenizer,
+    device: str,
+    num_outputs_per_example: int,
+    generation_batch_size: int,
+    seed: int,
+    gen_config: GenerationConfig,
+) -> list[dict]:
+    prompt_text = build_prompt(prob["problem"], prob)
+    stop_strings = get_stop_strings_for_prompt(prompt_text, prob)
+    prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+
+    out_rows: list[dict] = []
+    for start in range(0, num_outputs_per_example, generation_batch_size):
+        this_batch = min(generation_batch_size, num_outputs_per_example - start)
+        input_ids = prompt_ids.repeat(this_batch, 1)
+        attention_mask = torch.ones_like(input_ids)
+        batch_seed = int(seed * 1_000_003 + problem_index * 97_409 + start)
+        # Keep per-batch sampling deterministic without relying on the
+        # `generator` kwarg, which is not accepted in some transformers versions.
+        torch.manual_seed(batch_seed)
+        if device.startswith("cuda:") and torch.cuda.is_available():
+            torch.cuda.manual_seed_all(batch_seed)
+        with torch.no_grad():
+            outputs = model.generate(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                generation_config=gen_config,
+                pad_token_id=tokenizer.pad_token_id,
+                stop_strings=stop_strings,
+                tokenizer=tokenizer,
+            )
+        prompt_len = input_ids.shape[1]
+        for local_j in range(this_batch):
+            sample_id = start + local_j
+            gen_ids = outputs[local_j, prompt_len:]
+            gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
+            gen_token_ids = gen_ids.detach().cpu().tolist()
+            generated_text = tokenizer.decode(gen_token_ids, skip_special_tokens=True)
+            is_correct = bool(compute_correctness(generated_text, prob["solution"], problem=prob))
+            out_rows.append(
+                {
+                    "problem_index": int(prob.get("index", problem_index)),
+                    "dataset_position": int(problem_index),
+                    "sample_id": int(sample_id),
+                    "prompt_text": prompt_text,
+                    "generated_text": generated_text,
+                    "generated_token_ids": gen_token_ids,
+                    "generated_num_tokens": int(len(gen_token_ids)),
+                    "correct": is_correct,
+                    "solution": prob["solution"],
+                    "benchmark": prob.get("benchmark"),
+                    "hf_split": prob.get("hf_split"),
+                    "subject": prob.get("subject"),
+                    "level": prob.get("level"),
+                }
+            )
+    return out_rows
+
+
+def _worker_loop(
+    *,
+    task_queue,
+    result_queue,
+    device: str,
+    model_name: str,
+    trust_remote: bool,
+    num_outputs_per_example: int,
+    generation_batch_size: int,
+    seed: int,
+    gen_config: GenerationConfig,
+) -> None:
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
+        if tokenizer.pad_token_id is None:
+            tokenizer.pad_token_id = tokenizer.eos_token_id
+        model = load_causal_lm(
+            model_name,
+            trust_remote_code=trust_remote,
+            torch_dtype=torch.float16,
+            device_map=device,
+        )
+        model.eval()
+        while True:
+            item = task_queue.get()
+            if item is None:
+                break
+            problem_index, prob = item
+            rows = _generate_rows_for_problem(
+                problem_index=int(problem_index),
+                prob=prob,
+                model=model,
+                tokenizer=tokenizer,
+                device=device,
+                num_outputs_per_example=num_outputs_per_example,
+                generation_batch_size=generation_batch_size,
+                seed=seed,
+                gen_config=gen_config,
+            )
+            result_queue.put(("ok", int(problem_index), rows))
+    except Exception as exc:
+        result_queue.put(("error", -1, repr(exc)))
+
+
+def main() -> None:
+    cfg = load_config()
+    designation = get_designation(cfg)
+    if designation not in {"build-q-dataset", "build_q_dataset"}:
+        raise ValueError(
+            "build_q_dataset.py requires designation 'build_q_dataset' (or legacy 'build-q-dataset'), "
+            f"but config has {designation!r}."
+        )
+
+    model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
+    trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
+    devices = get_devices(cfg)
+    device = devices[0] if devices else "cuda:0"
+    output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
+    run_name = get_str(cfg, "RUN_NAME", "")
+    max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
+    num_outputs_per_example = get_int(cfg, "DELTA_NUM_OUTPUTS_PER_EXAMPLE", 1)
+    temperature = get_float(cfg, "TEMPERATURE", 1.0)
+    generation_batch_size = get_int(cfg, "Q_DATASET_BATCH_SIZE", 8)
+    q_dataset_output_dir = get_str(cfg, "Q_DATASET_OUTPUT_DIR", "")
+    allow_overwrite = get_bool(cfg, "Q_DATASET_OVERWRITE", False)
+    allow_resume = get_bool(cfg, "Q_DATASET_RESUME", True)
+    seed = get_int(cfg, "DELTA_SEED", 42)
+    num_epochs = get_int(cfg, "DELTA_NUM_EPOCHS", 1)
+    resume_path = get_str(cfg, "DELTA_RESUME_PATH", "")
+    resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "")
+
+    if num_outputs_per_example <= 0:
+        raise ValueError("DELTA_NUM_OUTPUTS_PER_EXAMPLE must be > 0")
+    if generation_batch_size <= 0:
+        raise ValueError("Q_DATASET_BATCH_SIZE must be > 0")
+
+    out_dir = _normalize_output_dir(output_dir, q_dataset_output_dir, run_name)
+    outputs_path = out_dir / "outputs.jsonl"
+    if outputs_path.exists() and not allow_overwrite:
+        if allow_resume:
+            log.info("Q dataset exists and resume is enabled; reusing existing dataset: %s", out_dir)
+            print(str(out_dir))
+            return
+        raise FileExistsError(
+            f"Q dataset already exists at {outputs_path}. Enable Q_DATASET_OVERWRITE or Q_DATASET_RESUME."
+        )
+    if allow_overwrite and out_dir.exists():
+        for p in out_dir.glob("*"):
+            p.unlink()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+    problems = load_problems_from_yaml(split_yaml, "train")
+    log.info("Loaded %d train problems for build-q-dataset", len(problems))
+
+    gen_config = _build_generation_config(max_length=max_length, temperature=temperature)
+    use_worker_pool = len(devices) > 1 and all(d.startswith("cuda:") for d in devices)
+    if use_worker_pool:
+        log.info("build-q-dataset: multi-GPU worker mode enabled (devices=%s)", devices)
+    else:
+        log.info("build-q-dataset: single-process mode on device=%s", device)
+    log.info("build-q-dataset: writing outputs online to %s", outputs_path)
+
+    total_rows = 0
+    total_correct = 0
+    rows_since_flush = 0
+    outputs_fp = outputs_path.open("w", encoding="utf-8")
+    try:
+        if not use_worker_pool:
+            tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
+            if tokenizer.pad_token_id is None:
+                tokenizer.pad_token_id = tokenizer.eos_token_id
+            model = load_causal_lm(
+                model_name,
+                trust_remote_code=trust_remote,
+                torch_dtype=torch.float16,
+                device_map=device,
+            )
+            model.eval()
+            for i, prob in enumerate(problems):
+                rows = _generate_rows_for_problem(
+                    problem_index=i,
+                    prob=prob,
+                    model=model,
+                    tokenizer=tokenizer,
+                    device=device,
+                    num_outputs_per_example=num_outputs_per_example,
+                    generation_batch_size=generation_batch_size,
+                    seed=seed,
+                    gen_config=gen_config,
+                )
+                total_rows, rows_since_flush = _write_rows_if_needed(
+                    outputs_fp,
+                    rows,
+                    count=total_rows,
+                    rows_since_flush=rows_since_flush,
+                )
+                total_correct += sum(1 for r in rows if r.get("correct", False))
+                _log_progress(
+                    completed_problems=i + 1,
+                    total_problems=len(problems),
+                    count_rows=total_rows,
+                )
+        else:
+            ctx = mp.get_context("spawn")
+            task_queue = ctx.Queue()
+            result_queue = ctx.Queue()
+            workers = []
+            for dev in devices:
+                p = ctx.Process(
+                    target=_worker_loop,
+                    kwargs={
+                        "task_queue": task_queue,
+                        "result_queue": result_queue,
+                        "device": dev,
+                        "model_name": model_name,
+                        "trust_remote": trust_remote,
+                        "num_outputs_per_example": num_outputs_per_example,
+                        "generation_batch_size": generation_batch_size,
+                        "seed": seed,
+                        "gen_config": gen_config,
+                    },
+                )
+                p.start()
+                workers.append(p)
+            for i, prob in enumerate(problems):
+                task_queue.put((i, prob))
+            for _ in workers:
+                task_queue.put(None)
+            log.info(
+                "build-q-dataset: dispatched %d problems to %d workers",
+                len(problems),
+                len(workers),
+            )
+
+            pending: dict[int, list[dict]] = {}
+            next_idx = 0
+            completed = 0
+            for _ in range(len(problems)):
+                status, idx, payload = result_queue.get()
+                if status != "ok":
+                    raise RuntimeError(f"Worker failed during build-q-dataset: {payload}")
+                pending[int(idx)] = payload
+                completed += 1
+                while next_idx in pending:
+                    rows = pending.pop(next_idx)
+                    total_rows, rows_since_flush = _write_rows_if_needed(
+                        outputs_fp,
+                        rows,
+                        count=total_rows,
+                        rows_since_flush=rows_since_flush,
+                    )
+                    total_correct += sum(1 for r in rows if r.get("correct", False))
+                    next_idx += 1
+                _log_progress(
+                    completed_problems=completed,
+                    total_problems=len(problems),
+                    count_rows=total_rows,
+                )
+            for p in workers:
+                p.join(timeout=5.0)
+                if p.is_alive():
+                    p.terminate()
+    finally:
+        outputs_fp.flush()
+        outputs_fp.close()
+
+    total_examples = len(problems)
+    expected_rows = total_examples * num_outputs_per_example
+    if total_rows != expected_rows:
+        raise RuntimeError(
+            "build_q_dataset row-count invariant failed: "
+            f"expected {expected_rows} rows ({total_examples} * {num_outputs_per_example}) "
+            f"but wrote {total_rows}."
+        )
+    correctness = float(total_correct / max(total_rows, 1))
+
+    with open(out_dir / "metadata.json", "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "designation": "build_q_dataset",
+                "model_name": model_name,
+                "devices": devices,
+                "split_yaml": split_yaml,
+                "subset": "train",
+                "run_name": run_name,
+                "resume_run_dir": resume_run_dir,
+                "max_length": max_length,
+                "num_outputs_per_example": num_outputs_per_example,
+                "temperature": temperature,
+                "seed": seed,
+                "delta_num_epochs": num_epochs,
+                "delta_resume_path": resume_path,
+                "q_dataset_batch_size": generation_batch_size,
+                "num_examples": total_examples,
+                "expected_num_rows": expected_rows,
+                "num_rows": total_rows,
+                "num_correct": total_correct,
+                "correctness": correctness,
+            },
+            f,
+            indent=2,
+        )
+
+    write_config_snapshot(out_dir)
+    write_split_yaml_snapshot(out_dir, split_yaml)
+    with open(out_dir / "dataset_info.json", "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "path": str(outputs_path),
+                "num_examples": total_examples,
+                "expected_num_rows": expected_rows,
+                "num_rows": total_rows,
+                "num_correct": total_correct,
+                "correctness": correctness,
+            },
+            f,
+            indent=2,
+        )
+
+    print(str(out_dir))
+    log.info(
+        "Saved q dataset with %d rows (%d correct, %.4f correctness) at %s",
+        total_rows,
+        total_correct,
+        correctness,
+        out_dir,
+    )
+
+
+if __name__ == "__main__":
+    main()
