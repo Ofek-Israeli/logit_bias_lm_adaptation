@@ -19,6 +19,7 @@ import argparse
 import json
 import logging
 import os
+import random
 import sys
 from pathlib import Path
 from typing import Any, Iterable
@@ -77,6 +78,21 @@ def _parse_args() -> argparse.Namespace:
         default=0,
         help="Optional row cap for smoke tests (0 = all rows).",
     )
+    parser.add_argument(
+        "--num-sampled-positions",
+        type=int,
+        required=True,
+        help=(
+            "Number of positions to sample per trajectory row (uniform without "
+            "replacement). Must be > 0."
+        ),
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed for reproducible per-row position sampling.",
+    )
     return parser.parse_args()
 
 
@@ -129,9 +145,15 @@ def _accumulate_stats(
     input_path: Path,
     vocab_size: int,
     max_rows: int = 0,
+    num_sampled_positions: int,
+    seed: int,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    if num_sampled_positions <= 0:
+        raise ValueError("--num-sampled-positions must be > 0.")
+
     sum_z = np.zeros(vocab_size, dtype=np.float64)
     count_z = np.zeros(vocab_size, dtype=np.float64)
+    rng = random.Random(seed)
 
     rows_seen = 0
     token_events = 0
@@ -147,8 +169,16 @@ def _accumulate_stats(
         z_row = float(np.exp(reward))
 
         row_tokens = _extract_output_token_ids(obj)
+        positions_to_take = min(num_sampled_positions, len(row_tokens))
+        sampled_positions = (
+            list(range(len(row_tokens)))
+            if positions_to_take == len(row_tokens)
+            else sorted(rng.sample(range(len(row_tokens)), positions_to_take))
+        )
+
         valid_token_count = 0
-        for tok in row_tokens:
+        for pos in sampled_positions:
+            tok = row_tokens[pos]
             try:
                 tok_id = int(tok)
             except (TypeError, ValueError):
@@ -176,6 +206,9 @@ def _accumulate_stats(
         "pipeline_mode": "learn-deltas-from-dataset",
         "value_domain": "delta",
         "schema_version": "log_estimation_from_dataset_v1",
+        "num_sampled_positions": int(num_sampled_positions),
+        "sampling_mode": "uniform_without_replacement_unweighted",
+        "sampling_seed": int(seed),
     }
     return sum_z, count_z, metadata
 
@@ -242,11 +275,18 @@ def main() -> None:
 
     log.info("Input JSONL: %s", input_path)
     log.info("Vocabulary source: %s (vocab_size=%d)", vocab_source, vocab_size)
+    log.info(
+        "Sampling config: num_sampled_positions=%d, seed=%d",
+        int(args.num_sampled_positions),
+        int(args.seed),
+    )
 
     sum_z, count_z, metadata = _accumulate_stats(
         input_path=input_path,
         vocab_size=vocab_size,
         max_rows=int(args.max_rows),
+        num_sampled_positions=int(args.num_sampled_positions),
+        seed=int(args.seed),
     )
     z_vec, logz_vec, delta_vec, extra_meta = _materialize_vectors(sum_z=sum_z, count_z=count_z)
     metadata.update(extra_meta)

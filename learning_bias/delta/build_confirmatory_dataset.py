@@ -77,7 +77,7 @@ def _log_progress(*, completed_problems: int, total_problems: int, count_rows: i
     )
     if should_log:
         log.info(
-            "build-q-dataset progress: problems=%d/%d rows_written=%d",
+            "build_confirmatory_dataset progress: problems=%d/%d rows_written=%d",
             completed_problems,
             total_problems,
             count_rows,
@@ -195,9 +195,10 @@ def _worker_loop(
 def main() -> None:
     cfg = load_config()
     designation = get_designation(cfg)
-    if designation not in {"build-q-dataset", "build_q_dataset"}:
+    if designation not in {"build_confirmatory_dataset", "build-q-dataset", "build_q_dataset"}:
         raise ValueError(
-            "build_q_dataset.py requires designation 'build_q_dataset' (or legacy 'build-q-dataset'), "
+            "build_confirmatory_dataset.py requires designation 'build_confirmatory_dataset' "
+            "(or legacy 'build_q_dataset'/'build-q-dataset'), "
             f"but config has {designation!r}."
         )
 
@@ -245,15 +246,15 @@ def main() -> None:
     torch.manual_seed(seed)
 
     problems = load_problems_from_yaml(split_yaml, "train")
-    log.info("Loaded %d train problems for build-q-dataset", len(problems))
+    log.info("Loaded %d train problems for build_confirmatory_dataset", len(problems))
 
     gen_config = _build_generation_config(max_length=max_length, temperature=temperature)
     use_worker_pool = len(devices) > 1 and all(d.startswith("cuda:") for d in devices)
     if use_worker_pool:
-        log.info("build-q-dataset: multi-GPU worker mode enabled (devices=%s)", devices)
+        log.info("build_confirmatory_dataset: multi-GPU worker mode enabled (devices=%s)", devices)
     else:
-        log.info("build-q-dataset: single-process mode on device=%s", device)
-    log.info("build-q-dataset: writing outputs online to %s", outputs_path)
+        log.info("build_confirmatory_dataset: single-process mode on device=%s", device)
+    log.info("build_confirmatory_dataset: writing outputs online to %s", outputs_path)
 
     total_rows = 0
     total_correct = 0
@@ -322,7 +323,7 @@ def main() -> None:
             for _ in workers:
                 task_queue.put(None)
             log.info(
-                "build-q-dataset: dispatched %d problems to %d workers",
+                "build_confirmatory_dataset: dispatched %d problems to %d workers",
                 len(problems),
                 len(workers),
             )
@@ -333,7 +334,7 @@ def main() -> None:
             for _ in range(len(problems)):
                 status, idx, payload = result_queue.get()
                 if status != "ok":
-                    raise RuntimeError(f"Worker failed during build-q-dataset: {payload}")
+                    raise RuntimeError(f"Worker failed during build_confirmatory_dataset: {payload}")
                 pending[int(idx)] = payload
                 completed += 1
                 while next_idx in pending:
@@ -363,7 +364,7 @@ def main() -> None:
     expected_rows = total_examples * num_outputs_per_example
     if total_rows != expected_rows:
         raise RuntimeError(
-            "build_q_dataset row-count invariant failed: "
+            "build_confirmatory_dataset row-count invariant failed: "
             f"expected {expected_rows} rows ({total_examples} * {num_outputs_per_example}) "
             f"but wrote {total_rows}."
         )
@@ -372,7 +373,7 @@ def main() -> None:
     with open(out_dir / "metadata.json", "w", encoding="utf-8") as f:
         json.dump(
             {
-                "designation": "build_q_dataset",
+                "designation": "build_confirmatory_dataset",
                 "model_name": model_name,
                 "devices": devices,
                 "split_yaml": split_yaml,

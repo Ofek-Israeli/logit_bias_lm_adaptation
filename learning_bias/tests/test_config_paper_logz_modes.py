@@ -47,5 +47,5 @@ def test_kconfig_mentions_auto_build_logz_worker_parallelism():
     kconfig = Path(__file__).resolve().parent.parent / "Kconfig"
     text = kconfig.read_text()
     assert "auto-enables" in text
-    assert "build-logz-dataset uses this list directly" in text
+    assert "build_exploratory_dataset uses this list directly" in text
 

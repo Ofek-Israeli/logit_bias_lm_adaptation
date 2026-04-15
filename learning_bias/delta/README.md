@@ -9,7 +9,7 @@ cd learning_bias
 make defconfig
 make menuconfig       # Configure model, indices, reward mode, etc.
 make print-config     # Verify configuration
-make build-logz-dataset # Materialize counterfactual tuples (paper z-first mode)
+make build_exploratory_dataset # Materialize counterfactual tuples (paper z-first mode)
 make learn-deltas     # Learn delta vector via MC estimation
 make eval-closed-form-cp # Evaluate one checkpoint on validation subset
 make test             # Test best checkpoint on test subset
@@ -116,7 +116,7 @@ compare heads side-by-side without additional rollouts.
 
 #### Paper z-first pipeline (`CONFIG_DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST=y`)
 
-`build-logz-dataset` sampling behavior is pipeline-mode-gated:
+`build_exploratory_dataset` sampling behavior is pipeline-mode-gated:
 
 - Legacy (`CONFIG_DELTA_LOGZ_PIPELINE_MODE_LEGACY=y`): keeps historical
   behavior with random fixed-token candidates and greedy prefix/continuation
@@ -134,7 +134,7 @@ compare heads side-by-side without additional rollouts.
 
 When paper z-first mode is enabled:
 
-- Stage A (`make build-logz-dataset`): persist tuple rows in
+- Stage A (`make build_exploratory_dataset`): persist tuple rows in
   `counterfactual_dataset/examples.jsonl` with required fields
   (`prompt_text`, `prompt_token_ids`, `prefix_text`, `prefix_token_ids`,
   `sampled_token_text`, `sampled_token_id`, `suffix_text`, `suffix_token_ids`,

@@ -13,9 +13,9 @@ export LB_GPU := $(GPU)
 .PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
-        learn-deltas learn-deltas-from-dataset reinforce-deltas build-logz-dataset \
+        learn-deltas learn-deltas-from-dataset reinforce-deltas build_exploratory_dataset build-logz-dataset \
         calculate_log_z_from_dataset \
-        build-q-dataset build_q_dataset \
+        build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
         kill-gpu-processes kill-gpu
@@ -43,11 +43,11 @@ help:
 	@echo ""
 	@echo "  Baseline & learning:"
 	@echo "    make LB_CONFIG_FILE=configs/targets/baseline.cfg baseline  - unmodified model on configured split"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg build-logz-dataset  - generate persisted counterfactual dataset"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_q_dataset.cfg build_q_dataset  - generate Q dataset (outputs + correctness)"
+	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg build_exploratory_dataset  - generate persisted counterfactual dataset"
+	@echo "    make LB_CONFIG_FILE=configs/targets/build_q_dataset.cfg build_confirmatory_dataset  - generate Q dataset (outputs + correctness)"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas  - Monte Carlo closed-form bias estimation"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset  - compute deltas from persisted examples.jsonl"
-	@echo "    make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=...  - build log(z) checkpoint directly from dataset"
+	@echo "    make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=...  - build log(z) checkpoint directly from dataset"
 	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
 	@echo ""
 	@echo "  Cluster builders:"
@@ -120,25 +120,34 @@ baseline:
 learn-deltas:
 	@PIPELINE_MODE="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config, get_delta_logz_pipeline_mode; cfg=load_config(); print(get_delta_logz_pipeline_mode(cfg))" )"; \
 	if [ "$$PIPELINE_MODE" = "paper_z_first" ]; then \
-		$(PYTHON) delta/build_logz_dataset.py; \
+		$(PYTHON) delta/build_exploratory_dataset.py; \
 	fi
 	$(PYTHON) delta/learn_deltas.py
 
 learn-deltas-from-dataset:
 	$(PYTHON) delta/learn_deltas.py
 
-build-logz-dataset:
-	$(PYTHON) delta/build_logz_dataset.py
+build_exploratory_dataset:
+	$(PYTHON) delta/build_exploratory_dataset.py
 
-build-q-dataset:
-	$(PYTHON) delta/build_q_dataset.py
+build-logz-dataset: build_exploratory_dataset
 
-build_q_dataset: build-q-dataset
+build_confirmatory_dataset:
+	$(PYTHON) delta/build_confirmatory_dataset.py
+
+build-q-dataset: build_confirmatory_dataset
+
+build_q_dataset: build_confirmatory_dataset
 INPUT_JSONL ?= /workspace/ofek-lm-evaluation-harness/learning_bias/7500_examples_derived.jsonl
 OUTPUT_PT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/log_estimation_from_dataset.pt
+NUM_SAMPLED_POSITIONS ?=
 
 calculate_log_z_from_dataset:
-	$(PYTHON) delta/log_estimation_from_dataset.py --input-jsonl "$(INPUT_JSONL)" --output-pt "$(OUTPUT_PT)"
+	@if [ -z "$(strip $(NUM_SAMPLED_POSITIONS))" ]; then \
+		echo "NUM_SAMPLED_POSITIONS is required. Example: make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=8"; \
+		exit 1; \
+	fi
+	$(PYTHON) delta/log_estimation_from_dataset.py --input-jsonl "$(INPUT_JSONL)" --output-pt "$(OUTPUT_PT)" --num-sampled-positions "$(NUM_SAMPLED_POSITIONS)"
 
 # ---------------------------------------------------------------------------
 # REINFORCE

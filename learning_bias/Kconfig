@@ -22,10 +22,10 @@ config DESIGNATION_REINFORCE_DELTAS
     bool "reinforce-deltas"
 
 config DESIGNATION_BUILD_LOGZ_DATASET
-    bool "build-logz-dataset"
+    bool "build_exploratory_dataset"
 
 config DESIGNATION_BUILD_Q_DATASET
-    bool "build_q_dataset"
+    bool "build_confirmatory_dataset"
 
 config DESIGNATION_BUILD_CLUSTERS
     bool "build-clusters"
@@ -53,8 +53,8 @@ config DESIGNATION
     default "learn-deltas" if DESIGNATION_LEARN_DELTAS
     default "learn-deltas-from-dataset" if DESIGNATION_LEARN_DELTAS_FROM_DATASET
     default "reinforce-deltas" if DESIGNATION_REINFORCE_DELTAS
-    default "build-logz-dataset" if DESIGNATION_BUILD_LOGZ_DATASET
-    default "build_q_dataset" if DESIGNATION_BUILD_Q_DATASET
+    default "build_exploratory_dataset" if DESIGNATION_BUILD_LOGZ_DATASET
+    default "build_confirmatory_dataset" if DESIGNATION_BUILD_Q_DATASET
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
     default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
@@ -81,7 +81,7 @@ config DEVICE
       Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
       or "cpu". All designated targets parse this setting for device usage.
 
-      build-logz-dataset uses this list directly:
+      build_exploratory_dataset uses this list directly:
         - if one effective device is configured, it runs single-process,
         - if multiple CUDA devices are configured, it auto-enables
           per-GPU worker parallelism for dataset materialization.
@@ -156,7 +156,7 @@ config BASELINE_INDICES
 
 endmenu
 
-menu "learn-deltas/build-logz-dataset target config"
+menu "learn-deltas/build_exploratory_dataset target config"
     depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_BUILD_LOGZ_DATASET
 
 config DELTA_TAU
@@ -173,7 +173,7 @@ config DELTA_NUM_CANDIDATE_TOKENS
     range 1 2147483647 if DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
     help
       Legacy mode keeps the original behavior where 0 means "all vocab".
-      In build-logz-dataset paper z-first mode, this must be > 0 because
+      In build_exploratory_dataset paper z-first mode, this must be > 0 because
       candidates are sampled from model logits without replacement.
 
 config DELTA_CONTINUATION_BATCH_SIZE
@@ -190,7 +190,7 @@ config DELTA_CONTINUATION_BATCH_SIZE
       This is NOT automatically computed from GPU count.
       In multi-GPU worker mode, every worker uses this value independently.
       Approximate total concurrent rows ~= active_workers * this value.
-      For build-logz-dataset, active_workers is auto-derived from DEVICE
+      For build_exploratory_dataset, active_workers is auto-derived from DEVICE
       when more than one CUDA device is listed.
 
 config DELTA_TRAJ_BATCH_SIZE
@@ -220,14 +220,14 @@ config DELTA_PAPER_TRAJECTORY_TEMPERATURE
     depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
     help
       Sampling temperature for trajectory generation (which defines prefixes)
-      in build-logz-dataset when paper z-first mode is active.
+      in build_exploratory_dataset when paper z-first mode is active.
 
 config DELTA_PAPER_CONTINUATION_TEMPERATURE
     string "Paper mode continuation sampling temperature"
     default "0.7"
     depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
     help
-      Sampling temperature for continuation generation in build-logz-dataset
+      Sampling temperature for continuation generation in build_exploratory_dataset
       when paper z-first mode is active.
 
 config DELTA_PAPER_FIXED_TOKEN_TEMPERATURE
@@ -236,7 +236,7 @@ config DELTA_PAPER_FIXED_TOKEN_TEMPERATURE
     depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
     help
       Sampling temperature for choosing fixed middle token candidates from the
-      model next-token distribution in build-logz-dataset paper z-first mode.
+      model next-token distribution in build_exploratory_dataset paper z-first mode.
       Candidate sampling is without replacement.
 
 config DELTA_MODEL_DEVICE_MAP
@@ -358,7 +358,7 @@ config VAL_KEEP_LAST
 
 endmenu
 
-menu "build_q_dataset target config"
+menu "build_confirmatory_dataset target config"
     depends on DESIGNATION_BUILD_Q_DATASET
 
 config DELTA_NUM_OUTPUTS_PER_EXAMPLE
