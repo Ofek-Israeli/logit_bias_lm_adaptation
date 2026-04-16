@@ -15,6 +15,7 @@ STOP_STRING = "Problem:"
 GPQA_STOP_STRING = "What is the correct answer to this question:"
 GSM8K_STOP_STRING = "Question:"
 GSM8K_STOP_STRINGS = [GSM8K_STOP_STRING, "</s>", "<|im_end|>"]
+IFEVAL_STOP_STRINGS = ["</s>", "<|im_end|>"]
 
 _FEWSHOT_SAMPLES = list_fewshot_samples()
 
@@ -37,6 +38,8 @@ def build_prompt(problem_text: str, problem: dict | None = None) -> str:
         return render_aime_prompt(problem)
     if problem is not None and str(problem.get("benchmark", "")).lower() == "gsm8k":
         return f"Question: {problem_text}\nAnswer:"
+    if problem is not None and str(problem.get("benchmark", "")).lower() == "ifeval":
+        return problem_text
     stripped = problem_text.lstrip()
     if stripped.startswith(GPQA_STOP_STRING) and "Choices:\n(A)" in stripped:
         return problem_text
@@ -49,6 +52,8 @@ def get_stop_strings_for_prompt(prompt_text: str, problem: dict | None = None) -
         return get_aime_stop_strings(problem)
     if problem is not None and str(problem.get("benchmark", "")).lower() == "gsm8k":
         return GSM8K_STOP_STRINGS
+    if problem is not None and str(problem.get("benchmark", "")).lower() == "ifeval":
+        return IFEVAL_STOP_STRINGS
     if prompt_text.lstrip().startswith(GPQA_STOP_STRING):
         return [GPQA_STOP_STRING]
     return [STOP_STRING]
