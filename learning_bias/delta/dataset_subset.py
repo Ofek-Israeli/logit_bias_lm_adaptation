@@ -204,6 +204,8 @@ def load_problems(
     elif task == "aime":
         variants = aime_variants or list(AIME_VARIANTS)
         all_problems = _load_all_aime_for_split(split, variants)
+    elif task == "ifeval":
+        all_problems = _load_all_problems_for_split("ifeval", split)
     else:
         raise ValueError(f"Unsupported task: {task!r}")
 
@@ -401,6 +403,8 @@ def _load_all_problems_for_split(
         if gpqa_variant is None:
             raise ValueError("aime_variant is required when benchmark='aime'")
         return _load_all_aime_variant_for_split(hf_split, gpqa_variant)
+    if benchmark == "ifeval":
+        return _load_all_ifeval_for_split(hf_split)
     raise ValueError(f"Unsupported benchmark: {benchmark!r}")
 
 
@@ -438,6 +442,32 @@ def _load_all_gsm8k_for_split(hf_split: str) -> list[dict]:
                 "subject": "gsm8k",
                 "level": "",
                 "benchmark": "gsm8k",
+            }
+        )
+    return all_problems
+
+
+def _load_all_ifeval_for_split(hf_split: str) -> list[dict]:
+    """Load IFEval problems for a single HF split."""
+    if hf_split != "train":
+        log.warning(
+            "IFEval dataset exposes only HF split 'train'; requested '%s', using 'train'.",
+            hf_split,
+        )
+    ds = load_dataset("google/IFEval", split="train")
+    all_problems: list[dict] = []
+    for global_idx, row in enumerate(ds):
+        all_problems.append(
+            {
+                "index": global_idx,
+                "problem": row["prompt"],
+                "solution": "",
+                "subject": "ifeval",
+                "level": "",
+                "benchmark": "ifeval",
+                "key": row["key"],
+                "instruction_id_list": row["instruction_id_list"],
+                "kwargs": row["kwargs"],
             }
         )
     return all_problems
@@ -628,7 +658,7 @@ def _parse_benchmark(raw: dict) -> str:
     else:
         benchmark = str(benchmark_raw).strip()
     benchmark = benchmark or "minerva_math"
-    if benchmark not in {"minerva_math", "gsm8k", "gpqa", "aime"}:
+    if benchmark not in {"minerva_math", "gsm8k", "gpqa", "aime", "ifeval"}:
         raise ValueError(f"Unsupported benchmark in split YAML: {benchmark!r}")
     return benchmark
 

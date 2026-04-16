@@ -1,0 +1,28 @@
+# Entry format:
+#   <hf_split>:<index>
+#   <hf_split>:<start>-<end>  (inclusive)
+#
+# IFEval source in this repo (lm_eval/tasks/ifeval/ifeval.yaml):
+#   dataset_path: google/IFEval
+#   dataset_name: null
+#   test_split: train  (541 rows: 0-540)
+#
+# Note: IFEval has only one HF split ("train").
+#
+# Split policy:
+#   train = first ~80% of train split
+#   valid = next ~10% of train split
+#   cluster = train subset (same as train)
+#   test  = remaining ~10% of train split
+
+benchmark:
+  - ifeval
+
+cluster:
+  - train:0-431
+train:
+  - train:0-431
+valid:
+  - train:0-431
+test:
+  - train:432-540

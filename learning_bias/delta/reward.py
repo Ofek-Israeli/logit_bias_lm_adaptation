@@ -13,6 +13,7 @@ from lm_eval.filters.extraction import RegexFilter
 from lm_eval.filters.selection import TakeFirstFilter
 from aime_harness_adapter import get_aime_answer_key
 from lm_eval.tasks.aime.utils import process_results as aime_process_results
+from lm_eval.tasks.ifeval.utils import process_results as ifeval_process_results
 from lm_eval.tasks.minerva_math.utils import (
     get_unnormalized_answer,
     is_equiv,
@@ -69,6 +70,15 @@ def extract_answer(generated: str) -> str:
 def compute_correctness(generated: str, gold_solution: str, problem: dict | None = None) -> float:
     """Binary correctness for Minerva-style and GPQA-style targets."""
     benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
+    if benchmark == "ifeval":
+        doc = {
+            "key": problem.get("key"),
+            "prompt": problem.get("problem"),
+            "instruction_id_list": problem.get("instruction_id_list"),
+            "kwargs": problem.get("kwargs"),
+        }
+        result = ifeval_process_results(doc, [generated])
+        return float(result.get("prompt_level_strict_acc", 0))
     if benchmark == "aime":
         doc: dict = {}
         if isinstance(problem, dict) and isinstance(problem.get("aime_doc"), dict):
