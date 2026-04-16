@@ -8,7 +8,9 @@ benchmark:
 cluster:
    - train:0-7499
 train:
-   - train:0-3749
+   - train:3750-7499
+test:
+  - test:0-4999
 valid:
    - train:9
    - train:33
@@ -522,5 +524,3 @@ valid:
    - train:7482
    - train:7491
    - train:7493
-test:
-  - test:0-4999
