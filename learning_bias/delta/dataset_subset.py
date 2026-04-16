@@ -80,6 +80,7 @@ HENDRYCKS_MATH_SUBJECTS = [
 ]
 
 GPQA_VARIANTS = ["gpqa_main", "gpqa_extended", "gpqa_diamond"]
+HUMANEVAL_BENCHMARKS = {"humaneval", "humaneval_instruct", "humaneval_64"}
 _SPLIT_SUBSET_KEYS = {"cluster", "train", "valid", "test"}
 _SPLIT_METADATA_KEYS = {
     "benchmark",
@@ -177,6 +178,16 @@ def build_lmeval_samples(
                 global_idx += 1
             if local_indices:
                 per_task[variant] = local_indices
+    elif benchmark in HUMANEVAL_BENCHMARKS:
+        hf_split = _resolve_humaneval_split(split)
+        ds = load_dataset("openai/openai_humaneval", split=hf_split)
+        local_indices: list[int] = []
+        for local_idx, _ in enumerate(ds):
+            if global_idx in global_indices_set:
+                local_indices.append(local_idx)
+            global_idx += 1
+        if local_indices:
+            per_task[benchmark] = local_indices
     else:
         raise ValueError(f"Unsupported benchmark: {benchmark!r}")
 
@@ -206,6 +217,8 @@ def load_problems(
         all_problems = _load_all_aime_for_split(split, variants)
     elif task == "ifeval":
         all_problems = _load_all_problems_for_split("ifeval", split)
+    elif task in HUMANEVAL_BENCHMARKS:
+        all_problems = _load_all_problems_for_split(task, split)
     else:
         raise ValueError(f"Unsupported task: {task!r}")
 
@@ -405,6 +418,8 @@ def _load_all_problems_for_split(
         return _load_all_aime_variant_for_split(hf_split, gpqa_variant)
     if benchmark == "ifeval":
         return _load_all_ifeval_for_split(hf_split)
+    if benchmark in HUMANEVAL_BENCHMARKS:
+        return _load_all_humaneval_for_split(hf_split, benchmark=benchmark)
     raise ValueError(f"Unsupported benchmark: {benchmark!r}")
 
 
@@ -468,6 +483,32 @@ def _load_all_ifeval_for_split(hf_split: str) -> list[dict]:
                 "key": row["key"],
                 "instruction_id_list": row["instruction_id_list"],
                 "kwargs": row["kwargs"],
+            }
+        )
+    return all_problems
+
+
+def _load_all_humaneval_for_split(hf_split: str, benchmark: str) -> list[dict]:
+    """Load HumanEval problems for a single HF split."""
+    split = _resolve_humaneval_split(hf_split)
+    ds = load_dataset("openai/openai_humaneval", split=split)
+    all_problems: list[dict] = []
+    for global_idx, row in enumerate(ds):
+        entry_point = str(row["entry_point"])
+        test_src = str(row["test"])
+        prompt = str(row["prompt"])
+        all_problems.append(
+            {
+                "index": global_idx,
+                "problem": prompt,
+                "solution": f"{test_src}\ncheck({entry_point})",
+                "subject": "humaneval",
+                "level": "",
+                "benchmark": benchmark,
+                "task_id": row.get("task_id"),
+                "entry_point": entry_point,
+                "prompt": prompt,
+                "test": test_src,
             }
         )
     return all_problems
@@ -564,6 +605,15 @@ def _resolve_aime_split(split: str, variant: str) -> str:
     return default_split
 
 
+def _resolve_humaneval_split(split: str) -> str:
+    if split != "test":
+        log.warning(
+            "HumanEval dataset exposes only HF split 'test'; requested '%s', using 'test'.",
+            split,
+        )
+    return "test"
+
+
 def _preprocess_gpqa_text(text: str | None) -> str:
     if text is None:
         return " "
@@ -658,7 +708,7 @@ def _parse_benchmark(raw: dict) -> str:
     else:
         benchmark = str(benchmark_raw).strip()
     benchmark = benchmark or "minerva_math"
-    if benchmark not in {"minerva_math", "gsm8k", "gpqa", "aime", "ifeval"}:
+    if benchmark not in {"minerva_math", "gsm8k", "gpqa", "aime", "ifeval", *HUMANEVAL_BENCHMARKS}:
         raise ValueError(f"Unsupported benchmark in split YAML: {benchmark!r}")
     return benchmark
 

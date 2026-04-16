@@ -29,6 +29,7 @@ _GSM8K_FLEX_REGEX_FILTER = RegexFilter(
     group_select=-1,
 )
 _GSM8K_TAKE_FIRST_FILTER = TakeFirstFilter()
+_HUMANEVAL_BENCHMARKS = {"humaneval", "humaneval_instruct", "humaneval_64"}
 
 
 def _compute_gsm8k_correctness_lm_eval(
@@ -67,9 +68,50 @@ def extract_answer(generated: str) -> str:
     return normalize_final_answer(raw)
 
 
+def _compute_humaneval_correctness_lm_eval(
+    generated: str,
+    gold_solution: str,
+    problem: dict | None = None,
+) -> float:
+    """Score HumanEval with lm-eval's built-in `pass_at_k` (k=1)."""
+    # Import lazily so non-HumanEval workflows don't require HF_ALLOW_CODE_EVAL.
+    from lm_eval.tasks.humaneval.utils import (
+        build_predictions as humaneval_build_predictions,
+        build_predictions_instruct as humaneval_build_predictions_instruct,
+        pass_at_k as humaneval_pass_at_k,
+    )
+
+    benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
+    doc = {
+        "prompt": str(problem.get("prompt", problem.get("problem", "")))
+        if isinstance(problem, dict)
+        else "",
+    }
+    resps = [[str(generated)]]
+    if benchmark == "humaneval_instruct":
+        predictions = humaneval_build_predictions_instruct(resps, [doc])
+    else:
+        predictions = humaneval_build_predictions(resps, [doc])
+
+    metric_result = humaneval_pass_at_k(
+        references=[str(gold_solution)],
+        predictions=predictions,
+        k=[1],
+    )
+    if isinstance(metric_result, dict):
+        if "pass@1" in metric_result:
+            return float(metric_result["pass@1"])
+        if metric_result:
+            return float(next(iter(metric_result.values())))
+        return 0.0
+    return float(metric_result)
+
+
 def compute_correctness(generated: str, gold_solution: str, problem: dict | None = None) -> float:
     """Binary correctness for Minerva-style and GPQA-style targets."""
     benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
+    if benchmark in _HUMANEVAL_BENCHMARKS:
+        return _compute_humaneval_correctness_lm_eval(generated, gold_solution, problem=problem)
     if benchmark == "ifeval":
         doc = {
             "key": problem.get("key"),
