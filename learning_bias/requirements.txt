@@ -29,6 +29,9 @@ math_verify
 # vllm is version-sensitive; pin to CONFIG_VLLM_VERSION_PIN from .config
 # vllm==0.6.3
 lm_eval
+# IFEval (lm_eval.tasks.ifeval; same as parent pyproject optional extra [ifeval])
+langdetect
+immutabledict
 # System (apt) dependencies (not installable via pip):
 #   apt-get update && apt-get install -y texlive-latex-base texlive-latex-extra
 # Required for: pdflatex (training curve PDF generation; e.g. learn-deltas / reinforce plots)
