@@ -14,6 +14,7 @@ from aime_harness_adapter import get_aime_stop_strings, render_aime_prompt
 STOP_STRING = "Problem:"
 GPQA_STOP_STRING = "What is the correct answer to this question:"
 GSM8K_STOP_STRING = "Question:"
+GSM8K_STOP_STRINGS = [GSM8K_STOP_STRING, "</s>", "<|im_end|>"]
 
 _FEWSHOT_SAMPLES = list_fewshot_samples()
 
@@ -47,7 +48,7 @@ def get_stop_strings_for_prompt(prompt_text: str, problem: dict | None = None) -
     if problem is not None and str(problem.get("benchmark", "")).lower() == "aime":
         return get_aime_stop_strings(problem)
     if problem is not None and str(problem.get("benchmark", "")).lower() == "gsm8k":
-        return [GSM8K_STOP_STRING]
+        return GSM8K_STOP_STRINGS
     if prompt_text.lstrip().startswith(GPQA_STOP_STRING):
         return [GPQA_STOP_STRING]
     return [STOP_STRING]

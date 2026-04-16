@@ -915,14 +915,6 @@ config EVAL_CF_SPLIT
     string "Validation split"
     default "valid"
 
-config EVAL_CF_TAU
-    string "Tau scaling applied at eval"
-    default "1.0"
-    help
-      Non-triplet checkpoints: bias <- bias / tau.
-      Triplet-series checkpoints: bias <- p/tau + p2/(2*tau^2) + p3/(6*tau^3),
-      where [p,p2,p3] are the 3 columns of the checkpoint vectors.
-
 config EVAL_CF_EVAL_CHECKPOINT_ZERO
     bool "Evaluate checkpoint-0 baseline (delta=0)"
     default y

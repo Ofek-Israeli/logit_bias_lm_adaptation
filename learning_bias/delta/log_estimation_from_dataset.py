@@ -5,7 +5,7 @@ This module reads rows with tokenized outputs (for example:
 `learning_bias/7500_examples_derived.jsonl`), applies reward=correctness,
 and computes:
 
-  z(y)     = sum(exp(r) over occurrences of y) / count(y)
+  z(y)     = sum(exp(r/tau) over occurrences of y) / count(y)
   logz(y)  = log(z_filled(y)), where unseen tokens are filled with min(z_seen)
   delta(y) = logz(y) - mean(logz)
 
@@ -16,6 +16,7 @@ It then writes a checkpoint-compatible `.pt` and `.safetensors` artifact via
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import logging
 import os
@@ -39,7 +40,7 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Estimate exact z/logz/delta from dataset JSONL using reward=correctness "
-            "and save checkpoint-compatible artifact (tau-free z construction)."
+            "and save checkpoint-compatible artifact with z=exp(r/tau)."
         )
     )
     parser.add_argument(
@@ -92,6 +93,15 @@ def _parse_args() -> argparse.Namespace:
         type=int,
         default=42,
         help="Random seed for reproducible per-row position sampling.",
+    )
+    parser.add_argument(
+        "--tau",
+        type=float,
+        required=True,
+        help=(
+            "Temperature tau used in z construction: z contribution is exp(reward/tau). "
+            "Must be > 0."
+        ),
     )
     return parser.parse_args()
 
@@ -147,16 +157,23 @@ def _accumulate_stats(
     max_rows: int = 0,
     num_sampled_positions: int,
     seed: int,
-) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    tau: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
     if num_sampled_positions <= 0:
         raise ValueError("--num-sampled-positions must be > 0.")
+    if tau <= 0:
+        raise ValueError(f"--tau must be > 0, got {tau}.")
 
     sum_z = np.zeros(vocab_size, dtype=np.float64)
     count_z = np.zeros(vocab_size, dtype=np.float64)
+    n_correct = np.zeros(vocab_size, dtype=np.int64)
+    n_incorrect = np.zeros(vocab_size, dtype=np.int64)
     rng = random.Random(seed)
 
     rows_seen = 0
     token_events = 0
+    token_events_correct = 0
+    token_events_incorrect = 0
     rows_with_no_valid_tokens = 0
 
     for line_no, obj in _iter_jsonl(input_path):
@@ -166,7 +183,7 @@ def _accumulate_stats(
 
         correctness = _coerce_bool(obj.get("correctness", False))
         reward = 1.0 if correctness else 0.0
-        z_row = float(np.exp(reward))
+        z_row = float(np.exp(reward / tau))
 
         row_tokens = _extract_output_token_ids(obj)
         positions_to_take = min(num_sampled_positions, len(row_tokens))
@@ -187,6 +204,12 @@ def _accumulate_stats(
                 sum_z[tok_id] += z_row
                 count_z[tok_id] += 1.0
                 valid_token_count += 1
+                if correctness:
+                    n_correct[tok_id] += 1
+                    token_events_correct += 1
+                else:
+                    n_incorrect[tok_id] += 1
+                    token_events_incorrect += 1
 
         token_events += valid_token_count
         if valid_token_count == 0:
@@ -200,9 +223,12 @@ def _accumulate_stats(
         "reward_definition": "correctness",
         "rows_seen": int(rows_seen),
         "token_events_total": int(token_events),
+        "token_events_correct": int(token_events_correct),
+        "token_events_incorrect": int(token_events_incorrect),
         "rows_with_no_valid_tokens": int(rows_with_no_valid_tokens),
         "vocab_size": int(vocab_size),
-        "z_exp_formula": "exp_r",
+        "z_exp_formula": "exp_r_over_tau",
+        "tau": float(tau),
         "pipeline_mode": "learn-deltas-from-dataset",
         "value_domain": "delta",
         "schema_version": "log_estimation_from_dataset_v1",
@@ -210,7 +236,41 @@ def _accumulate_stats(
         "sampling_mode": "uniform_without_replacement_unweighted",
         "sampling_seed": int(seed),
     }
-    return sum_z, count_z, metadata
+    return sum_z, count_z, n_correct, n_incorrect, metadata
+
+
+def _write_correct_incorrect_csv(path: Path, n_correct: np.ndarray, n_incorrect: np.ndarray) -> None:
+    """Write per-token correct/incorrect counts to CSV."""
+    with path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["token_id", "n_correct", "n_incorrect"])
+        for tok_id in range(int(n_correct.shape[0])):
+            writer.writerow([tok_id, int(n_correct[tok_id]), int(n_incorrect[tok_id])])
+
+
+def _write_correct_incorrect_scatter_png(path: Path, n_correct: np.ndarray, n_incorrect: np.ndarray) -> None:
+    """Write scatter plot PNG with x=n_incorrect and y=n_correct."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(6.5, 6.0))
+    ax.scatter(
+        n_incorrect.astype(np.float64),
+        n_correct.astype(np.float64),
+        s=4,
+        alpha=0.25,
+        linewidths=0.0,
+        rasterized=True,
+    )
+    ax.set_xlabel("n_incorrect(y)")
+    ax.set_ylabel("n_correct(y)")
+    ax.set_title("Per-token Correct/Incorrect Sample Counts")
+    ax.grid(True, alpha=0.2)
+    fig.tight_layout()
+    fig.savefig(path, dpi=160)
+    plt.close(fig)
 
 
 def _materialize_vectors(
@@ -250,6 +310,8 @@ def _materialize_vectors(
 
 def main() -> None:
     args = _parse_args()
+    if float(args.tau) <= 0:
+        raise ValueError(f"--tau must be > 0, got {args.tau}.")
 
     input_path = Path(args.input_jsonl).expanduser().resolve()
     output_path = Path(args.output_pt).expanduser().resolve()
@@ -281,16 +343,38 @@ def main() -> None:
         int(args.seed),
     )
 
-    sum_z, count_z, metadata = _accumulate_stats(
+    sum_z, count_z, n_correct, n_incorrect, metadata = _accumulate_stats(
         input_path=input_path,
         vocab_size=vocab_size,
         max_rows=int(args.max_rows),
         num_sampled_positions=int(args.num_sampled_positions),
         seed=int(args.seed),
+        tau=float(args.tau),
     )
+
+    # Count consistency checks for the per-token tuple vector.
+    total_ci_events = int((n_correct + n_incorrect).sum())
+    if total_ci_events != int(metadata["token_events_total"]):
+        raise ValueError(
+            "Correct/incorrect count totals do not match token event total: "
+            f"{total_ci_events} != {metadata['token_events_total']}"
+        )
+
     z_vec, logz_vec, delta_vec, extra_meta = _materialize_vectors(sum_z=sum_z, count_z=count_z)
     metadata.update(extra_meta)
     metadata["vocab_source"] = vocab_source
+    metadata["correct_incorrect_counts_shape"] = [int(vocab_size), 2]
+    metadata["correct_incorrect_counts_dtype"] = "int64"
+
+    counts_ci = np.stack([n_correct, n_incorrect], axis=1).astype(np.int64)
+
+    output_stem = output_path.with_suffix("")
+    scatter_csv_path = output_stem.with_name(output_stem.name + "_correct_incorrect_scatter.csv")
+    scatter_png_path = output_stem.with_name(output_stem.name + "_correct_incorrect_scatter.png")
+    _write_correct_incorrect_csv(scatter_csv_path, n_correct=n_correct, n_incorrect=n_incorrect)
+    _write_correct_incorrect_scatter_png(scatter_png_path, n_correct=n_correct, n_incorrect=n_incorrect)
+    metadata["correct_incorrect_scatter_csv"] = str(scatter_csv_path)
+    metadata["correct_incorrect_scatter_png"] = str(scatter_png_path)
 
     log.info(
         "Vector stats: z[min=%.6f max=%.6f], logz[min=%.6f max=%.6f], delta[mean=%.8f]",
@@ -308,6 +392,7 @@ def main() -> None:
         metadata=metadata,
         z_values=z_vec.copy(),
         logz_values=logz_vec.copy(),
+        correct_incorrect_counts=counts_ci.copy(),
     )
     log.info("Saved checkpoint to %s", output_path)
     log.info("Saved safetensors to %s", output_path.with_suffix('.safetensors'))

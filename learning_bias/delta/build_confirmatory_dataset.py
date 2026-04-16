@@ -135,8 +135,12 @@ def _generate_rows_for_problem(
                     "sample_id": int(sample_id),
                     "prompt_text": prompt_text,
                     "generated_text": generated_text,
+                    # Keep both key styles so downstream tools can consume this
+                    # dataset without additional conversion.
+                    "output_token_ids": gen_token_ids,
                     "generated_token_ids": gen_token_ids,
                     "generated_num_tokens": int(len(gen_token_ids)),
+                    "correctness": is_correct,
                     "correct": is_correct,
                     "solution": prob["solution"],
                     "benchmark": prob.get("benchmark"),

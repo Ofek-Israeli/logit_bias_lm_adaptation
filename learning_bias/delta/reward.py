@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 
 from lm_eval.api.metrics import exact_match_hf_evaluate
+from lm_eval.filters.extraction import RegexFilter
+from lm_eval.filters.selection import TakeFirstFilter
 from aime_harness_adapter import get_aime_answer_key
 from lm_eval.tasks.aime.utils import process_results as aime_process_results
 from lm_eval.tasks.minerva_math.utils import (
@@ -21,6 +23,36 @@ from lm_eval.tasks.minerva_math.utils import (
 
 SUPPORTED_REWARD_MODES = {"correctness", "correctness - length/max_length"}
 GSM8K_EXACT_MATCH_REGEXES_TO_IGNORE = [",", r"\$", r"(?s).*#### ", r"\.$"]
+_GSM8K_FLEX_REGEX_FILTER = RegexFilter(
+    regex_pattern=r"(-?[$0-9.,]{2,})|(-?[0-9]+)",
+    group_select=-1,
+)
+_GSM8K_TAKE_FIRST_FILTER = TakeFirstFilter()
+
+
+def _compute_gsm8k_correctness_lm_eval(
+    generated: str,
+    gold_solution: str,
+    problem: dict | None = None,
+) -> float:
+    """Score GSM8K with lm-eval's built-in extraction + exact_match metric."""
+    docs = [{}]
+    extracted = list(
+        _GSM8K_FLEX_REGEX_FILTER.apply(
+            resps=[[str(generated)]],
+            docs=docs,
+        )
+    )
+    extracted_first = list(_GSM8K_TAKE_FIRST_FILTER.apply(extracted, docs))
+    pred = str(extracted_first[0]) if extracted_first else "[invalid]"
+    result = exact_match_hf_evaluate(
+        predictions=[pred],
+        references=[str(gold_solution)],
+        regexes_to_ignore=GSM8K_EXACT_MATCH_REGEXES_TO_IGNORE,
+        ignore_case=True,
+        ignore_punctuation=False,
+    )
+    return float(result.get("exact_match", 0.0) >= 1.0)
 
 
 def extract_answer(generated: str) -> str:
@@ -46,14 +78,7 @@ def compute_correctness(generated: str, gold_solution: str, problem: dict | None
         result = aime_process_results(doc, [generated])
         return float(result.get("exact_match", 0))
     if benchmark == "gsm8k":
-        result = exact_match_hf_evaluate(
-            predictions=[str(generated)],
-            references=[str(gold_solution)],
-            regexes_to_ignore=GSM8K_EXACT_MATCH_REGEXES_TO_IGNORE,
-            ignore_case=True,
-            ignore_punctuation=False,
-        )
-        return float(result.get("exact_match", 0.0) >= 1.0)
+        return _compute_gsm8k_correctness_lm_eval(generated, gold_solution, problem=problem)
 
     mc_gold = _extract_choice_label(gold_solution)
     if mc_gold is not None:

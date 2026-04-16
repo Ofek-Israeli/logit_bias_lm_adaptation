@@ -437,7 +437,6 @@ def main() -> None:
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     split = args.split or get_str(cfg, "EVAL_CF_SPLIT", "valid")
-    eval_tau = get_float(cfg, "EVAL_CF_TAU", 1.0)
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
     mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
@@ -449,8 +448,6 @@ def main() -> None:
     eval_cf_ffn_early_stop_patience = get_int(cfg, "EVAL_CF_FFN_EARLY_STOP_PATIENCE", 10)
     if eval_cf_ffn_batch_size < 0:
         raise ValueError(f"EVAL_CF_FFN_BATCH_SIZE must be >= 0, got {eval_cf_ffn_batch_size}")
-    if eval_tau <= 0:
-        raise ValueError(f"EVAL_CF_TAU must be > 0, got {eval_tau}")
     if eval_cf_ffn_early_stop_enable and eval_cf_ffn_early_stop_patience <= 0:
         raise ValueError(
             f"EVAL_CF_FFN_EARLY_STOP_PATIENCE must be > 0 when early stopping is enabled, "
@@ -466,7 +463,7 @@ def main() -> None:
         mode_cluster,
         mode_ffn,
     )
-    log.info("Model=%s devices=%s trust_remote=%s tau=%s", model_name, devices, trust_remote, eval_tau)
+    log.info("Model=%s devices=%s trust_remote=%s", model_name, devices, trust_remote)
 
     log.info("Loading split from %s (subset=%s)", split_yaml, split)
     problems = load_problems_from_yaml(split_yaml, split)
@@ -593,7 +590,6 @@ def main() -> None:
             "eval_checkpoint_zero": eval_checkpoint_zero,
             "model_name": model_name,
             "reward_mode": reward_mode,
-            "tau": eval_tau,
             "ffn_delta_l2_coef": eval_cf_ffn_delta_l2_coef,
             "save_generated_answers": save_generated_answers,
             "save_best_ffn": bool(mode_ffn and save_best_ffn),
@@ -665,14 +661,13 @@ def main() -> None:
         return result
 
     def _transform_bias_for_eval(vec: torch.Tensor) -> torch.Tensor:
-        tau = float(eval_tau)
         if is_triplet_series_ckpt:
             p = vec[:, 0]
             p2 = vec[:, 1]
             p3 = vec[:, 2]
-            scaled = (p / tau) + (p2 / (2.0 * tau * tau)) + (p3 / (6.0 * tau * tau * tau))
+            scaled = p + (p2 / 2.0) + (p3 / 6.0)
         else:
-            scaled = vec / tau
+            scaled = vec
         return center_delta(scaled) if mean_zero else scaled
 
     cluster_map = None

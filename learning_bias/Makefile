@@ -47,7 +47,7 @@ help:
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_q_dataset.cfg build_confirmatory_dataset  - generate dataset (outputs + correctness)"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas  - Monte Carlo closed-form bias estimation"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset  - compute deltas from persisted examples.jsonl"
-	@echo "    make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=...  - build log(z) checkpoint directly from dataset"
+	@echo "    make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=... TAU=...  - build log(z) checkpoint + [vocab,2] correct/incorrect counts + scatter PNG/CSV"
 	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
 	@echo ""
 	@echo "  Cluster builders:"
@@ -141,13 +141,18 @@ build_q_dataset: build_confirmatory_dataset
 INPUT_JSONL ?= /workspace/ofek-lm-evaluation-harness/learning_bias/7500_examples_derived.jsonl
 OUTPUT_PT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/log_estimation_from_dataset.pt
 NUM_SAMPLED_POSITIONS ?=
+TAU ?=
 
 calculate_log_z_from_dataset:
 	@if [ -z "$(strip $(NUM_SAMPLED_POSITIONS))" ]; then \
 		echo "NUM_SAMPLED_POSITIONS is required. Example: make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=8"; \
 		exit 1; \
 	fi
-	$(PYTHON) delta/log_estimation_from_dataset.py --input-jsonl "$(INPUT_JSONL)" --output-pt "$(OUTPUT_PT)" --num-sampled-positions "$(NUM_SAMPLED_POSITIONS)"
+	@if [ -z "$(strip $(TAU))" ]; then \
+		echo "TAU is required. Example: make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=8 TAU=1.0"; \
+		exit 1; \
+	fi
+	$(PYTHON) delta/log_estimation_from_dataset.py --input-jsonl "$(INPUT_JSONL)" --output-pt "$(OUTPUT_PT)" --num-sampled-positions "$(NUM_SAMPLED_POSITIONS)" --tau "$(TAU)"
 
 # ---------------------------------------------------------------------------
 # REINFORCE

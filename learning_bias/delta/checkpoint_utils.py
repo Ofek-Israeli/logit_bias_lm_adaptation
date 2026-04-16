@@ -22,6 +22,7 @@ def save_checkpoint(
     delta_logz: torch.Tensor | np.ndarray | None = None,
     z_values: torch.Tensor | np.ndarray | None = None,
     logz_values: torch.Tensor | np.ndarray | None = None,
+    correct_incorrect_counts: torch.Tensor | np.ndarray | None = None,
 ) -> Path:
     """Save a checkpoint: .pt for full state, .safetensors for delta only."""
     path = Path(path)
@@ -57,6 +58,12 @@ def save_checkpoint(
             logz_values = torch.from_numpy(logz_values)
         payload["logz"] = logz_values
         st_tensors["logz"] = logz_values.contiguous()
+
+    if correct_incorrect_counts is not None:
+        if isinstance(correct_incorrect_counts, np.ndarray):
+            correct_incorrect_counts = torch.from_numpy(correct_incorrect_counts)
+        payload["correct_incorrect_counts"] = correct_incorrect_counts
+        st_tensors["correct_incorrect_counts"] = correct_incorrect_counts.contiguous()
 
     torch.save(payload, path)
 
