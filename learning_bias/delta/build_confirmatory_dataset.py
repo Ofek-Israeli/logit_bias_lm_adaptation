@@ -9,6 +9,7 @@ import multiprocessing as mp
 import os
 import queue
 import random
+import signal
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -44,7 +45,7 @@ log = logging.getLogger(__name__)
 ONLINE_FLUSH_EVERY_ROWS = 256
 PROGRESS_LOG_EVERY_PROBLEMS = 10
 SCORER_TASK_QUEUE_MAXSIZE = 16
-SCORER_RESULT_QUEUE_MAXSIZE = 16
+SCORER_TIMEOUT_SEC = 30
 _HUMANEVAL_BENCHMARKS = {"humaneval", "humaneval_instruct", "humaneval_64"}
 
 
@@ -80,6 +81,25 @@ def _is_humaneval_problem(prob: dict) -> bool:
     return str(prob.get("benchmark", "")).lower() in _HUMANEVAL_BENCHMARKS
 
 
+def _compute_correctness_with_timeout(
+    *,
+    generated_text: str,
+    solution: str,
+    problem: dict,
+    timeout_sec: int = SCORER_TIMEOUT_SEC,
+) -> bool:
+    def _alarm_handler(_signum, _frame):
+        raise TimeoutError(f"compute_correctness timed out after {timeout_sec}s")
+
+    prev_handler = signal.signal(signal.SIGALRM, _alarm_handler)
+    signal.alarm(int(timeout_sec))
+    try:
+        return bool(compute_correctness(generated_text, solution, problem=problem))
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prev_handler)
+
+
 def _score_rows_for_problem(*, prob: dict, rows: list[dict]) -> tuple[list[dict], int, int]:
     num_correct = 0
     num_score_errors = 0
@@ -90,7 +110,11 @@ def _score_rows_for_problem(*, prob: dict, rows: list[dict]) -> tuple[list[dict]
             f"({predicted_answer_letter})" if predicted_answer_letter is not None else None
         )
         try:
-            is_correct = bool(compute_correctness(generated_text, prob["solution"], problem=prob))
+            is_correct = _compute_correctness_with_timeout(
+                generated_text=generated_text,
+                solution=prob["solution"],
+                problem=prob,
+            )
         except Exception as exc:
             log.warning(
                 "Correctness scoring failed (problem_index=%s sample_id=%s): %s",
@@ -437,7 +461,9 @@ def main() -> None:
             if scorer_workers > 0:
                 scorer_ctx = mp.get_context("spawn")
                 scorer_task_queue = scorer_ctx.Queue(maxsize=SCORER_TASK_QUEUE_MAXSIZE)
-                scorer_result_queue = scorer_ctx.Queue(maxsize=SCORER_RESULT_QUEUE_MAXSIZE)
+                # Keep result queue unbounded to avoid circular backpressure
+                # deadlocks when task and result queues can both fill.
+                scorer_result_queue = scorer_ctx.Queue()
                 for _ in range(scorer_workers):
                     p = scorer_ctx.Process(
                         target=_scorer_worker_loop,
