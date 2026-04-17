@@ -69,14 +69,6 @@ def extract_answer(generated: str) -> str:
     return normalize_final_answer(raw)
 
 
-<<<<<<< HEAD
-def compute_correctness(
-    generated: str,
-    gold_solution: str,
-    problem: dict | None = None,
-    strict_mc_final_answer_parsing: bool = True,
-) -> float:
-=======
 def _compute_humaneval_correctness_lm_eval(
     generated: str,
     gold_solution: str,
@@ -116,8 +108,12 @@ def _compute_humaneval_correctness_lm_eval(
     return float(metric_result)
 
 
-def compute_correctness(generated: str, gold_solution: str, problem: dict | None = None) -> float:
->>>>>>> b028e4524c64b955270b2c99bccab7fe3e850ea8
+def compute_correctness(
+    generated: str,
+    gold_solution: str,
+    problem: dict | None = None,
+    strict_mc_final_answer_parsing: bool = True,
+) -> float:
     """Binary correctness for Minerva-style and GPQA-style targets."""
     benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
     if benchmark in _HUMANEVAL_BENCHMARKS:
