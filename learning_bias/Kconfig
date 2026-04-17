@@ -399,6 +399,17 @@ config Q_DATASET_BATCH_SIZE
       Number of prompts processed together in one generation call for each
       worker. In multi-GPU mode, each worker uses this independently.
 
+config Q_DATASET_SCORER_WORKERS
+    int "Correctness scorer worker count (0 = auto)"
+    default 0
+    help
+      Number of CPU scorer processes used to evaluate correctness in a stage
+      decoupled from generation.
+
+      0 enables auto behavior:
+        - HumanEval benchmarks: use 1 scorer worker for stability
+        - Other benchmarks: score in main process (legacy behavior)
+
 config Q_DATASET_OUTPUT_DIR
     string "Q dataset output directory"
     default ""

@@ -17,6 +17,8 @@ GPQA_STOP_STRING = "What is the correct answer to this question:"
 GSM8K_STOP_STRING = "Question:"
 GSM8K_STOP_STRINGS = [GSM8K_STOP_STRING, "</s>", "<|im_end|>"]
 IFEVAL_STOP_STRINGS = ["</s>", "<|im_end|>"]
+HUMANEVAL_STOP_STRINGS = ["\nclass", "\ndef", "\n#", "\nif", "\nprint"]
+HUMANEVAL_INSTRUCT_STOP_STRINGS = ["```"]
 
 _FEWSHOT_SAMPLES = list_fewshot_samples()
 
@@ -45,6 +47,20 @@ def build_prompt(
         return f"Question: {problem_text}\nAnswer:"
     if problem is not None and str(problem.get("benchmark", "")).lower() == "ifeval":
         return problem_text
+    if problem is not None and str(problem.get("benchmark", "")).lower() in {"humaneval", "humaneval_64"}:
+        # Match lm-eval humaneval doc_to_text: "{{prompt}}"
+        return problem_text
+    if problem is not None and str(problem.get("benchmark", "")).lower() == "humaneval_instruct":
+        # Match lm-eval humaneval_instruct doc_to_text + gen_prefix semantics.
+        return (
+            "Write a solution to the following problem and make sure that it passes the tests:\n"
+            "```python\n"
+            f"{problem_text}\n"
+            "```\n"
+            "Here is the completed function:\n"
+            "```python\n"
+            f"{problem_text}\n"
+        )
     stripped = problem_text.lstrip()
     if stripped.startswith(GPQA_STOP_STRING) and "Choices:\n(A)" in stripped:
         if force_mc_explanation_then_answer:
@@ -62,6 +78,10 @@ def get_stop_strings_for_prompt(prompt_text: str, problem: dict | None = None) -
         return GSM8K_STOP_STRINGS
     if problem is not None and str(problem.get("benchmark", "")).lower() == "ifeval":
         return IFEVAL_STOP_STRINGS
+    if problem is not None and str(problem.get("benchmark", "")).lower() in {"humaneval", "humaneval_64"}:
+        return HUMANEVAL_STOP_STRINGS
+    if problem is not None and str(problem.get("benchmark", "")).lower() == "humaneval_instruct":
+        return HUMANEVAL_INSTRUCT_STOP_STRINGS
     if prompt_text.lstrip().startswith(GPQA_STOP_STRING):
         return [GPQA_STOP_STRING]
     return [STOP_STRING]
