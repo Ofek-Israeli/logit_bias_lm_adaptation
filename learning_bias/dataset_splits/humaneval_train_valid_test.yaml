@@ -21,7 +21,7 @@ benchmark:
 cluster:
   - test:0-130
 train:
-  - test:0-64
+  - test:0-130
 valid:
   - test:0-130
 test:

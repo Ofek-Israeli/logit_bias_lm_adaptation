@@ -7,6 +7,7 @@ import json
 import logging
 import multiprocessing as mp
 import os
+import queue
 import random
 import sys
 from datetime import datetime
@@ -39,6 +40,9 @@ log = logging.getLogger(__name__)
 
 ONLINE_FLUSH_EVERY_ROWS = 256
 PROGRESS_LOG_EVERY_PROBLEMS = 10
+SCORER_TASK_QUEUE_MAXSIZE = 16
+SCORER_RESULT_QUEUE_MAXSIZE = 16
+_HUMANEVAL_BENCHMARKS = {"humaneval", "humaneval_instruct", "humaneval_64"}
 
 
 def _normalize_output_dir(base_out: str, configured: str, run_name: str) -> Path:
@@ -67,6 +71,61 @@ def _write_rows_if_needed(fp, rows: list[dict], *, count: int, rows_since_flush:
             fp.flush()
             rows_since_flush = 0
     return count, rows_since_flush
+
+
+def _is_humaneval_problem(prob: dict) -> bool:
+    return str(prob.get("benchmark", "")).lower() in _HUMANEVAL_BENCHMARKS
+
+
+def _score_rows_for_problem(*, prob: dict, rows: list[dict]) -> tuple[list[dict], int, int]:
+    num_correct = 0
+    num_score_errors = 0
+    for row in rows:
+        generated_text = str(row.get("generated_text", ""))
+        try:
+            is_correct = bool(compute_correctness(generated_text, prob["solution"], problem=prob))
+        except Exception as exc:
+            log.warning(
+                "Correctness scoring failed (problem_index=%s sample_id=%s): %s",
+                row.get("problem_index"),
+                row.get("sample_id"),
+                exc,
+            )
+            is_correct = False
+            num_score_errors += 1
+        row["correctness"] = is_correct
+        row["correct"] = is_correct
+        if is_correct:
+            num_correct += 1
+    return rows, num_correct, num_score_errors
+
+
+def _scorer_worker_loop(*, task_queue, result_queue) -> None:
+    try:
+        while True:
+            item = task_queue.get()
+            if item is None:
+                break
+            problem_index, prob, rows = item
+            scored_rows, num_correct, num_score_errors = _score_rows_for_problem(prob=prob, rows=rows)
+            result_queue.put(("ok", int(problem_index), scored_rows, int(num_correct), int(num_score_errors)))
+    except Exception as exc:
+        result_queue.put(("error", -1, repr(exc), 0, 0))
+
+
+def _drain_scored_results_nonblocking(
+    *,
+    scorer_result_queue,
+    pending_scored: dict[int, tuple[list[dict], int, int]],
+) -> None:
+    while True:
+        try:
+            status, idx, rows, num_correct, num_score_errors = scorer_result_queue.get_nowait()
+        except queue.Empty:
+            break
+        if status != "ok":
+            raise RuntimeError(f"Scorer worker failed during build_confirmatory_dataset: {rows}")
+        pending_scored[int(idx)] = (rows, int(num_correct), int(num_score_errors))
 
 
 def _log_progress(*, completed_problems: int, total_problems: int, count_rows: int) -> None:
@@ -127,7 +186,6 @@ def _generate_rows_for_problem(
             gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
             gen_token_ids = gen_ids.detach().cpu().tolist()
             generated_text = tokenizer.decode(gen_token_ids, skip_special_tokens=True)
-            is_correct = bool(compute_correctness(generated_text, prob["solution"], problem=prob))
             out_rows.append(
                 {
                     "problem_index": int(prob.get("index", problem_index)),
@@ -140,8 +198,6 @@ def _generate_rows_for_problem(
                     "output_token_ids": gen_token_ids,
                     "generated_token_ids": gen_token_ids,
                     "generated_num_tokens": int(len(gen_token_ids)),
-                    "correctness": is_correct,
-                    "correct": is_correct,
                     "solution": prob["solution"],
                     "benchmark": prob.get("benchmark"),
                     "hf_split": prob.get("hf_split"),
@@ -254,14 +310,25 @@ def main() -> None:
 
     gen_config = _build_generation_config(max_length=max_length, temperature=temperature)
     use_worker_pool = len(devices) > 1 and all(d.startswith("cuda:") for d in devices)
+    configured_scorer_workers = get_int(cfg, "Q_DATASET_SCORER_WORKERS", 0)
+    has_humaneval = any(_is_humaneval_problem(p) for p in problems)
+    scorer_workers = configured_scorer_workers if configured_scorer_workers > 0 else (1 if has_humaneval else 0)
     if use_worker_pool:
         log.info("build_confirmatory_dataset: multi-GPU worker mode enabled (devices=%s)", devices)
     else:
         log.info("build_confirmatory_dataset: single-process mode on device=%s", device)
+    if scorer_workers > 0:
+        log.info(
+            "build_confirmatory_dataset: decoupled correctness scoring enabled (workers=%d)",
+            scorer_workers,
+        )
+    else:
+        log.info("build_confirmatory_dataset: correctness scoring in main process")
     log.info("build_confirmatory_dataset: writing outputs online to %s", outputs_path)
 
     total_rows = 0
     total_correct = 0
+    total_score_errors = 0
     rows_since_flush = 0
     outputs_fp = outputs_path.open("w", encoding="utf-8")
     try:
@@ -288,13 +355,15 @@ def main() -> None:
                     seed=seed,
                     gen_config=gen_config,
                 )
+                rows, num_correct, num_score_errors = _score_rows_for_problem(prob=prob, rows=rows)
                 total_rows, rows_since_flush = _write_rows_if_needed(
                     outputs_fp,
                     rows,
                     count=total_rows,
                     rows_since_flush=rows_since_flush,
                 )
-                total_correct += sum(1 for r in rows if r.get("correct", False))
+                total_correct += num_correct
+                total_score_errors += num_score_errors
                 _log_progress(
                     completed_problems=i + 1,
                     total_problems=len(problems),
@@ -332,30 +401,96 @@ def main() -> None:
                 len(workers),
             )
 
-            pending: dict[int, list[dict]] = {}
+            scorer_ctx = None
+            scorer_task_queue = None
+            scorer_result_queue = None
+            scorer_procs: list[mp.Process] = []
+            if scorer_workers > 0:
+                scorer_ctx = mp.get_context("spawn")
+                scorer_task_queue = scorer_ctx.Queue(maxsize=SCORER_TASK_QUEUE_MAXSIZE)
+                scorer_result_queue = scorer_ctx.Queue(maxsize=SCORER_RESULT_QUEUE_MAXSIZE)
+                for _ in range(scorer_workers):
+                    p = scorer_ctx.Process(
+                        target=_scorer_worker_loop,
+                        kwargs={
+                            "task_queue": scorer_task_queue,
+                            "result_queue": scorer_result_queue,
+                        },
+                    )
+                    p.start()
+                    scorer_procs.append(p)
+
+            pending_generated: dict[int, list[dict]] = {}
+            pending_scored: dict[int, tuple[list[dict], int, int]] = {}
+            next_idx_to_score = 0
             next_idx = 0
             completed = 0
             for _ in range(len(problems)):
                 status, idx, payload = result_queue.get()
                 if status != "ok":
                     raise RuntimeError(f"Worker failed during build_confirmatory_dataset: {payload}")
-                pending[int(idx)] = payload
+                pending_generated[int(idx)] = payload
                 completed += 1
-                while next_idx in pending:
-                    rows = pending.pop(next_idx)
+
+                while next_idx_to_score in pending_generated:
+                    rows = pending_generated.pop(next_idx_to_score)
+                    if scorer_workers > 0:
+                        scorer_task_queue.put((next_idx_to_score, problems[next_idx_to_score], rows))
+                    else:
+                        scored_rows, num_correct, num_score_errors = _score_rows_for_problem(
+                            prob=problems[next_idx_to_score],
+                            rows=rows,
+                        )
+                        pending_scored[next_idx_to_score] = (scored_rows, num_correct, num_score_errors)
+                    next_idx_to_score += 1
+
+                if scorer_workers > 0:
+                    _drain_scored_results_nonblocking(
+                        scorer_result_queue=scorer_result_queue,
+                        pending_scored=pending_scored,
+                    )
+
+                while next_idx in pending_scored:
+                    rows, num_correct, num_score_errors = pending_scored.pop(next_idx)
                     total_rows, rows_since_flush = _write_rows_if_needed(
                         outputs_fp,
                         rows,
                         count=total_rows,
                         rows_since_flush=rows_since_flush,
                     )
-                    total_correct += sum(1 for r in rows if r.get("correct", False))
+                    total_correct += num_correct
+                    total_score_errors += num_score_errors
                     next_idx += 1
                 _log_progress(
                     completed_problems=completed,
                     total_problems=len(problems),
                     count_rows=total_rows,
                 )
+
+            if scorer_workers > 0:
+                for _ in scorer_procs:
+                    scorer_task_queue.put(None)
+                while next_idx < len(problems):
+                    status, idx, rows, num_correct, num_score_errors = scorer_result_queue.get()
+                    if status != "ok":
+                        raise RuntimeError(f"Scorer worker failed during build_confirmatory_dataset: {rows}")
+                    pending_scored[int(idx)] = (rows, int(num_correct), int(num_score_errors))
+                    while next_idx in pending_scored:
+                        rows, num_correct, num_score_errors = pending_scored.pop(next_idx)
+                        total_rows, rows_since_flush = _write_rows_if_needed(
+                            outputs_fp,
+                            rows,
+                            count=total_rows,
+                            rows_since_flush=rows_since_flush,
+                        )
+                        total_correct += num_correct
+                        total_score_errors += num_score_errors
+                        next_idx += 1
+                for p in scorer_procs:
+                    p.join(timeout=5.0)
+                    if p.is_alive():
+                        p.terminate()
+
             for p in workers:
                 p.join(timeout=5.0)
                 if p.is_alive():
@@ -396,6 +531,8 @@ def main() -> None:
                 "num_rows": total_rows,
                 "num_correct": total_correct,
                 "correctness": correctness,
+                "q_dataset_scorer_workers": int(scorer_workers),
+                "num_scoring_errors": int(total_score_errors),
             },
             f,
             indent=2,
@@ -412,6 +549,8 @@ def main() -> None:
                 "num_rows": total_rows,
                 "num_correct": total_correct,
                 "correctness": correctness,
+                "q_dataset_scorer_workers": int(scorer_workers),
+                "num_scoring_errors": int(total_score_errors),
             },
             f,
             indent=2,
