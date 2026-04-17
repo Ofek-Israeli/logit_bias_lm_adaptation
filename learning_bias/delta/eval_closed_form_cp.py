@@ -22,6 +22,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
 from config_loader import (
     get_bool,
+    get_mc_force_explanation_then_answer,
+    get_mc_strict_final_answer_parsing,
     get_devices,
     get_float,
     get_int,
@@ -446,6 +448,8 @@ def main() -> None:
     eval_cf_ffn_batch_size = get_int(cfg, "EVAL_CF_FFN_BATCH_SIZE", 0)
     eval_cf_ffn_early_stop_enable = get_bool(cfg, "EVAL_CF_FFN_EARLY_STOP_ENABLE", False)
     eval_cf_ffn_early_stop_patience = get_int(cfg, "EVAL_CF_FFN_EARLY_STOP_PATIENCE", 10)
+    force_mc_explanation_then_answer = get_mc_force_explanation_then_answer(cfg)
+    strict_mc_final_answer_parsing = get_mc_strict_final_answer_parsing(cfg)
     if eval_cf_ffn_batch_size < 0:
         raise ValueError(f"EVAL_CF_FFN_BATCH_SIZE must be >= 0, got {eval_cf_ffn_batch_size}")
     if eval_cf_ffn_early_stop_enable and eval_cf_ffn_early_stop_patience <= 0:
@@ -591,6 +595,8 @@ def main() -> None:
             "model_name": model_name,
             "reward_mode": reward_mode,
             "ffn_delta_l2_coef": eval_cf_ffn_delta_l2_coef,
+            "mc_force_explanation_then_answer": force_mc_explanation_then_answer,
+            "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
             "save_generated_answers": save_generated_answers,
             "save_best_ffn": bool(mode_ffn and save_best_ffn),
             "timestamp": timestamp,
@@ -625,6 +631,8 @@ def main() -> None:
                 collect_predictions=save_generated_answers,
                 progress_label=label,
                 progress_log_every_batches=progress_every,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
         else:
             if model is None:
@@ -642,6 +650,8 @@ def main() -> None:
                 collect_predictions=save_generated_answers,
                 progress_label=label,
                 progress_log_every_batches=progress_every,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
         if save_generated_answers and "predictions" in result:
             safe_label = _label_to_filename(label)

@@ -9,13 +9,16 @@ gpqa_variants:
 # GPQA on HF currently exposes only split "train"; valid/test subsets are
 # disjoint index slices from that split.
 cluster:
-  - train:gpqa_main:0-255
+  - train:gpqa_main:0-357
 train:
-  - train:gpqa_main:0-127
+  - train:gpqa_main:0-357
 valid:
-  - train:gpqa_main:128-191
+  - train:gpqa_main:0-357
 test:
-  - train:gpqa_main:192-255
+  - train:gpqa_main:358-447
+
+
+
 
 
 
@@ -49,3 +52,26 @@ test:
 #   - train:gpqa_main:192-255
 #   - train:gpqa_extended:192-255
 #   - train:gpqa_diamond:192-255
+
+
+
+# | Hub config (`name=`) | CSV | Examples (rows − header) |
+# |----------------------|-----|---------------------------|
+# | `gpqa_main` | `gpqa_main.csv` | **448** |
+# | `gpqa_extended` | `gpqa_extended.csv` | **546** |
+# | `gpqa_diamond` | `gpqa_diamond.csv` | **198** |
+# | `gpqa_experts` | `gpqa_experts.csv` | **60** |
+
+# **Total lines across those four files:** 448 + 546 + 198 + 60 = **1252** examples (as separate Hub configs, not one flat split).
+
+# ### How it is partitioned on Hugging Face
+
+# 1. **By configuration, not by train/val/test**  
+#    You choose a subset by **`datasets.load_dataset("Idavidrein/gpqa", name="gpqa_main")`** (or `gpqa_extended`, `gpqa_diamond`, `gpqa_experts`). Each name is its own table (one CSV per config).
+
+# 2. **Splits inside each config**  
+#    The dataset is **gated** on the Hub, so unauthenticated downloads fail, but this repo’s lm-eval task YAML matches common Hub behavior: **only a `train` split** is exposed for the loaded config, and there is **no** separate `validation` / `test` split from the publisher for that config. That is why lm-eval sets `training_split: train`, `validation_split: train`, `test_split: null` for GPQA tasks.
+
+# So: **HF does not partition `gpqa_main` into train/val/test**; you get **one split (`train`) with 448 rows** for `gpqa_main`. Any train/valid/test slicing is **your own** convention on top of indices, not something the Hub defines for that config.
+
+# **Note:** The repo is gated; to see counts live you need HF access and e.g. `len(load_dataset("Idavidrein/gpqa", "gpqa_main", split="train"))` after `huggingface-cli login`. The numbers above are from the public GitHub `dataset.zip` that mirrors those CSVs.

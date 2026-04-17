@@ -18,11 +18,13 @@ from transformers import AutoTokenizer, GenerationConfig
 
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import (
+    get_confirmatory_store_explanation_only,
     get_bool,
     get_designation,
     get_devices,
     get_float,
     get_int,
+    get_mc_force_explanation_then_answer,
     get_str,
     load_config,
     require_split_yaml_path,
@@ -33,6 +35,7 @@ from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from model_load_utils import load_causal_lm
 from reward import compute_correctness
+from response_format import extract_explanation_only, extract_final_answer_letter
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -95,8 +98,14 @@ def _generate_rows_for_problem(
     generation_batch_size: int,
     seed: int,
     gen_config: GenerationConfig,
+    force_mc_explanation_then_answer: bool,
+    confirmatory_store_explanation_only: bool,
 ) -> list[dict]:
-    prompt_text = build_prompt(prob["problem"], prob)
+    prompt_text = build_prompt(
+        prob["problem"],
+        prob,
+        force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+    )
     stop_strings = get_stop_strings_for_prompt(prompt_text, prob)
     prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
 
@@ -126,8 +135,24 @@ def _generate_rows_for_problem(
             gen_ids = outputs[local_j, prompt_len:]
             gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
             gen_token_ids = gen_ids.detach().cpu().tolist()
-            generated_text = tokenizer.decode(gen_token_ids, skip_special_tokens=True)
-            is_correct = bool(compute_correctness(generated_text, prob["solution"], problem=prob))
+            generated_text_full = tokenizer.decode(gen_token_ids, skip_special_tokens=True)
+            predicted_answer_letter = extract_final_answer_letter(generated_text_full, strict=True)
+            predicted_answer_label = (
+                f"({predicted_answer_letter})" if predicted_answer_letter is not None else None
+            )
+            generated_text = (
+                extract_explanation_only(generated_text_full)
+                if confirmatory_store_explanation_only
+                else generated_text_full
+            )
+            is_correct = bool(
+                compute_correctness(
+                    generated_text_full,
+                    prob["solution"],
+                    problem=prob,
+                    strict_mc_final_answer_parsing=True,
+                )
+            )
             out_rows.append(
                 {
                     "problem_index": int(prob.get("index", problem_index)),
@@ -135,6 +160,7 @@ def _generate_rows_for_problem(
                     "sample_id": int(sample_id),
                     "prompt_text": prompt_text,
                     "generated_text": generated_text,
+                    "generated_text_full": generated_text_full,
                     # Keep both key styles so downstream tools can consume this
                     # dataset without additional conversion.
                     "output_token_ids": gen_token_ids,
@@ -142,6 +168,7 @@ def _generate_rows_for_problem(
                     "generated_num_tokens": int(len(gen_token_ids)),
                     "correctness": is_correct,
                     "correct": is_correct,
+                    "predicted_answer_label": predicted_answer_label,
                     "solution": prob["solution"],
                     "benchmark": prob.get("benchmark"),
                     "hf_split": prob.get("hf_split"),
@@ -163,6 +190,8 @@ def _worker_loop(
     generation_batch_size: int,
     seed: int,
     gen_config: GenerationConfig,
+    force_mc_explanation_then_answer: bool,
+    confirmatory_store_explanation_only: bool,
 ) -> None:
     try:
         tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
@@ -190,6 +219,8 @@ def _worker_loop(
                 generation_batch_size=generation_batch_size,
                 seed=seed,
                 gen_config=gen_config,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                confirmatory_store_explanation_only=confirmatory_store_explanation_only,
             )
             result_queue.put(("ok", int(problem_index), rows))
     except Exception as exc:
@@ -224,6 +255,8 @@ def main() -> None:
     num_epochs = get_int(cfg, "DELTA_NUM_EPOCHS", 1)
     resume_path = get_str(cfg, "DELTA_RESUME_PATH", "")
     resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "")
+    force_mc_explanation_then_answer = get_mc_force_explanation_then_answer(cfg)
+    confirmatory_store_explanation_only = get_confirmatory_store_explanation_only(cfg)
 
     if num_outputs_per_example <= 0:
         raise ValueError("DELTA_NUM_OUTPUTS_PER_EXAMPLE must be > 0")
@@ -287,6 +320,8 @@ def main() -> None:
                     generation_batch_size=generation_batch_size,
                     seed=seed,
                     gen_config=gen_config,
+                    force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                    confirmatory_store_explanation_only=confirmatory_store_explanation_only,
                 )
                 total_rows, rows_since_flush = _write_rows_if_needed(
                     outputs_fp,
@@ -318,6 +353,8 @@ def main() -> None:
                         "generation_batch_size": generation_batch_size,
                         "seed": seed,
                         "gen_config": gen_config,
+                        "force_mc_explanation_then_answer": force_mc_explanation_then_answer,
+                        "confirmatory_store_explanation_only": confirmatory_store_explanation_only,
                     },
                 )
                 p.start()
@@ -391,6 +428,8 @@ def main() -> None:
                 "delta_num_epochs": num_epochs,
                 "delta_resume_path": resume_path,
                 "q_dataset_batch_size": generation_batch_size,
+                "mc_force_explanation_then_answer": force_mc_explanation_then_answer,
+                "confirmatory_store_explanation_only": confirmatory_store_explanation_only,
                 "num_examples": total_examples,
                 "expected_num_rows": expected_rows,
                 "num_rows": total_rows,

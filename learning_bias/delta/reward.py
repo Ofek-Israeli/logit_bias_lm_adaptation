@@ -21,6 +21,7 @@ from lm_eval.tasks.minerva_math.utils import (
     normalize_final_answer,
     remove_boxed,
 )
+from response_format import extract_final_answer_letter
 
 SUPPORTED_REWARD_MODES = {"correctness", "correctness - length/max_length"}
 GSM8K_EXACT_MATCH_REGEXES_TO_IGNORE = [",", r"\$", r"(?s).*#### ", r"\.$"]
@@ -67,7 +68,12 @@ def extract_answer(generated: str) -> str:
     return normalize_final_answer(raw)
 
 
-def compute_correctness(generated: str, gold_solution: str, problem: dict | None = None) -> float:
+def compute_correctness(
+    generated: str,
+    gold_solution: str,
+    problem: dict | None = None,
+    strict_mc_final_answer_parsing: bool = True,
+) -> float:
     """Binary correctness for Minerva-style and GPQA-style targets."""
     benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
     if benchmark == "ifeval":
@@ -90,9 +96,13 @@ def compute_correctness(generated: str, gold_solution: str, problem: dict | None
     if benchmark == "gsm8k":
         return _compute_gsm8k_correctness_lm_eval(generated, gold_solution, problem=problem)
 
+    benchmark_is_gpqa = benchmark == "gpqa"
     mc_gold = _extract_choice_label(gold_solution)
     if mc_gold is not None:
-        mc_pred = _extract_choice_label(generated)
+        mc_pred = _extract_choice_label(
+            generated,
+            strict=bool(strict_mc_final_answer_parsing and benchmark_is_gpqa),
+        )
         return 1.0 if mc_pred == mc_gold else 0.0
 
     boxed = last_boxed_only_string(gold_solution)
@@ -116,6 +126,7 @@ def compute_reward(
     lambda_correctness: float = 1.0,
     lambda_length: float = 1.0,
     problem: dict | None = None,
+    strict_mc_final_answer_parsing: bool = True,
 ) -> float:
     """Compute reward under the configured mode.
 
@@ -130,7 +141,12 @@ def compute_reward(
             f"Supported: {SUPPORTED_REWARD_MODES}"
         )
 
-    c = compute_correctness(generated, gold_solution, problem=problem)
+    c = compute_correctness(
+        generated,
+        gold_solution,
+        problem=problem,
+        strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+    )
 
     if mode == "correctness":
         return lambda_correctness * c
@@ -140,11 +156,18 @@ def compute_reward(
         return lambda_correctness * c - lambda_length * (num_tokens / max_length)
 
 
-def _extract_choice_label(text: str) -> str | None:
+def _extract_choice_label(text: str, strict: bool = False) -> str | None:
     """Extract a normalized multiple-choice label from free text.
 
     Returns one of "(A)", "(B)", "(C)", "(D)" when detected.
     """
+    letter = extract_final_answer_letter(text, strict=strict)
+    if letter is not None:
+        return f"({letter})"
+
+    if strict:
+        return None
+
     # Prefer explicit "Answer: X" style if present.
     m = re.search(r"answer\s*[:\-]?\s*\(?\s*([ABCD])\s*\)?", text, flags=re.IGNORECASE)
     if m:

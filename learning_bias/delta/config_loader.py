@@ -220,6 +220,21 @@ def get_devices(cfg: dict[str, str]) -> list[str]:
     return [d.strip() for d in raw.split(",") if d.strip()]
 
 
+def get_mc_force_explanation_then_answer(cfg: dict[str, str]) -> bool:
+    """Whether MC prompts should force explanation-first then final answer."""
+    return get_bool(cfg, "MC_FORCE_EXPLANATION_THEN_ANSWER", True)
+
+
+def get_confirmatory_store_explanation_only(cfg: dict[str, str]) -> bool:
+    """Whether confirmatory dataset rows should persist explanation-only text."""
+    return get_bool(cfg, "CONFIRMATORY_STORE_EXPLANATION_ONLY", True)
+
+
+def get_mc_strict_final_answer_parsing(cfg: dict[str, str]) -> bool:
+    """Whether MC correctness should use strict final-answer parsing."""
+    return get_bool(cfg, "MC_STRICT_FINAL_ANSWER_PARSING", True)
+
+
 def get_build_logz_use_worker_pool(cfg: dict[str, str]) -> bool:
     """Whether build-logz dataset materialization should use worker parallelism.
 

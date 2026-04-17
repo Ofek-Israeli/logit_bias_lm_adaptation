@@ -10,6 +10,7 @@ from __future__ import annotations
 from lm_eval.tasks.minerva_math.utils import list_fewshot_samples
 
 from aime_harness_adapter import get_aime_stop_strings, render_aime_prompt
+from response_format import append_mc_output_instructions
 
 STOP_STRING = "Problem:"
 GPQA_STOP_STRING = "What is the correct answer to this question:"
@@ -27,7 +28,11 @@ for _s in _FEWSHOT_SAMPLES:
     )
 
 
-def build_prompt(problem_text: str, problem: dict | None = None) -> str:
+def build_prompt(
+    problem_text: str,
+    problem: dict | None = None,
+    force_mc_explanation_then_answer: bool = True,
+) -> str:
     """Build prompt for the current benchmark.
 
     Minerva: prepend 4-shot prefix.
@@ -42,6 +47,9 @@ def build_prompt(problem_text: str, problem: dict | None = None) -> str:
         return problem_text
     stripped = problem_text.lstrip()
     if stripped.startswith(GPQA_STOP_STRING) and "Choices:\n(A)" in stripped:
+        if force_mc_explanation_then_answer:
+            benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
+            return append_mc_output_instructions(problem_text, benchmark=benchmark)
         return problem_text
     return FEWSHOT_PREFIX + "Problem:\n" + problem_text + "\n\nSolution:"
 

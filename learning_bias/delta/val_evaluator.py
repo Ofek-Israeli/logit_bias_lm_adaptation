@@ -34,6 +34,8 @@ def evaluate_validation(
     collect_predictions: bool = False,
     progress_label: str = "",
     progress_log_every_batches: int = 0,
+    force_mc_explanation_then_answer: bool = True,
+    strict_mc_final_answer_parsing: bool = True,
 ) -> dict:
     """Evaluate current bias on validation problems via batched greedy generation.
 
@@ -63,7 +65,14 @@ def evaluate_validation(
     total_gen_length = 0
     predictions: list[dict] = []
 
-    prompts = [build_prompt(p["problem"], p) for p in val_problems]
+    prompts = [
+        build_prompt(
+            p["problem"],
+            p,
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+        )
+        for p in val_problems
+    ]
     stop_strings = get_stop_strings_for_prompt(prompts[0], val_problems[0]) if prompts else ["Problem:"]
     num_batches = (total + batch_size - 1) // max(batch_size, 1)
     t_start = time.perf_counter()
@@ -92,10 +101,16 @@ def evaluate_validation(
             gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
             num_tokens = gen_ids.shape[0]
 
-            c = compute_correctness(gen_text, prob["solution"], problem=prob)
+            c = compute_correctness(
+                gen_text,
+                prob["solution"],
+                problem=prob,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            )
             r = compute_reward(
                 gen_text, prob["solution"], reward_mode, max_length,
                 num_tokens, lambda_correctness, lambda_length, problem=prob,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
             correct += int(c)
             total_reward += r

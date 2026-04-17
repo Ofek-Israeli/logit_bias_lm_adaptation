@@ -133,6 +133,29 @@ config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
     default n
 
+config MC_FORCE_EXPLANATION_THEN_ANSWER
+    bool "Force MC response format: explanation first, answer second"
+    default y
+    help
+      For multiple-choice tasks (for example GPQA), append response-format
+      instructions so the model writes explanation text first and a final
+      "Answer: (X)" line last.
+
+config CONFIRMATORY_STORE_EXPLANATION_ONLY
+    bool "Store explanation-only text in confirmatory dataset rows"
+    default y
+    help
+      When building confirmatory datasets, persist only explanation text in
+      generated_text (without "Explanation:" prefix or final answer line).
+
+config MC_STRICT_FINAL_ANSWER_PARSING
+    bool "Score MC using strict final answer parsing"
+    default y
+    help
+      For MC correctness checks, extract the final answer letter only from
+      explicit answer markers (e.g., "Answer: (B)") and ignore incidental
+      letters in explanation text.
+
 config RUN_NAME
     string "Run name"
     default ""

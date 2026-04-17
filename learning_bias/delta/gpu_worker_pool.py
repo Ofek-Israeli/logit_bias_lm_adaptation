@@ -115,6 +115,12 @@ def _worker_fn(
                     collect_predictions=task.get("collect_predictions", False),
                     progress_label=task.get("progress_label", ""),
                     progress_log_every_batches=local_progress_every,
+                    force_mc_explanation_then_answer=task.get(
+                        "force_mc_explanation_then_answer", True
+                    ),
+                    strict_mc_final_answer_parsing=task.get(
+                        "strict_mc_final_answer_parsing", True
+                    ),
                 )
                 result_queue.put({"status": "ok", "metrics": metrics})
 
@@ -221,6 +227,8 @@ class GPUWorkerPool:
         collect_predictions: bool = False,
         progress_label: str = "",
         progress_log_every_batches: int = 0,
+        force_mc_explanation_then_answer: bool = True,
+        strict_mc_final_answer_parsing: bool = True,
     ) -> dict:
         """Distribute validation across workers and aggregate metrics."""
         bias_cpu = bias.detach().cpu()
@@ -258,6 +266,8 @@ class GPUWorkerPool:
                     "collect_predictions": collect_predictions,
                     "progress_label": f"{label} worker={self.devices[i]}",
                     "progress_log_every_batches": worker_progress_every,
+                    "force_mc_explanation_then_answer": force_mc_explanation_then_answer,
+                    "strict_mc_final_answer_parsing": strict_mc_final_answer_parsing,
                 })
                 active_workers += 1
 
