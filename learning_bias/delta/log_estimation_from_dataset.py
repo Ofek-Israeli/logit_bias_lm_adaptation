@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Compute exact z/logz/delta vectors from a dataset JSONL.
+"""Compute exact z/logz/delta vectors from JSONL rows or count CSV.
 
-This module reads rows with tokenized outputs (for example:
-`learning_bias/7500_examples_derived.jsonl`), applies reward=correctness,
-and computes:
+This module supports two input modes:
+
+1) JSONL rows with tokenized outputs (for example:
+   `learning_bias/7500_examples_derived.jsonl`) and correctness labels.
+2) Pre-aggregated token-level CSV with columns:
+   `token_id,n_correct,n_incorrect`.
+
+It computes:
 
   z(y)     = sum(exp(r/tau) over occurrences of y) / count(y)
   logz(y)  = log(z_filled(y)), where unseen tokens are filled with min(z_seen)
@@ -26,10 +31,8 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import numpy as np
-from transformers import AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
-from checkpoint_utils import save_checkpoint
 from z_pipeline import materialize_z_raw
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -39,14 +42,31 @@ log = logging.getLogger(__name__)
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Estimate exact z/logz/delta from dataset JSONL using reward=correctness "
-            "and save checkpoint-compatible artifact with z=exp(r/tau)."
+            "Estimate exact z/logz/delta from JSONL or pre-aggregated CSV "
+            "using reward=correctness."
         )
     )
     parser.add_argument(
+        "--input",
+        default=None,
+        help=(
+            "Path to input data. Format is auto-detected as JSONL or CSV. "
+            "CSV must have header: token_id,n_correct,n_incorrect."
+        ),
+    )
+    parser.add_argument(
         "--input-jsonl",
-        default="/workspace/ofek-lm-evaluation-harness/learning_bias/7500_examples_derived.jsonl",
-        help="Path to dataset JSONL.",
+        default=None,
+        help=(
+            "Legacy explicit JSONL path. Prefer --input for auto-detection."
+        ),
+    )
+    parser.add_argument(
+        "--input-csv",
+        default=None,
+        help=(
+            "Legacy explicit CSV path. Prefer --input for auto-detection."
+        ),
     )
     parser.add_argument(
         "--output-pt",
@@ -82,10 +102,10 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--num-sampled-positions",
         type=int,
-        required=True,
+        default=0,
         help=(
             "Number of positions to sample per trajectory row (uniform without "
-            "replacement). Must be > 0."
+            "replacement). Must be > 0 in --input-jsonl mode. Ignored in --input-csv mode."
         ),
     )
     parser.add_argument(
@@ -129,6 +149,114 @@ def _iter_jsonl(path: Path) -> Iterable[tuple[int, dict[str, Any]]]:
             if not isinstance(obj, dict):
                 raise ValueError(f"Expected object at line {line_no} in {path}")
             yield line_no, obj
+
+
+def _detect_input_mode(input_path: Path) -> str:
+    suffix = input_path.suffix.lower()
+    if suffix == ".csv":
+        return "csv"
+    if suffix in {".jsonl", ".json"}:
+        return "jsonl"
+
+    with input_path.open("r", encoding="utf-8") as f:
+        for line in f:
+            raw = line.strip().lstrip("\ufeff")
+            if not raw:
+                continue
+            if raw.startswith("{"):
+                return "jsonl"
+            if raw == "token_id,n_correct,n_incorrect":
+                return "csv"
+            break
+
+    raise ValueError(
+        f"Could not auto-detect input format for {input_path}. "
+        "Use extension .jsonl/.json or .csv, or ensure first non-empty line is "
+        "JSON object or CSV header token_id,n_correct,n_incorrect."
+    )
+
+
+def _load_counts_from_csv(
+    *,
+    input_path: Path,
+    vocab_size: int,
+    tau: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
+    if tau <= 0:
+        raise ValueError(f"--tau must be > 0, got {tau}.")
+
+    n_correct = np.zeros(vocab_size, dtype=np.int64)
+    n_incorrect = np.zeros(vocab_size, dtype=np.int64)
+    seen_tokens = set()
+
+    expected_header = ["token_id", "n_correct", "n_incorrect"]
+    with input_path.open("r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames != expected_header:
+            raise ValueError(
+                f"Invalid CSV header in {input_path}. "
+                f"Expected {expected_header}, got {reader.fieldnames}."
+            )
+
+        for line_no, row in enumerate(reader, start=2):
+            if row is None:
+                continue
+            try:
+                token_id = int(row["token_id"])
+                n_corr = int(row["n_correct"])
+                n_incorr = int(row["n_incorrect"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"Invalid CSV row at line {line_no} in {input_path}: {row}"
+                ) from exc
+
+            if token_id < 0 or token_id >= vocab_size:
+                raise ValueError(
+                    f"token_id out of range at line {line_no}: {token_id} "
+                    f"(vocab_size={vocab_size})."
+                )
+            if n_corr < 0 or n_incorr < 0:
+                raise ValueError(
+                    f"Counts must be non-negative at line {line_no}: "
+                    f"n_correct={n_corr}, n_incorrect={n_incorr}."
+                )
+            if token_id in seen_tokens:
+                raise ValueError(
+                    f"Duplicate token_id at line {line_no}: {token_id}. "
+                    "Each token_id must appear at most once."
+                )
+            seen_tokens.add(token_id)
+            n_correct[token_id] = n_corr
+            n_incorrect[token_id] = n_incorr
+
+    count_z = (n_correct + n_incorrect).astype(np.float64)
+    z_vec = np.ones(vocab_size, dtype=np.float64)
+    observed_mask = count_z > 0
+    exp_one_over_tau = float(np.exp(1.0 / tau))
+    z_vec[observed_mask] = (
+        (n_correct[observed_mask].astype(np.float64) / count_z[observed_mask])
+        * (exp_one_over_tau - 1.0)
+        + 1.0
+    )
+    sum_z = count_z * z_vec
+
+    metadata = {
+        "source_counts_csv": str(input_path),
+        "reward_definition": "correctness",
+        "rows_seen": int(len(seen_tokens)),
+        "token_events_total": int(count_z.sum()),
+        "token_events_correct": int(n_correct.sum()),
+        "token_events_incorrect": int(n_incorrect.sum()),
+        "rows_with_no_valid_tokens": 0,
+        "vocab_size": int(vocab_size),
+        "z_exp_formula": "n_correct/(n_correct+n_incorrect)*(exp(1/tau)-1)+1",
+        "tau": float(tau),
+        "pipeline_mode": "learn-deltas-from-dataset",
+        "value_domain": "delta",
+        "schema_version": "log_estimation_from_dataset_v2",
+        "count_source": "preaggregated_token_counts_csv",
+    }
+    return sum_z, count_z, n_correct, n_incorrect, metadata
 
 
 def _extract_output_token_ids(obj: dict[str, Any]) -> list[Any]:
@@ -313,7 +441,6 @@ def main() -> None:
     if float(args.tau) <= 0:
         raise ValueError(f"--tau must be > 0, got {args.tau}.")
 
-    input_path = Path(args.input_jsonl).expanduser().resolve()
     output_path = Path(args.output_pt).expanduser().resolve()
     if output_path.exists() and output_path.is_dir():
         output_path = output_path / "log_estimation_from_dataset.pt"
@@ -322,35 +449,65 @@ def main() -> None:
         output_path = output_path.with_suffix(".pt")
         log.info("Appended .pt suffix to output target: %s", output_path)
 
+    has_input = bool(args.input)
+    has_jsonl = bool(args.input_jsonl)
+    has_csv = bool(args.input_csv)
+    provided_sources = int(has_input) + int(has_jsonl) + int(has_csv)
+    if provided_sources != 1:
+        raise ValueError(
+            "Provide exactly one input source: --input (preferred), "
+            "--input-jsonl, or --input-csv."
+        )
+
+    input_source_value = args.input if has_input else (args.input_jsonl if has_jsonl else args.input_csv)
+    input_path = Path(input_source_value).expanduser().resolve()
     if not input_path.is_file():
-        raise FileNotFoundError(f"--input-jsonl not found: {input_path}")
+        raise FileNotFoundError(f"Input file not found: {input_path}")
+
+    if has_jsonl:
+        input_mode = "jsonl"
+        input_flag = "--input-jsonl"
+    elif has_csv:
+        input_mode = "csv"
+        input_flag = "--input-csv"
+    else:
+        input_mode = _detect_input_mode(input_path)
+        input_flag = f"--input(auto:{input_mode})"
 
     if args.vocab_size > 0:
         vocab_size = int(args.vocab_size)
         vocab_source = "explicit_arg"
     else:
+        from transformers import AutoTokenizer
+
         tok = AutoTokenizer.from_pretrained(args.tokenizer_name, use_fast=True)
         vocab_size = int(tok.vocab_size)
         vocab_source = args.tokenizer_name
         if vocab_size <= 0:
             raise ValueError(f"Tokenizer returned invalid vocab_size={vocab_size}")
 
-    log.info("Input JSONL: %s", input_path)
+    log.info("Input source (%s): %s", input_flag, input_path)
     log.info("Vocabulary source: %s (vocab_size=%d)", vocab_source, vocab_size)
-    log.info(
-        "Sampling config: num_sampled_positions=%d, seed=%d",
-        int(args.num_sampled_positions),
-        int(args.seed),
-    )
-
-    sum_z, count_z, n_correct, n_incorrect, metadata = _accumulate_stats(
-        input_path=input_path,
-        vocab_size=vocab_size,
-        max_rows=int(args.max_rows),
-        num_sampled_positions=int(args.num_sampled_positions),
-        seed=int(args.seed),
-        tau=float(args.tau),
-    )
+    if input_mode == "jsonl":
+        log.info(
+            "Sampling config: num_sampled_positions=%d, seed=%d",
+            int(args.num_sampled_positions),
+            int(args.seed),
+        )
+        sum_z, count_z, n_correct, n_incorrect, metadata = _accumulate_stats(
+            input_path=input_path,
+            vocab_size=vocab_size,
+            max_rows=int(args.max_rows),
+            num_sampled_positions=int(args.num_sampled_positions),
+            seed=int(args.seed),
+            tau=float(args.tau),
+        )
+    else:
+        sum_z, count_z, n_correct, n_incorrect, metadata = _load_counts_from_csv(
+            input_path=input_path,
+            vocab_size=vocab_size,
+            tau=float(args.tau),
+        )
 
     # Count consistency checks for the per-token tuple vector.
     total_ci_events = int((n_correct + n_incorrect).sum())
@@ -384,6 +541,8 @@ def main() -> None:
         float(logz_vec.max()),
         float(delta_vec.mean()),
     )
+
+    from checkpoint_utils import save_checkpoint
 
     save_checkpoint(
         output_path,
