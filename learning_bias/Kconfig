@@ -12,6 +12,9 @@ choice
 config DESIGNATION_BASELINE
     bool "baseline"
 
+config DESIGNATION_TRAIN_LORA_SPLIT
+    bool "train-lora-split"
+
 config DESIGNATION_LEARN_DELTAS
     bool "learn-deltas"
 
@@ -50,6 +53,7 @@ endchoice
 config DESIGNATION
     string "Designation string"
     default "baseline" if DESIGNATION_BASELINE
+    default "train-lora-split" if DESIGNATION_TRAIN_LORA_SPLIT
     default "learn-deltas" if DESIGNATION_LEARN_DELTAS
     default "learn-deltas-from-dataset" if DESIGNATION_LEARN_DELTAS_FROM_DATASET
     default "reinforce-deltas" if DESIGNATION_REINFORCE_DELTAS
@@ -144,6 +148,7 @@ config MC_FORCE_EXPLANATION_THEN_ANSWER
 config CONFIRMATORY_STORE_EXPLANATION_ONLY
     bool "Store explanation-only text in confirmatory dataset rows"
     default y
+    depends on DESIGNATION_BUILD_Q_DATASET
     help
       When building confirmatory datasets, persist only explanation text in
       generated_text (without "Explanation:" prefix or final answer line).
@@ -176,6 +181,91 @@ config BASELINE_SPLIT
 config BASELINE_INDICES
     string "Fallback indices when YAML unavailable"
     default "0,1,2,3,4,5,6,7,8,9"
+
+endmenu
+
+menu "train-lora-split target config"
+    depends on DESIGNATION_TRAIN_LORA_SPLIT
+
+config LORA_MAX_SEQ_LENGTH
+    int "Maximum sequence length for training"
+    default 1024
+
+config LORA_MAX_NEW_TOKENS
+    int "Max generated tokens for valid/test evaluation"
+    default 256
+
+config LORA_R
+    int "LoRA rank"
+    default 16
+
+config LORA_ALPHA
+    int "LoRA alpha"
+    default 32
+
+config LORA_DROPOUT
+    string "LoRA dropout"
+    default "0.05"
+
+config LORA_TARGET_MODULES
+    string "LoRA target modules (comma-separated)"
+    default "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"
+
+config LORA_LEARNING_RATE
+    string "Learning rate"
+    default "0.0002"
+
+config LORA_WEIGHT_DECAY
+    string "Weight decay"
+    default "0.0"
+
+config LORA_WARMUP_RATIO
+    string "Warmup ratio"
+    default "0.03"
+
+config LORA_NUM_EPOCHS
+    int "Number of training epochs"
+    default 1
+
+config LORA_PER_DEVICE_TRAIN_BATCH_SIZE
+    int "Per-device train batch size"
+    default 1
+
+config LORA_PER_DEVICE_EVAL_BATCH_SIZE
+    int "Per-device eval generation batch size"
+    default 4
+
+config LORA_GRADIENT_ACCUMULATION_STEPS
+    int "Gradient accumulation steps"
+    default 16
+
+config LORA_NUM_EVAL_CHECKPOINTS
+    int "Number of checkpoints to evaluate on valid split"
+    default 5
+
+config LORA_SAVE_TOTAL_LIMIT
+    int "Max checkpoints to keep on disk (0 = unlimited)"
+    default 0
+
+config LORA_SEED
+    int "Random seed"
+    default 42
+
+config LORA_GRADIENT_CHECKPOINTING
+    bool "Enable gradient checkpointing"
+    default y
+
+config LORA_USE_BF16
+    bool "Use bfloat16"
+    default y
+
+config LORA_USE_FP16
+    bool "Use float16"
+    default n
+
+config LORA_LOGGING_STEPS
+    int "Trainer logging interval (steps)"
+    default 10
 
 endmenu
 

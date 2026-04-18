@@ -1,0 +1,1038 @@
+#!/usr/bin/env python3
+"""Train LoRA with TRL GRPO on YAML train split; select best by valid correctness; test best."""
+
+from __future__ import annotations
+
+import json
+import inspect
+import logging
+import math
+import os
+import random
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import jsonlines
+import torch
+import torch.multiprocessing as mp
+from datasets import Dataset
+from peft import LoraConfig, TaskType, get_peft_model
+from torch import distributed as dist
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    TrainerCallback,
+)
+from trl import GRPOConfig, GRPOTrainer
+
+sys.path.insert(0, os.path.dirname(__file__))
+from checkpoint_utils import compute_checkpoint_schedule, save_metadata
+from config_loader import (
+    get_bool,
+    get_devices,
+    get_float,
+    get_int,
+    get_str,
+    load_config,
+    require_designation,
+    require_split_yaml_path,
+    verify_resume_split_yaml_matches,
+    write_config_snapshot,
+    write_split_yaml_snapshot,
+)
+from dataset_subset import load_problems_from_yaml, parse_split_yaml
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from reward import compute_correctness
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger(__name__)
+
+# GRPO algorithm defaults (not exposed as SFT-vs-GRPO toggles).
+# Keep this conservative for 8B-class models to reduce rollout/backward peak VRAM.
+GRPO_PREFERRED_NUM_GENERATIONS = 4
+GRPO_BETA = 0.0
+
+
+def _dist_enabled() -> bool:
+    return dist.is_available() and dist.is_initialized()
+
+
+def _get_rank_world() -> tuple[int, int]:
+    if _dist_enabled():
+        return dist.get_rank(), dist.get_world_size()
+    return int(os.environ.get("RANK", "0")), int(os.environ.get("WORLD_SIZE", "1"))
+
+
+def _barrier() -> None:
+    if _dist_enabled():
+        dist.barrier()
+
+
+def _set_all_seeds(seed: int) -> None:
+    random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _parse_csv_list(raw: str) -> list[str]:
+    return [item.strip() for item in str(raw).split(",") if item.strip()]
+
+
+def _load_tokenizer_cached_first(model_name: str, trust_remote: bool):
+    try:
+        tok = AutoTokenizer.from_pretrained(
+            model_name,
+            trust_remote_code=trust_remote,
+            local_files_only=True,
+        )
+        log.info("Loaded tokenizer from local cache for %s", model_name)
+        return tok
+    except Exception:
+        log.info("Tokenizer not fully cached for %s; falling back to HF Hub.", model_name)
+        return AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
+
+
+def _load_model_cached_first(
+    model_name: str,
+    trust_remote: bool,
+    torch_dtype,
+    device_map=None,
+):
+    kwargs = {
+        "trust_remote_code": trust_remote,
+        "torch_dtype": torch_dtype,
+    }
+    if device_map is not None:
+        kwargs["device_map"] = device_map
+    try:
+        model = AutoModelForCausalLM.from_pretrained(
+            model_name,
+            local_files_only=True,
+            **kwargs,
+        )
+        log.info("Loaded model from local cache for %s", model_name)
+        return model
+    except Exception:
+        log.info("Model not fully cached for %s; falling back to HF Hub.", model_name)
+        return AutoModelForCausalLM.from_pretrained(model_name, **kwargs)
+
+
+def _normalize_available_cuda_devices(configured_devices: list[str]) -> list[str]:
+    """Return configured CUDA devices that are valid in this process.
+
+    Device ordinals are interpreted in the process-local CUDA namespace
+    (respecting CUDA_VISIBLE_DEVICES), i.e. valid ordinals are 0..N-1 where
+    N == torch.cuda.device_count().
+    """
+    if not torch.cuda.is_available():
+        return []
+    n_visible = torch.cuda.device_count()
+    out: list[str] = []
+    seen: set[str] = set()
+    for dev in configured_devices:
+        if not str(dev).startswith("cuda:"):
+            continue
+        try:
+            idx = int(str(dev).split(":", 1)[1])
+        except (ValueError, IndexError):
+            continue
+        if idx < 0 or idx >= n_visible:
+            continue
+        name = f"cuda:{idx}"
+        if name not in seen:
+            out.append(name)
+            seen.add(name)
+    return out
+
+
+def _resolve_split_subsets(split_yaml_path: str) -> tuple[str, str, str]:
+    """Infer train/valid/test subset names from the split YAML."""
+    splits = parse_split_yaml(split_yaml_path)
+    available = set(splits.keys())
+
+    train_candidates = ("train", "training")
+    valid_candidates = ("valid", "val", "validation", "dev")
+    test_candidates = ("test", "testing", "eval", "evaluation")
+
+    def _pick(kind: str, candidates: tuple[str, ...]) -> str:
+        for name in candidates:
+            if name in available:
+                return name
+        raise ValueError(
+            f"Could not infer {kind} subset from SPLIT_YAML_PATH={split_yaml_path}. "
+            f"Available subsets: {sorted(available)}"
+        )
+
+    return (
+        _pick("train", train_candidates),
+        _pick("validation", valid_candidates),
+        _pick("test", test_candidates),
+    )
+
+
+def _resolve_num_generations(effective_batch: int, preferred: int = GRPO_PREFERRED_NUM_GENERATIONS) -> int:
+    """Pick G <= preferred such that TRL's divisibility constraint holds (G | effective_batch)."""
+    if effective_batch <= 0:
+        raise ValueError(f"effective_batch must be positive, got {effective_batch}")
+    upper = min(preferred, effective_batch)
+    for g in range(upper, 0, -1):
+        if effective_batch % g == 0:
+            return g
+    return 1
+
+
+def _build_grpo_train_rows(
+    tokenizer,
+    problems: list[dict],
+    max_seq_length: int,
+    force_mc_explanation_then_answer: bool,
+) -> list[dict]:
+    """One row per problem: prompt + columns forwarded to the GRPO reward."""
+    rows: list[dict] = []
+    skipped_empty = 0
+    truncated_prompts = 0
+    for problem in problems:
+        solution = str(problem.get("solution", "")).strip()
+        if not solution:
+            skipped_empty += 1
+            continue
+        prompt_raw = build_prompt(
+            problem["problem"],
+            problem,
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+        )
+        prompt_ids = tokenizer(
+            prompt_raw,
+            truncation=True,
+            max_length=max_seq_length,
+            add_special_tokens=False,
+        )["input_ids"]
+        prompt = tokenizer.decode(prompt_ids, skip_special_tokens=True)
+        if prompt != prompt_raw:
+            truncated_prompts += 1
+        rows.append(
+            {
+                "prompt": prompt,
+                "solution": solution,
+                "problem_json": json.dumps(problem, default=str),
+            }
+        )
+    if skipped_empty > 0:
+        log.warning("Skipped %d train rows with empty gold solution.", skipped_empty)
+    if truncated_prompts > 0:
+        log.warning(
+            "Truncated %d/%d training prompts to LORA_MAX_SEQ_LENGTH=%d tokens.",
+            truncated_prompts,
+            len(rows),
+            max_seq_length,
+        )
+    if not rows:
+        raise ValueError("No GRPO train rows were built from the train split.")
+    return rows
+
+
+def _make_grpo_correctness_reward(strict_mc_final_answer_parsing: bool):
+    """Reward callable for GRPOTrainer (standard prompt format, list[str] completions)."""
+
+    def reward(
+        prompts: list,
+        completions: list,
+        completion_ids: list,
+        solution: list[str],
+        problem_json: list[str],
+        **kwargs: Any,
+    ) -> list[float]:
+        _ = (prompts, completion_ids, kwargs)
+        out: list[float] = []
+        for comp, sol, pj in zip(completions, solution, problem_json, strict=True):
+            problem = json.loads(pj)
+            out.append(
+                float(
+                    compute_correctness(
+                        comp,
+                        sol,
+                        problem=problem,
+                        strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                    )
+                )
+            )
+        return out
+
+    return reward
+
+
+def _evaluate_correctness(
+    model,
+    tokenizer,
+    problems: list[dict],
+    batch_size: int,
+    max_new_tokens: int,
+    force_mc_explanation_then_answer: bool,
+    strict_mc_final_answer_parsing: bool,
+) -> dict[str, float]:
+    rank, world = _get_rank_world()
+    shard = problems[rank::max(world, 1)]
+    device = next(model.parameters()).device
+
+    orig_padding_side = tokenizer.padding_side
+    tokenizer.padding_side = "left"
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
+
+    local_correct = 0
+    local_total = 0
+    for i in range(0, len(shard), max(batch_size, 1)):
+        batch = shard[i : i + max(batch_size, 1)]
+        prompts = [
+            build_prompt(
+                p["problem"],
+                p,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            )
+            for p in batch
+        ]
+        if not prompts:
+            continue
+        stop_strings = get_stop_strings_for_prompt(prompts[0], batch[0])
+        encoded = tokenizer(
+            prompts,
+            return_tensors="pt",
+            padding=True,
+            truncation=False,
+        ).to(device)
+        with torch.no_grad():
+            out = model.generate(
+                **encoded,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                temperature=1.0,
+                pad_token_id=tokenizer.pad_token_id,
+                stop_strings=stop_strings,
+                tokenizer=tokenizer,
+            )
+
+        prompt_len = encoded["input_ids"].shape[1]
+        for row_idx, problem in enumerate(batch):
+            gen_ids = out[row_idx, prompt_len:]
+            gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
+            gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+            c = compute_correctness(
+                gen_text,
+                problem["solution"],
+                problem=problem,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            )
+            local_correct += int(c)
+            local_total += 1
+
+    tokenizer.padding_side = orig_padding_side
+
+    counts = torch.tensor([float(local_correct), float(local_total)], dtype=torch.float64, device=device)
+    if _dist_enabled():
+        dist.all_reduce(counts, op=dist.ReduceOp.SUM)
+    correct = int(counts[0].item())
+    total = int(counts[1].item())
+    return {
+        "correct": float(correct),
+        "total": float(total),
+        "correctness": (correct / total) if total > 0 else 0.0,
+    }
+
+
+def _evaluate_correctness_local(
+    model,
+    tokenizer,
+    problems: list[dict],
+    batch_size: int,
+    max_new_tokens: int,
+    force_mc_explanation_then_answer: bool,
+    strict_mc_final_answer_parsing: bool,
+) -> dict[str, float]:
+    """Evaluate correctness on a local problem shard (no distributed collectives)."""
+    device = next(model.parameters()).device
+
+    orig_padding_side = tokenizer.padding_side
+    tokenizer.padding_side = "left"
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
+
+    local_correct = 0
+    local_total = 0
+    for i in range(0, len(problems), max(batch_size, 1)):
+        batch = problems[i : i + max(batch_size, 1)]
+        prompts = [
+            build_prompt(
+                p["problem"],
+                p,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            )
+            for p in batch
+        ]
+        if not prompts:
+            continue
+        stop_strings = get_stop_strings_for_prompt(prompts[0], batch[0])
+        encoded = tokenizer(
+            prompts,
+            return_tensors="pt",
+            padding=True,
+            truncation=False,
+        ).to(device)
+        with torch.no_grad():
+            out = model.generate(
+                **encoded,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                temperature=1.0,
+                pad_token_id=tokenizer.pad_token_id,
+                stop_strings=stop_strings,
+                tokenizer=tokenizer,
+            )
+
+        prompt_len = encoded["input_ids"].shape[1]
+        for row_idx, problem in enumerate(batch):
+            gen_ids = out[row_idx, prompt_len:]
+            gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
+            gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+            c = compute_correctness(
+                gen_text,
+                problem["solution"],
+                problem=problem,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            )
+            local_correct += int(c)
+            local_total += 1
+
+    tokenizer.padding_side = orig_padding_side
+    return {
+        "correct": float(local_correct),
+        "total": float(local_total),
+        "correctness": (local_correct / local_total) if local_total > 0 else 0.0,
+    }
+
+
+def _lora_eval_worker(
+    device: str,
+    model_name: str,
+    trust_remote: bool,
+    adapter_path: str,
+    problems: list[dict],
+    batch_size: int,
+    max_new_tokens: int,
+    force_mc_explanation_then_answer: bool,
+    strict_mc_final_answer_parsing: bool,
+    dtype_name: str,
+    result_queue: mp.Queue,
+) -> None:
+    """Worker process that evaluates one shard on a specific GPU."""
+    try:
+        from peft import PeftModel
+
+        dtype_map = {
+            "bfloat16": torch.bfloat16,
+            "float16": torch.float16,
+            "float32": torch.float32,
+        }
+        torch_dtype = dtype_map.get(dtype_name, torch.float32)
+
+        tokenizer = _load_tokenizer_cached_first(model_name, trust_remote)
+        if tokenizer.pad_token_id is None:
+            tokenizer.pad_token_id = tokenizer.eos_token_id
+
+        model = _load_model_cached_first(
+            model_name=model_name,
+            trust_remote=trust_remote,
+            torch_dtype=torch_dtype,
+            device_map=device,
+        )
+        model = PeftModel.from_pretrained(model, adapter_path, is_trainable=False)
+        model.eval()
+
+        metrics = _evaluate_correctness_local(
+            model=model,
+            tokenizer=tokenizer,
+            problems=problems,
+            batch_size=batch_size,
+            max_new_tokens=max_new_tokens,
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+        )
+        result_queue.put({"status": "ok", "metrics": metrics})
+    except Exception as exc:  # pragma: no cover - surfaced to parent process
+        result_queue.put({"status": "error", "error": str(exc)})
+
+
+def _evaluate_correctness_all_gpus(
+    devices: list[str],
+    model_name: str,
+    trust_remote: bool,
+    adapter_path: str,
+    problems: list[dict],
+    batch_size: int,
+    max_new_tokens: int,
+    force_mc_explanation_then_answer: bool,
+    strict_mc_final_answer_parsing: bool,
+    torch_dtype,
+) -> dict[str, float]:
+    """Evaluate adapter checkpoint by sharding examples across all configured GPUs."""
+    if not devices:
+        raise ValueError("No devices provided for multi-GPU evaluation.")
+    ctx = mp.get_context("spawn")
+
+    dtype_name = (
+        "bfloat16"
+        if torch_dtype == torch.bfloat16
+        else "float16" if torch_dtype == torch.float16 else "float32"
+    )
+    chunks: list[list[dict]] = [[] for _ in devices]
+    for idx, problem in enumerate(problems):
+        chunks[idx % len(devices)].append(problem)
+
+    active: list[tuple[mp.Process, mp.Queue, str]] = []
+    for device, chunk in zip(devices, chunks, strict=False):
+        if not chunk:
+            continue
+        queue: mp.Queue = ctx.Queue()
+        proc = ctx.Process(
+            target=_lora_eval_worker,
+            args=(
+                device,
+                model_name,
+                trust_remote,
+                adapter_path,
+                chunk,
+                batch_size,
+                max_new_tokens,
+                force_mc_explanation_then_answer,
+                strict_mc_final_answer_parsing,
+                dtype_name,
+                queue,
+            ),
+        )
+        proc.start()
+        active.append((proc, queue, device))
+
+    total_correct = 0.0
+    total_count = 0.0
+    try:
+        for proc, queue, device in active:
+            resp = queue.get()
+            proc.join()
+            if resp.get("status") != "ok":
+                raise RuntimeError(f"Multi-GPU eval worker failed on {device}: {resp.get('error')}")
+            metrics = resp["metrics"]
+            total_correct += float(metrics["correct"])
+            total_count += float(metrics["total"])
+    finally:
+        for proc, _queue, _device in active:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join()
+
+    return {
+        "correct": float(total_correct),
+        "total": float(total_count),
+        "correctness": (total_correct / total_count) if total_count > 0 else 0.0,
+    }
+
+
+class _CheckpointEvalCallback(TrainerCallback):
+    """Schedule checkpoint saves and evaluate valid correctness on each one."""
+
+    def __init__(
+        self,
+        thresholds: list[int],
+        run_dir: Path,
+        eval_fn,
+    ) -> None:
+        self.thresholds = sorted(int(t) for t in thresholds if int(t) > 0)
+        self._next_idx = 0
+        self._seen_steps: set[int] = set()
+        self.run_dir = run_dir
+        self.eval_fn = eval_fn
+        self.best_checkpoint = ""
+        self.best_correctness = float("-inf")
+        self.valid_metrics_path = run_dir / "valid_checkpoint_metrics.jsonl"
+        self.train_log_path = run_dir / "train_log.jsonl"
+
+    def on_step_end(self, args, state, control, **kwargs):
+        while self._next_idx < len(self.thresholds) and state.global_step >= self.thresholds[self._next_idx]:
+            control.should_save = True
+            self._next_idx += 1
+        return control
+
+    def on_save(self, args, state, control, **kwargs):
+        step = int(state.global_step)
+        if step in self._seen_steps:
+            return control
+        self._seen_steps.add(step)
+
+        checkpoint_path = str(Path(args.output_dir) / f"checkpoint-{step}")
+        metrics = self.eval_fn(checkpoint_path, step)
+        if not state.is_world_process_zero:
+            return control
+
+        with jsonlines.open(str(self.valid_metrics_path), mode="a") as w:
+            w.write(metrics)
+        with jsonlines.open(str(self.train_log_path), mode="a") as w:
+            w.write(metrics)
+
+        if metrics["val_correctness"] > self.best_correctness:
+            self.best_correctness = metrics["val_correctness"]
+            self.best_checkpoint = checkpoint_path
+            log.info(
+                "New best checkpoint: %s (val_correctness=%.4f)",
+                checkpoint_path,
+                self.best_correctness,
+            )
+        return control
+
+
+def main() -> None:
+    cfg = load_config()
+    require_designation(cfg, "train-lora-split")
+    _set_all_seeds(get_int(cfg, "LORA_SEED", 42))
+
+    model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
+    trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
+    output_root = get_str(cfg, "OUTPUT_DIR", "outputs")
+    split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
+    run_name = get_str(cfg, "RUN_NAME", "").strip()
+    resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "").strip()
+
+    train_split, valid_split, test_split = _resolve_split_subsets(split_yaml)
+    max_seq_length = get_int(cfg, "LORA_MAX_SEQ_LENGTH", 1024)
+    max_new_tokens = get_int(cfg, "LORA_MAX_NEW_TOKENS", 256)
+    train_bs = get_int(cfg, "LORA_PER_DEVICE_TRAIN_BATCH_SIZE", 1)
+    eval_bs = get_int(cfg, "LORA_PER_DEVICE_EVAL_BATCH_SIZE", 4)
+    grad_accum = get_int(cfg, "LORA_GRADIENT_ACCUMULATION_STEPS", 1)
+    num_epochs = get_int(cfg, "LORA_NUM_EPOCHS", 1)
+    lr = get_float(cfg, "LORA_LEARNING_RATE", 2e-4)
+    weight_decay = get_float(cfg, "LORA_WEIGHT_DECAY", 0.0)
+    warmup_ratio = get_float(cfg, "LORA_WARMUP_RATIO", 0.03)
+    num_eval_checkpoints = get_int(cfg, "LORA_NUM_EVAL_CHECKPOINTS", 5)
+    save_total_limit = get_int(cfg, "LORA_SAVE_TOTAL_LIMIT", 0)
+    use_bf16 = get_bool(cfg, "LORA_USE_BF16", True)
+    use_fp16 = get_bool(cfg, "LORA_USE_FP16", False)
+    gradient_checkpointing = get_bool(cfg, "LORA_GRADIENT_CHECKPOINTING", True)
+    logging_steps = get_int(cfg, "LORA_LOGGING_STEPS", 10)
+    force_mc_explanation_then_answer = get_bool(cfg, "MC_FORCE_EXPLANATION_THEN_ANSWER", True)
+    strict_mc_final_answer_parsing = get_bool(cfg, "MC_STRICT_FINAL_ANSWER_PARSING", True)
+
+    lora_r = get_int(cfg, "LORA_R", 16)
+    lora_alpha = get_int(cfg, "LORA_ALPHA", 32)
+    lora_dropout = get_float(cfg, "LORA_DROPOUT", 0.05)
+    lora_target_modules = _parse_csv_list(get_str(cfg, "LORA_TARGET_MODULES", "q_proj,v_proj"))
+
+    rank, world_size = _get_rank_world()
+    is_main = rank == 0
+    device_list = get_devices(cfg)
+    eval_devices_all = _normalize_available_cuda_devices(device_list)
+    if not eval_devices_all and torch.cuda.is_available() and torch.cuda.device_count() > 0:
+        eval_devices_all = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
+    if not eval_devices_all:
+        eval_devices_all = [device_list[0]] if device_list else ["cpu"]
+
+    if resume_run_dir:
+        run_dir = Path(resume_run_dir).expanduser().resolve()
+        if not run_dir.exists():
+            raise FileNotFoundError(f"RESUME_RUN_DIR not found: {run_dir}")
+        verify_resume_split_yaml_matches(run_dir, split_yaml)
+    else:
+        timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+        resolved_name = run_name or timestamp
+        model_slug = model_name.replace("/", "_")
+        run_dir = Path(output_root) / model_slug / "train_lora_split" / resolved_name
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+    checkpoints_dir = run_dir / "checkpoints"
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+
+    if is_main:
+        write_config_snapshot(run_dir)
+        write_split_yaml_snapshot(run_dir, split_yaml)
+
+    log.info("Loading split YAML: %s", split_yaml)
+    if is_main:
+        log.info(
+            "Auto-resolved split subsets: train=%s valid=%s test=%s",
+            train_split,
+            valid_split,
+            test_split,
+        )
+    train_problems = load_problems_from_yaml(split_yaml, train_split)
+    valid_problems = load_problems_from_yaml(split_yaml, valid_split)
+    test_problems = load_problems_from_yaml(split_yaml, test_split)
+    if is_main:
+        log.info(
+            "Loaded splits train=%d valid=%d test=%d",
+            len(train_problems),
+            len(valid_problems),
+            len(test_problems),
+        )
+
+    tokenizer = _load_tokenizer_cached_first(model_name, trust_remote)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
+    tokenizer.padding_side = "right"
+
+    train_rows = _build_grpo_train_rows(
+        tokenizer=tokenizer,
+        problems=train_problems,
+        max_seq_length=max_seq_length,
+        force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+    )
+    train_dataset = Dataset.from_list(train_rows)
+
+    effective_batch = max(1, train_bs * max(world_size, 1) * max(grad_accum, 1))
+    num_generations = _resolve_num_generations(effective_batch, GRPO_PREFERRED_NUM_GENERATIONS)
+    # TRL requires generation_batch_size to be divisible by the global micro-batch
+    # size (per_device_train_batch_size * world_size). Keep it as small as possible
+    # while honoring that constraint.
+    global_micro_batch = max(train_bs * max(world_size, 1), 1)
+    generation_batch_size = global_micro_batch
+    if num_generations < GRPO_PREFERRED_NUM_GENERATIONS and is_main:
+        log.warning(
+            "Using num_generations=%d (preferred %d): effective_batch=%d must be divisible by G.",
+            num_generations,
+            GRPO_PREFERRED_NUM_GENERATIONS,
+            effective_batch,
+        )
+
+    # Approximate optimizer-step count for checkpoint schedule (matches HF/TRL dataloader length).
+    micro_batches_per_epoch = max(1, math.ceil(len(train_dataset) / max(train_bs * world_size, 1)))
+    update_steps_per_epoch = max(1, math.ceil(micro_batches_per_epoch / max(grad_accum, 1)))
+    total_update_steps = max(1, update_steps_per_epoch * max(num_epochs, 1))
+    checkpoint_thresholds = compute_checkpoint_schedule(total_update_steps, max(num_eval_checkpoints, 0))
+
+    if is_main:
+        log.info(
+            "GRPO effective_batch=%d num_generations=%d generation_batch_size=%d "
+            "total_update_steps=%d checkpoint_thresholds=%s",
+            effective_batch,
+            num_generations,
+            generation_batch_size,
+            total_update_steps,
+            checkpoint_thresholds,
+        )
+
+    dtype = torch.float32
+    if use_bf16:
+        dtype = torch.bfloat16
+    elif use_fp16:
+        dtype = torch.float16
+
+    model = _load_model_cached_first(
+        model_name=model_name,
+        trust_remote=trust_remote,
+        torch_dtype=dtype,
+    )
+    if gradient_checkpointing:
+        model.gradient_checkpointing_enable()
+        model.config.use_cache = False
+    # In non-DDP Trainer runs, training effectively occupies the first configured
+    # CUDA device (usually cuda:0), even when model params are still on CPU here.
+    configured_visible_cuda = _normalize_available_cuda_devices(device_list)
+    if configured_visible_cuda:
+        train_device = configured_visible_cuda[0]
+    elif eval_devices_all and eval_devices_all[0].startswith("cuda:"):
+        train_device = eval_devices_all[0]
+    else:
+        train_device = device_list[0] if device_list else str(next(model.parameters()).device)
+    eval_devices = [d for d in eval_devices_all if d != train_device]
+    if _dist_enabled() and world_size > 1 and is_main:
+        log.info(
+            "DDP GRPO: world_size=%d — using distributed batch (effective_batch=%d includes all ranks). "
+            "Checkpoint valid/test use this process group (no separate eval GPU pool).",
+            world_size,
+            effective_batch,
+        )
+    elif is_main:
+        log.info(
+            "Training device=%s, eval multi-GPU worker candidates=%s",
+            train_device,
+            ",".join(eval_devices) if eval_devices else "(none)",
+        )
+        if len(eval_devices_all) > 1 and eval_devices:
+            log.info(
+                "Valid/test generation uses spawn workers on %s; training stays on %s to avoid "
+                "DataParallel and VRAM contention with GRPO.",
+                ",".join(eval_devices),
+                train_device,
+            )
+
+    lora_cfg = LoraConfig(
+        r=lora_r,
+        lora_alpha=lora_alpha,
+        lora_dropout=lora_dropout,
+        target_modules=lora_target_modules,
+        bias="none",
+        task_type=TaskType.CAUSAL_LM,
+    )
+    model = get_peft_model(model, lora_cfg)
+    model.train()
+    if is_main:
+        model.print_trainable_parameters()
+
+    save_total = None if save_total_limit <= 0 else save_total_limit
+    grpo_config_kwargs: dict[str, Any] = {
+        "output_dir": str(checkpoints_dir),
+        "overwrite_output_dir": False,
+        "num_train_epochs": float(num_epochs),
+        "learning_rate": lr,
+        "weight_decay": weight_decay,
+        "warmup_ratio": warmup_ratio,
+        "per_device_train_batch_size": train_bs,
+        "gradient_accumulation_steps": grad_accum,
+        "logging_steps": max(logging_steps, 1),
+        "save_strategy": "steps",
+        "save_steps": max(total_update_steps + 1, 10_000_000),
+        "save_total_limit": save_total,
+        "report_to": [],
+        "remove_unused_columns": False,
+        "seed": get_int(cfg, "LORA_SEED", 42),
+        "data_seed": get_int(cfg, "LORA_SEED", 42),
+        "bf16": bool(use_bf16),
+        "fp16": bool(use_fp16 and not use_bf16),
+        "gradient_checkpointing": bool(gradient_checkpointing),
+        "ddp_find_unused_parameters": False,
+        "num_generations": num_generations,
+        "generation_batch_size": generation_batch_size,
+        "torch_empty_cache_steps": 1,
+        "max_completion_length": max_new_tokens,
+        "beta": GRPO_BETA,
+    }
+    supported_grpo_config = set(inspect.signature(GRPOConfig.__init__).parameters.keys())
+    filtered_grpo_config = {k: v for k, v in grpo_config_kwargs.items() if k in supported_grpo_config}
+    training_args = GRPOConfig(**filtered_grpo_config)
+    if not _dist_enabled() and torch.cuda.is_available():
+        # Avoid single-process multi-GPU DataParallel (OOM). GRPOTrainer + Accelerate
+        # would otherwise replicate across visible devices. DDP (torchrun) does not hit this path.
+        try:
+            training_args._n_gpu = 1
+        except Exception:
+            pass
+        if is_main and torch.cuda.device_count() > 1:
+            log.info(
+                "Non-DDP run with %d visible GPUs: forcing single-GPU training (no DataParallel). "
+                "For multi-GPU GRPO use: torchrun --standalone --nproc_per_node=%d ... "
+                "or set TORCHRUN_NPROC in make train-lora-split.",
+                torch.cuda.device_count(),
+                torch.cuda.device_count(),
+            )
+
+    def _eval_checkpoint(checkpoint_path: str, step: int) -> dict[str, float]:
+        model.eval()
+        if _dist_enabled():
+            metrics = _evaluate_correctness(
+                model=model,
+                tokenizer=tokenizer,
+                problems=valid_problems,
+                batch_size=eval_bs,
+                max_new_tokens=max_new_tokens,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            )
+        elif len(eval_devices) >= 1:
+            if is_main:
+                log.info(
+                    "Validation checkpoint step=%d using all GPUs: %s",
+                    step,
+                    ",".join(eval_devices),
+                )
+                metrics = _evaluate_correctness_all_gpus(
+                    devices=eval_devices,
+                    model_name=model_name,
+                    trust_remote=trust_remote,
+                    adapter_path=checkpoint_path,
+                    problems=valid_problems,
+                    batch_size=eval_bs,
+                    max_new_tokens=max_new_tokens,
+                    force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                    strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                    torch_dtype=dtype,
+                )
+            else:
+                metrics = {"correct": 0.0, "total": 0.0, "correctness": 0.0}
+        else:
+            metrics = _evaluate_correctness_local(
+                model=model,
+                tokenizer=tokenizer,
+                problems=valid_problems,
+                batch_size=eval_bs,
+                max_new_tokens=max_new_tokens,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            )
+        model.train()
+        result = {
+            "step": step,
+            "checkpoint": checkpoint_path,
+            "val_correctness": float(metrics["correctness"]),
+            "val_num_correct": int(metrics["correct"]),
+            "val_total": int(metrics["total"]),
+        }
+        if is_main:
+            log.info(
+                "Checkpoint step=%d val_correctness=%.4f (%d/%d)",
+                step,
+                result["val_correctness"],
+                result["val_num_correct"],
+                result["val_total"],
+            )
+        return result
+
+    callback = _CheckpointEvalCallback(
+        thresholds=checkpoint_thresholds,
+        run_dir=run_dir,
+        eval_fn=_eval_checkpoint,
+    )
+
+    reward_fn = _make_grpo_correctness_reward(strict_mc_final_answer_parsing)
+    trainer_kwargs = {
+        "model": model,
+        "args": training_args,
+        "train_dataset": train_dataset,
+        "processing_class": tokenizer,
+        "reward_funcs": reward_fn,
+        "callbacks": [callback],
+    }
+    supported_trainer_args = set(inspect.signature(GRPOTrainer.__init__).parameters.keys())
+    filtered_trainer_kwargs = {
+        k: v for k, v in trainer_kwargs.items() if k in supported_trainer_args
+    }
+    trainer = GRPOTrainer(**filtered_trainer_kwargs)
+
+    trainer.train()
+
+    # Ensure at least one checkpoint-like eval record exists.
+    if not callback.best_checkpoint:
+        final_step = int(trainer.state.global_step)
+        final_ckpt = str(checkpoints_dir / f"checkpoint-{final_step}")
+        if is_main:
+            trainer.save_model(final_ckpt)
+        _barrier()
+        fallback_metrics = _eval_checkpoint(final_ckpt, final_step)
+        if is_main:
+            with jsonlines.open(str(callback.valid_metrics_path), mode="a") as w:
+                w.write(fallback_metrics)
+            with jsonlines.open(str(callback.train_log_path), mode="a") as w:
+                w.write(fallback_metrics)
+        callback.best_checkpoint = final_ckpt
+        callback.best_correctness = float(fallback_metrics["val_correctness"])
+
+    best_checkpoint = callback.best_checkpoint
+    _barrier()
+
+    # Load best adapter into current PEFT model for final test eval.
+    try:
+        model.load_adapter(best_checkpoint, adapter_name="best_eval", is_trainable=False)
+        model.set_adapter("best_eval")
+    except Exception as exc:
+        if is_main:
+            log.warning(
+                "Could not switch adapter to best checkpoint %s; using current weights (%s)",
+                best_checkpoint,
+                exc,
+            )
+
+    model.eval()
+    if _dist_enabled():
+        test_metrics = _evaluate_correctness(
+            model=model,
+            tokenizer=tokenizer,
+            problems=test_problems,
+            batch_size=eval_bs,
+            max_new_tokens=max_new_tokens,
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+        )
+    elif len(eval_devices) >= 1:
+        if is_main:
+            log.info("Final test evaluation using all GPUs: %s", ",".join(eval_devices))
+            test_metrics = _evaluate_correctness_all_gpus(
+                devices=eval_devices,
+                model_name=model_name,
+                trust_remote=trust_remote,
+                adapter_path=best_checkpoint,
+                problems=test_problems,
+                batch_size=eval_bs,
+                max_new_tokens=max_new_tokens,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                torch_dtype=dtype,
+            )
+        else:
+            test_metrics = {"correct": 0.0, "total": 0.0, "correctness": 0.0}
+    else:
+        test_metrics = _evaluate_correctness_local(
+            model=model,
+            tokenizer=tokenizer,
+            problems=test_problems,
+            batch_size=eval_bs,
+            max_new_tokens=max_new_tokens,
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+        )
+
+    if is_main:
+        with open(run_dir / "best_checkpoint.txt", "w") as f:
+            f.write(best_checkpoint)
+
+        out = {
+            "best_checkpoint": best_checkpoint,
+            "best_val_correctness": callback.best_correctness,
+            "test_correctness": float(test_metrics["correctness"]),
+            "test_num_correct": int(test_metrics["correct"]),
+            "test_total": int(test_metrics["total"]),
+        }
+        with open(run_dir / "test_metrics.json", "w") as f:
+            json.dump(out, f, indent=2)
+
+        save_metadata(
+            run_dir / "metadata.json",
+            {
+                "designation": "train-lora-split",
+                "training_method": "grpo",
+                "grpo_num_generations": num_generations,
+                "grpo_generation_batch_size": generation_batch_size,
+                "grpo_max_completion_length": max_new_tokens,
+                "grpo_effective_batch": effective_batch,
+                "grpo_beta": GRPO_BETA,
+                "ddp_world_size": world_size,
+                "model_name": model_name,
+                "devices": device_list,
+                "train_split": train_split,
+                "valid_split": valid_split,
+                "test_split": test_split,
+                "split_yaml": split_yaml,
+                "train_examples": len(train_dataset),
+                "valid_examples": len(valid_problems),
+                "test_examples": len(test_problems),
+                "lora_max_seq_length": max_seq_length,
+                "num_epochs": num_epochs,
+                "per_device_train_batch_size": train_bs,
+                "per_device_eval_batch_size": eval_bs,
+                "gradient_accumulation_steps": grad_accum,
+                "checkpoint_thresholds": checkpoint_thresholds,
+                "num_eval_checkpoints": num_eval_checkpoints,
+                "best_checkpoint": best_checkpoint,
+                "best_val_correctness": callback.best_correctness,
+                "test_correctness": out["test_correctness"],
+            },
+        )
+
+        print("\n=== LoRA split (GRPO) training ===")
+        print(f"Run dir: {run_dir}")
+        print(f"Best checkpoint: {best_checkpoint}")
+        print(f"Best valid correctness: {callback.best_correctness:.4f}")
+        print(
+            "Test correctness: "
+            f"{out['test_correctness']:.4f} ({out['test_num_correct']}/{out['test_total']})"
+        )
+
+
+if __name__ == "__main__":
+    main()

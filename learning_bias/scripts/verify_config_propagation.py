@@ -12,6 +12,12 @@ from config_loader import get_str, load_config
 
 REQUIRED_BY_DESIGNATION: dict[str, list[str]] = {
     "baseline": ["MODEL_NAME_OR_PATH", "DEVICE"],
+    "train-lora-split": [
+        "MODEL_NAME_OR_PATH",
+        "DEVICE",
+        "SPLIT_YAML_PATH",
+        "LORA_NUM_EVAL_CHECKPOINTS",
+    ],
     "learn-deltas": ["MODEL_NAME_OR_PATH", "DEVICE", "DELTA_NUM_EPOCHS"],
     "reinforce-deltas": ["MODEL_NAME_OR_PATH", "DEVICE", "REINFORCE_NUM_EPOCHS"],
     "build-clusters": ["MODEL_NAME_OR_PATH", "DEVICE", "CLUSTER_K"],

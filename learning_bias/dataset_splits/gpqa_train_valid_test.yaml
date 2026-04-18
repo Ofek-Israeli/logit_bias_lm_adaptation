@@ -13,7 +13,7 @@ cluster:
 train:
   - train:gpqa_main:0-357
 valid:
-  - train:gpqa_main:0-357
+  - train:gpqa_main:358-447
 test:
   - train:gpqa_main:358-447
 

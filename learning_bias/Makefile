@@ -13,6 +13,7 @@ export LB_GPU := $(GPU)
 .PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
+        train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_exploratory_dataset build-logz-dataset \
         calculate_log_z_from_dataset \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
@@ -43,11 +44,13 @@ help:
 	@echo ""
 	@echo "  Baseline & learning:"
 	@echo "    make LB_CONFIG_FILE=configs/targets/baseline.cfg baseline  - unmodified model on configured split"
+	@echo "    make LB_CONFIG_FILE=configs/targets/train_lora_split.cfg train-lora-split  - GRPO LoRA train/eval on train/valid/test YAML splits"
+	@echo "    make TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg train-lora-split  - same via torchrun (DDP on N GPUs; align DEVICE with each rank)"
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg build_exploratory_dataset  - generate counterfactual dataset"
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_q_dataset.cfg build_confirmatory_dataset  - generate dataset (outputs + correctness)"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas  - Monte Carlo closed-form bias estimation"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset  - compute deltas from persisted examples.jsonl"
-	@echo "    make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=... TAU=...  - build log(z) checkpoint + [vocab,2] correct/incorrect counts + scatter PNG/CSV"
+	@echo "    make calculate_log_z_from_dataset INPUT=... OUTPUT_PT=... TAU=... [NUM_SAMPLED_POSITIONS=...]  - auto-detect JSONL or CSV and build log(z) checkpoint"
 	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
 	@echo ""
 	@echo "  Cluster builders:"
@@ -113,6 +116,13 @@ lm-eval-summarize:
 baseline:
 	$(PYTHON) delta/run_baseline.py
 
+train-lora-split:
+	@if [ -n "$(TORCHRUN_NPROC)" ]; then \
+		torchrun --standalone --nproc_per_node=$(TORCHRUN_NPROC) delta/train_lora_split.py; \
+	else \
+		$(PYTHON) delta/train_lora_split.py; \
+	fi
+
 # ---------------------------------------------------------------------------
 # Delta learning
 # ---------------------------------------------------------------------------
@@ -138,21 +148,25 @@ build_confirmatory_dataset:
 build-q-dataset: build_confirmatory_dataset
 
 build_q_dataset: build_confirmatory_dataset
-INPUT_JSONL ?= /workspace/ofek-lm-evaluation-harness/learning_bias/7500_examples_derived.jsonl
+INPUT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/7500_examples_derived.jsonl
 OUTPUT_PT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/log_estimation_from_dataset.pt
 NUM_SAMPLED_POSITIONS ?=
 TAU ?=
 
 calculate_log_z_from_dataset:
-	@if [ -z "$(strip $(NUM_SAMPLED_POSITIONS))" ]; then \
-		echo "NUM_SAMPLED_POSITIONS is required. Example: make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=8"; \
+	@if [ -z "$(strip $(INPUT))" ]; then \
+		echo "INPUT is required. Example: make calculate_log_z_from_dataset INPUT=/path/to/file.{jsonl,csv} OUTPUT_PT=... TAU=..."; \
 		exit 1; \
 	fi
 	@if [ -z "$(strip $(TAU))" ]; then \
-		echo "TAU is required. Example: make calculate_log_z_from_dataset INPUT_JSONL=... OUTPUT_PT=... NUM_SAMPLED_POSITIONS=8 TAU=1.0"; \
+		echo "TAU is required. Example: make calculate_log_z_from_dataset INPUT=... OUTPUT_PT=... TAU=1.0"; \
 		exit 1; \
 	fi
-	$(PYTHON) delta/log_estimation_from_dataset.py --input-jsonl "$(INPUT_JSONL)" --output-pt "$(OUTPUT_PT)" --num-sampled-positions "$(NUM_SAMPLED_POSITIONS)" --tau "$(TAU)"
+	@if [ -n "$(strip $(NUM_SAMPLED_POSITIONS))" ]; then \
+		$(PYTHON) delta/log_estimation_from_dataset.py --input "$(INPUT)" --output-pt "$(OUTPUT_PT)" --num-sampled-positions "$(NUM_SAMPLED_POSITIONS)" --tau "$(TAU)"; \
+	else \
+		$(PYTHON) delta/log_estimation_from_dataset.py --input "$(INPUT)" --output-pt "$(OUTPUT_PT)" --tau "$(TAU)"; \
+	fi
 
 # ---------------------------------------------------------------------------
 # REINFORCE
