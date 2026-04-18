@@ -85,6 +85,7 @@ config MODEL_NAME_OR_PATH
 config DEVICE
     string "Device list"
     default "cuda:0"
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
     help
       Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
       or "cpu". All designated targets parse this setting for device usage.
@@ -103,16 +104,19 @@ config TRUST_REMOTE_CODE
 config OUTPUT_DIR
     string "Output directory"
     default "outputs"
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
 
 config SPLIT_YAML_PATH
     string "Split YAML path"
     default "train_valid_test.yaml"
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
     help
       YAML file defining train/valid/test/cluster subsets.
 
 config DELTA_MAX_LENGTH
     int "Max generation length"
     default 512
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
 
 choice
     prompt "Reward mode"
@@ -140,10 +144,12 @@ config REWARD_LAMBDA_LENGTH
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
     default n
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
 
 config MC_FORCE_EXPLANATION_THEN_ANSWER
     bool "Force MC response format: explanation first, answer second"
     default y
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
     help
       For multiple-choice tasks (for example GPQA), append response-format
       instructions so the model writes explanation text first and a final
@@ -160,6 +166,7 @@ config CONFIRMATORY_STORE_EXPLANATION_ONLY
 config MC_STRICT_FINAL_ANSWER_PARSING
     bool "Score MC using strict final answer parsing"
     default y
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
     help
       For MC correctness checks, extract the final answer letter only from
       explicit answer markers (e.g., "Answer: (B)") and ignore incidental
@@ -168,10 +175,12 @@ config MC_STRICT_FINAL_ANSWER_PARSING
 config RUN_NAME
     string "Run name"
     default ""
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
 
 config RESUME_RUN_DIR
     string "Resume into existing run directory"
     default ""
+    depends on !DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
 
 endmenu
 
