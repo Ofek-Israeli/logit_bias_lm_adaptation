@@ -15,7 +15,7 @@ export LB_GPU := $(GPU)
         baseline \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_exploratory_dataset build-logz-dataset \
-        calculate_log_z_from_dataset \
+        calculate_log_z_from_dataset calculate_mu_from_confirmatory_dataset \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -51,6 +51,7 @@ help:
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas  - Monte Carlo closed-form bias estimation"
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset  - compute deltas from persisted examples.jsonl"
 	@echo "    make calculate_log_z_from_dataset INPUT=... OUTPUT_PT=... TAU=... [NUM_SAMPLED_POSITIONS=...]  - auto-detect JSONL or CSV and build log(z) checkpoint"
+	@echo "    make LB_CONFIG_FILE=configs/targets/calculate_mu_from_confirmatory_dataset.cfg calculate_mu_from_confirmatory_dataset  - compute mu(y) from confirmatory JSONL (supports multi-GPU)"
 	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
 	@echo ""
 	@echo "  Cluster builders:"
@@ -152,6 +153,13 @@ INPUT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/7500_examples_deriv
 OUTPUT_PT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/log_estimation_from_dataset.pt
 NUM_SAMPLED_POSITIONS ?=
 TAU ?=
+S ?=
+MODEL_NAME ?=
+SEED ?=
+BATCH_SIZE ?=
+MAX_ROWS ?=
+DTYPE ?=
+DEVICES ?=
 
 calculate_log_z_from_dataset:
 	@if [ -z "$(strip $(INPUT))" ]; then \
@@ -167,6 +175,31 @@ calculate_log_z_from_dataset:
 	else \
 		$(PYTHON) delta/log_estimation_from_dataset.py --input "$(INPUT)" --output-pt "$(OUTPUT_PT)" --tau "$(TAU)"; \
 	fi
+
+calculate_mu_from_confirmatory_dataset:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'INPUT_JSONL_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'NUM_SAMPLED_POSITIONS',0))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'OUTPUT_PT_PATH',''))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
+		echo "S is required and must be > 0 (or set NUM_SAMPLED_POSITIONS in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/compute_mu_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
+	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
+	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
+	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
+	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
+	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
+	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	eval $$CMD
 
 # ---------------------------------------------------------------------------
 # REINFORCE

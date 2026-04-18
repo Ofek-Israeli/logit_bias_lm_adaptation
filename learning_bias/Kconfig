@@ -30,6 +30,9 @@ config DESIGNATION_BUILD_LOGZ_DATASET
 config DESIGNATION_BUILD_Q_DATASET
     bool "build_confirmatory_dataset"
 
+config DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
+    bool "calculate_mu_from_confirmatory_dataset"
+
 config DESIGNATION_BUILD_CLUSTERS
     bool "build-clusters"
 
@@ -59,6 +62,7 @@ config DESIGNATION
     default "reinforce-deltas" if DESIGNATION_REINFORCE_DELTAS
     default "build_exploratory_dataset" if DESIGNATION_BUILD_LOGZ_DATASET
     default "build_confirmatory_dataset" if DESIGNATION_BUILD_Q_DATASET
+    default "calculate_mu_from_confirmatory_dataset" if DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
     default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
@@ -526,6 +530,49 @@ config DELTA_NUM_EPOCHS
 config DELTA_RESUME_PATH
     string "Resume state path (*_state.pt)"
     default ""
+
+endmenu
+
+menu "calculate_mu_from_confirmatory_dataset target config"
+    depends on DESIGNATION_CALCULATE_MU_FROM_CONFIRMATORY_DATASET
+
+config INPUT_JSONL_PATH
+    string "Input confirmatory JSONL path"
+    default ""
+    help
+      Absolute or relative path to confirmatory dataset JSONL rows.
+
+config NUM_SAMPLED_POSITIONS
+    int "Sampled positions per trajectory (s)"
+    default 1
+    range 1 2147483647
+
+config OUTPUT_PT_PATH
+    string "Output mu tensor path (.pt)"
+    default ""
+
+config DEVICES
+    string "Device list override for mu target"
+    default ""
+    help
+      Optional comma-separated device list override for this target only.
+      Example: "cuda:0,cuda:1,cuda:2,cuda:3". If empty, DEVICE is used.
+
+config MU_BATCH_SIZE
+    int "Per-worker batch size"
+    default 8
+
+config MU_SEED
+    int "Random seed"
+    default 42
+
+config MU_MAX_ROWS
+    int "Optional row cap (0 = all)"
+    default 0
+
+config MU_DTYPE
+    string "Model compute dtype (float16|bfloat16|float32)"
+    default "float16"
 
 endmenu
 
