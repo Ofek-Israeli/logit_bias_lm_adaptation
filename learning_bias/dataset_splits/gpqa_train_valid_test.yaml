@@ -13,7 +13,70 @@ cluster:
 train:
   - train:gpqa_main:0-357
 valid:
-  - train:gpqa_main:358-447
+  - train:gpqa_main:54
+  - train:gpqa_main:198
+  - train:gpqa_main:348
+  - train:gpqa_main:330
+  - train:gpqa_main:291
+  - train:gpqa_main:222
+  - train:gpqa_main:62
+  - train:gpqa_main:22
+  - train:gpqa_main:189
+  - train:gpqa_main:265
+  - train:gpqa_main:70
+  - train:gpqa_main:315
+  - train:gpqa_main:324
+  - train:gpqa_main:270
+  - train:gpqa_main:64
+  - train:gpqa_main:130
+  - train:gpqa_main:126
+  - train:gpqa_main:95
+  - train:gpqa_main:63
+  - train:gpqa_main:170
+  - train:gpqa_main:108
+  - train:gpqa_main:71
+  - train:gpqa_main:58
+  - train:gpqa_main:17
+  - train:gpqa_main:75
+  - train:gpqa_main:217
+  - train:gpqa_main:225
+  - train:gpqa_main:104
+  - train:gpqa_main:173
+  - train:gpqa_main:328
+  - train:gpqa_main:314
+  - train:gpqa_main:268
+  - train:gpqa_main:264
+  - train:gpqa_main:113
+  - train:gpqa_main:86
+  - train:gpqa_main:303
+  - train:gpqa_main:154
+  - train:gpqa_main:322
+  - train:gpqa_main:162
+  - train:gpqa_main:142
+  - train:gpqa_main:140
+  - train:gpqa_main:224
+  - train:gpqa_main:301
+  - train:gpqa_main:25
+  - train:gpqa_main:302
+  - train:gpqa_main:211
+  - train:gpqa_main:336
+  - train:gpqa_main:247
+  - train:gpqa_main:4
+  - train:gpqa_main:41
+  - train:gpqa_main:235
+  - train:gpqa_main:39
+  - train:gpqa_main:182
+  - train:gpqa_main:335
+  - train:gpqa_main:208
+  - train:gpqa_main:117
+  - train:gpqa_main:45
+  - train:gpqa_main:332
+  - train:gpqa_main:281
+  - train:gpqa_main:147
+  - train:gpqa_main:66
+  - train:gpqa_main:141
+  - train:gpqa_main:16
+  - train:gpqa_main:263
 test:
   - train:gpqa_main:358-447
 

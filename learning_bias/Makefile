@@ -15,7 +15,7 @@ export LB_GPU := $(GPU)
         baseline \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_exploratory_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_mu_from_confirmatory_dataset \
+        calculate_log_z_from_dataset calculate_mu_from_confirmatory_dataset transform_mu_with_tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -52,6 +52,7 @@ help:
 	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset  - compute deltas from persisted examples.jsonl"
 	@echo "    make calculate_log_z_from_dataset INPUT=... OUTPUT_PT=... TAU=... [NUM_SAMPLED_POSITIONS=...]  - auto-detect JSONL or CSV and build log(z) checkpoint"
 	@echo "    make LB_CONFIG_FILE=configs/targets/calculate_mu_from_confirmatory_dataset.cfg calculate_mu_from_confirmatory_dataset  - compute mu(y) from confirmatory JSONL (supports multi-GPU)"
+	@echo "    make transform_mu_with_tau INPUT=... TAU=... [OUTPUT_PT=...]  - exact componentwise tau transform for .pt vector"
 	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
 	@echo ""
 	@echo "  Cluster builders:"
@@ -59,7 +60,7 @@ help:
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_vocab_clusters.cfg build-vocab-embedding-clusters  - vocab embedding KMeans"
 	@echo ""
 	@echo "  Checkpoint evaluation:"
-	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp  - one checkpoint (Q/log(z), raw/cluster/ffn)"
+	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp [CHECKPOINT=/path/to/checkpoint_or_vector.pt] [SPLIT=valid]  - one checkpoint (Q/log(z), raw/cluster/ffn)"
 	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp_dym_ol_opt.cfg eval-closed-form-cp-dym-ol-opt  - checkpoint dir + warmstart FFN"
 	@echo "    make LB_CONFIG_FILE=configs/targets/eval_reinforce_cp.cfg eval-reinforce-cp  - multiple checkpoints + online plots"
 	@echo "    make LB_CONFIG_FILE=configs/targets/test.cfg test  - best checkpoint on test split"
@@ -201,6 +202,32 @@ calculate_mu_from_confirmatory_dataset:
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
 	eval $$CMD
 
+transform_mu_with_tau:
+	@INPUT_ARG="$${INPUT:-}"; \
+	TAU_ARG="$${TAU:-}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required. Example: make transform_mu_with_tau INPUT=/path/to/input.pt TAU=1.0 [OUTPUT_PT=/path/to/output.pt]"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$TAU_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TAU is required. Example: make transform_mu_with_tau INPUT=/path/to/input.pt TAU=1.0"; \
+		exit 1; \
+	fi; \
+	$(PYTHON) -c "tau=float('$$TAU_ARG'); import sys; sys.exit(0 if tau > 0 else 1)" || { \
+		echo "TAU must be > 0, got '$$TAU_ARG'."; \
+		exit 1; \
+	}; \
+	INPUT_DIR="$${INPUT_ARG%/*}"; \
+	INPUT_FILE="$${INPUT_ARG##*/}"; \
+	INPUT_STEM="$${INPUT_FILE%.pt}"; \
+	if [ "$$INPUT_DIR" = "$$INPUT_ARG" ]; then INPUT_DIR="."; fi; \
+	if [ -n "$${OUTPUT_PT:-}" ]; then \
+		OUTPUT_ARG="$$OUTPUT_PT"; \
+	else \
+		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_tau_"$$TAU_ARG"_transformed.pt; \
+	fi; \
+	$(PYTHON) delta/transform_mu_with_tau.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --output-pt "$$OUTPUT_ARG"
+
 # ---------------------------------------------------------------------------
 # REINFORCE
 # ---------------------------------------------------------------------------
@@ -223,7 +250,10 @@ build-vocab-embedding-clusters:
 # ---------------------------------------------------------------------------
 
 eval-closed-form-cp:
-	$(PYTHON) delta/eval_closed_form_cp.py
+	@CMD="$(PYTHON) delta/eval_closed_form_cp.py"; \
+	if [ -n "$(strip $(CHECKPOINT))" ]; then CMD="$$CMD --checkpoint \"$(CHECKPOINT)\""; fi; \
+	if [ -n "$(strip $(SPLIT))" ]; then CMD="$$CMD --split \"$(SPLIT)\""; fi; \
+	eval $$CMD
 
 eval-closed-form-cp-dym-ol-opt:
 	$(PYTHON) delta/eval_closed_form_cp_dym_ol_opt.py

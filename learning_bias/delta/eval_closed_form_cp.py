@@ -140,6 +140,27 @@ def _resolve_heads(ckpt: dict, want_q: bool, want_logz: bool) -> tuple[dict[str,
     return out, is_triplet_series
 
 
+def _resolve_heads_from_vector(vector_obj, want_q: bool, want_logz: bool) -> dict[str, torch.Tensor]:
+    """Resolve head vectors from a raw 1D tensor checkpoint.
+
+    For raw vectors there is no metadata to disambiguate semantics, so exactly one
+    requested head must be enabled in config.
+    """
+    vec = _to_tensor(vector_obj).flatten()
+    if vec.ndim != 1:
+        raise ValueError(f"Raw vector checkpoint must be 1D after flattening, got {tuple(vec.shape)}")
+    if want_q and want_logz:
+        raise ValueError(
+            "Raw vector checkpoint is ambiguous for both heads enabled. "
+            "Set exactly one of EVAL_CF_HEAD_Q / EVAL_CF_HEAD_LOGZ."
+        )
+    if want_q:
+        return {"q": vec}
+    if want_logz:
+        return {"logz": vec}
+    raise ValueError("Enable at least one head: EVAL_CF_HEAD_Q or EVAL_CF_HEAD_LOGZ")
+
+
 def _resolve_ffn_checkpoint_heads(
     ckpt: dict,
     cfg: dict[str, str],
@@ -474,31 +495,37 @@ def main() -> None:
     log.info("Loaded %d validation problems", len(problems))
 
     ckpt = torch.load(str(cp), map_location="cpu", weights_only=False)
-    if not isinstance(ckpt, dict):
-        raise ValueError("Only dict-style .pt checkpoints are supported")
     is_triplet_series_ckpt = False
-    if "delta" in ckpt:
-        head_vectors, is_triplet_series_ckpt = _resolve_heads(ckpt, want_q, want_logz)
-        log.info("Resolved delta checkpoint heads: %s", sorted(head_vectors.keys()))
-        if is_triplet_series_ckpt:
-            log.info("Detected triplet series checkpoint format: %s", TRIPLET_BIAS_SERIES_FORMAT)
-    elif "model_state" in ckpt and "ffn_config" in ckpt:
-        head_vectors = _resolve_ffn_checkpoint_heads(
-            ckpt,
-            cfg,
-            model_name=model_name,
-            trust_remote=trust_remote,
-            want_q=want_q,
-            want_logz=want_logz,
-        )
-        log.info("Resolved FFN checkpoint head(s): %s", sorted(head_vectors.keys()))
+    if isinstance(ckpt, dict):
+        if "delta" in ckpt:
+            head_vectors, is_triplet_series_ckpt = _resolve_heads(ckpt, want_q, want_logz)
+            log.info("Resolved delta checkpoint heads: %s", sorted(head_vectors.keys()))
+            if is_triplet_series_ckpt:
+                log.info("Detected triplet series checkpoint format: %s", TRIPLET_BIAS_SERIES_FORMAT)
+        elif "model_state" in ckpt and "ffn_config" in ckpt:
+            head_vectors = _resolve_ffn_checkpoint_heads(
+                ckpt,
+                cfg,
+                model_name=model_name,
+                trust_remote=trust_remote,
+                want_q=want_q,
+                want_logz=want_logz,
+            )
+            log.info("Resolved FFN checkpoint head(s): %s", sorted(head_vectors.keys()))
+        else:
+            raise ValueError(
+                "Unsupported checkpoint format. Expected either a delta checkpoint "
+                "(with 'delta') or a saved FFN checkpoint (with 'model_state' + 'ffn_config')."
+            )
+        meta = ckpt.get("metadata") if isinstance(ckpt.get("metadata"), dict) else {}
+    elif isinstance(ckpt, torch.Tensor):
+        head_vectors = _resolve_heads_from_vector(ckpt, want_q, want_logz)
+        meta = {}
+        log.info("Resolved raw vector checkpoint as head(s): %s", sorted(head_vectors.keys()))
     else:
         raise ValueError(
-            "Unsupported checkpoint format. Expected either a delta checkpoint "
-            "(with 'delta') or a saved FFN checkpoint (with 'model_state' + 'ffn_config')."
+            "Unsupported checkpoint format. Expected dict checkpoint or raw tensor vector .pt file."
         )
-
-    meta = ckpt.get("metadata") if isinstance(ckpt.get("metadata"), dict) else {}
     reward_mode = str(meta.get("reward_mode") or meta.get("reward_fn") or "").strip()
     if not reward_mode:
         reward_mode = get_reward_mode(cfg)
@@ -603,7 +630,7 @@ def main() -> None:
         },
     )
 
-    checkpoint_step = int(ckpt.get("step", 0))
+    checkpoint_step = int(ckpt.get("step", 0)) if isinstance(ckpt, dict) else 0
     entry: dict[str, object] = {
         "checkpoint": str(cp),
         "step": checkpoint_step,
@@ -777,7 +804,7 @@ def main() -> None:
     if len(initial_plot_row) > 3:
         metrics_writer.write(initial_plot_row)
         metrics_writer._fp.flush()
-        _update_plot(step=int(ckpt.get("step", 0)))
+        _update_plot(step=checkpoint_step)
         if plot_writer is not None:
             log.info("Wrote initial metrics row and refreshed plots")
         else:
@@ -981,7 +1008,7 @@ def main() -> None:
 
     metrics_writer.write(entry)
     metrics_writer.close()
-    _update_plot(step=int(ckpt.get("step", 0)))
+    _update_plot(step=checkpoint_step)
     if plot_writer is not None:
         log.info("Wrote final metrics row and refreshed plots")
     else:
