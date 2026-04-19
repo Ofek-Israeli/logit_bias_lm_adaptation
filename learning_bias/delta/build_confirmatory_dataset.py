@@ -13,6 +13,7 @@ import signal
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -58,6 +59,24 @@ def _normalize_output_dir(base_out: str, configured: str, run_name: str) -> Path
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     run_slug = run_name.strip() if run_name.strip() else stamp
     return (Path(base_out) / "q_datasets" / run_slug).resolve()
+
+
+def _resolve_output_jsonl_path(
+    *,
+    base_out: str,
+    configured_output_dir: str,
+    configured_output_jsonl_path: str,
+    run_name: str,
+) -> tuple[Path, Path]:
+    if configured_output_jsonl_path.strip():
+        p = Path(configured_output_jsonl_path)
+        if not p.is_absolute():
+            p = Path(base_out) / p
+        outputs_path = p.resolve()
+        return outputs_path.parent, outputs_path
+
+    out_dir = _normalize_output_dir(base_out, configured_output_dir, run_name)
+    return out_dir, out_dir / "outputs.jsonl"
 
 
 def _build_generation_config(max_length: int, temperature: float) -> GenerationConfig:
@@ -174,6 +193,50 @@ def _log_progress(*, completed_problems: int, total_problems: int, count_rows: i
         )
 
 
+def _collect_existing_problem_samples(outputs_path: Path) -> tuple[dict[int, set[int]], int]:
+    present: dict[int, set[int]] = {}
+    total_rows = 0
+    with outputs_path.open("r", encoding="utf-8") as f:
+        for line_no, line in enumerate(f, start=1):
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid JSON in existing dataset at line {line_no}: {outputs_path}") from exc
+            if not isinstance(obj, dict):
+                raise ValueError(f"Expected JSON object in existing dataset at line {line_no}: {outputs_path}")
+            if "problem_index" not in obj or "sample_id" not in obj:
+                raise ValueError(
+                    f"Existing dataset row must contain problem_index and sample_id at line {line_no}: {outputs_path}"
+                )
+            problem_index = int(obj["problem_index"])
+            sample_id = int(obj["sample_id"])
+            present.setdefault(problem_index, set()).add(sample_id)
+            total_rows += 1
+    return present, total_rows
+
+
+def _build_generation_tasks(
+    *,
+    problems: list[dict],
+    num_outputs_per_example: int,
+    present_problem_to_samples: dict[int, set[int]],
+) -> tuple[list[tuple[int, dict, list[int]]], int]:
+    expected_sample_ids = set(range(num_outputs_per_example))
+    tasks: list[tuple[int, dict, list[int]]] = []
+    total_missing_rows = 0
+    for dataset_position, prob in enumerate(problems):
+        problem_index = int(prob.get("index", dataset_position))
+        present = present_problem_to_samples.get(problem_index, set())
+        missing = sorted(expected_sample_ids - present)
+        if missing:
+            tasks.append((dataset_position, prob, missing))
+            total_missing_rows += len(missing)
+    return tasks, total_missing_rows
+
+
 def _generate_rows_for_problem(
     *,
     problem_index: int,
@@ -187,6 +250,7 @@ def _generate_rows_for_problem(
     gen_config: GenerationConfig,
     force_mc_explanation_then_answer: bool,
     confirmatory_store_explanation_only: bool,
+    sample_ids_to_generate: list[int] | None = None,
 ) -> list[dict]:
     prompt_text = build_prompt(
         prob["problem"],
@@ -196,12 +260,19 @@ def _generate_rows_for_problem(
     stop_strings = get_stop_strings_for_prompt(prompt_text, prob)
     prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
 
+    requested_sample_ids = (
+        sorted(set(int(x) for x in sample_ids_to_generate))
+        if sample_ids_to_generate is not None
+        else list(range(num_outputs_per_example))
+    )
+
     out_rows: list[dict] = []
-    for start in range(0, num_outputs_per_example, generation_batch_size):
-        this_batch = min(generation_batch_size, num_outputs_per_example - start)
+    for start_idx in range(0, len(requested_sample_ids), generation_batch_size):
+        batch_sample_ids = requested_sample_ids[start_idx : start_idx + generation_batch_size]
+        this_batch = len(batch_sample_ids)
         input_ids = prompt_ids.repeat(this_batch, 1)
         attention_mask = torch.ones_like(input_ids)
-        batch_seed = int(seed * 1_000_003 + problem_index * 97_409 + start)
+        batch_seed = int(seed * 1_000_003 + problem_index * 97_409 + int(batch_sample_ids[0]))
         # Keep per-batch sampling deterministic without relying on the
         # `generator` kwarg, which is not accepted in some transformers versions.
         torch.manual_seed(batch_seed)
@@ -218,7 +289,7 @@ def _generate_rows_for_problem(
             )
         prompt_len = input_ids.shape[1]
         for local_j in range(this_batch):
-            sample_id = start + local_j
+            sample_id = int(batch_sample_ids[local_j])
             gen_ids = outputs[local_j, prompt_len:]
             gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
             gen_token_ids = gen_ids.detach().cpu().tolist()
@@ -231,6 +302,7 @@ def _generate_rows_for_problem(
             out_rows.append(
                 {
                     "problem_index": int(prob.get("index", problem_index)),
+                    "example_idx": int(prob.get("index", problem_index)),
                     "dataset_position": int(problem_index),
                     "sample_id": int(sample_id),
                     "prompt_text": prompt_text,
@@ -280,7 +352,7 @@ def _worker_loop(
             item = task_queue.get()
             if item is None:
                 break
-            problem_index, prob = item
+            task_idx, problem_index, prob, sample_ids_to_generate = item
             rows = _generate_rows_for_problem(
                 problem_index=int(problem_index),
                 prob=prob,
@@ -293,8 +365,9 @@ def _worker_loop(
                 gen_config=gen_config,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                 confirmatory_store_explanation_only=confirmatory_store_explanation_only,
+                sample_ids_to_generate=sample_ids_to_generate,
             )
-            result_queue.put(("ok", int(problem_index), rows))
+            result_queue.put(("ok", int(task_idx), rows))
     except Exception as exc:
         result_queue.put(("error", -1, repr(exc)))
 
@@ -321,6 +394,7 @@ def main() -> None:
     temperature = get_float(cfg, "TEMPERATURE", 1.0)
     generation_batch_size = get_int(cfg, "Q_DATASET_BATCH_SIZE", 8)
     q_dataset_output_dir = get_str(cfg, "Q_DATASET_OUTPUT_DIR", "")
+    q_dataset_output_jsonl_path = get_str(cfg, "Q_DATASET_OUTPUT_JSONL_PATH", "")
     allow_overwrite = get_bool(cfg, "Q_DATASET_OVERWRITE", False)
     allow_resume = get_bool(cfg, "Q_DATASET_RESUME", True)
     seed = get_int(cfg, "DELTA_SEED", 42)
@@ -335,19 +409,30 @@ def main() -> None:
     if generation_batch_size <= 0:
         raise ValueError("Q_DATASET_BATCH_SIZE must be > 0")
 
-    out_dir = _normalize_output_dir(output_dir, q_dataset_output_dir, run_name)
-    outputs_path = out_dir / "outputs.jsonl"
-    if outputs_path.exists() and not allow_overwrite:
-        if allow_resume:
-            log.info("Q dataset exists and resume is enabled; reusing existing dataset: %s", out_dir)
-            print(str(out_dir))
-            return
-        raise FileExistsError(
-            f"Q dataset already exists at {outputs_path}. Enable Q_DATASET_OVERWRITE or Q_DATASET_RESUME."
-        )
-    if allow_overwrite and out_dir.exists():
-        for p in out_dir.glob("*"):
-            p.unlink()
+    out_dir, outputs_path = _resolve_output_jsonl_path(
+        base_out=output_dir,
+        configured_output_dir=q_dataset_output_dir,
+        configured_output_jsonl_path=q_dataset_output_jsonl_path,
+        run_name=run_name,
+    )
+    existing_problem_to_samples: dict[int, set[int]] = {}
+    existing_rows = 0
+    if outputs_path.exists():
+        if allow_overwrite:
+            outputs_path.unlink()
+        elif allow_resume:
+            existing_problem_to_samples, existing_rows = _collect_existing_problem_samples(outputs_path)
+            log.info(
+                "build_confirmatory_dataset: found existing JSONL (%d rows, %d problem groups) at %s",
+                existing_rows,
+                len(existing_problem_to_samples),
+                outputs_path,
+            )
+        else:
+            raise FileExistsError(
+                f"Q dataset already exists at {outputs_path}. Enable Q_DATASET_OVERWRITE or Q_DATASET_RESUME."
+            )
+
     out_dir.mkdir(parents=True, exist_ok=True)
 
     random.seed(seed)
@@ -356,6 +441,15 @@ def main() -> None:
 
     problems = load_problems_from_yaml(split_yaml, "train")
     log.info("Loaded %d train problems for build_confirmatory_dataset", len(problems))
+    generation_tasks, missing_rows_before = _build_generation_tasks(
+        problems=problems,
+        num_outputs_per_example=num_outputs_per_example,
+        present_problem_to_samples=existing_problem_to_samples,
+    )
+    if not generation_tasks:
+        log.info("build_confirmatory_dataset: no missing rows; dataset already complete.")
+        print(str(out_dir))
+        return
 
     gen_config = _build_generation_config(max_length=max_length, temperature=temperature)
     use_worker_pool = len(devices) > 1 and all(d.startswith("cuda:") for d in devices)
@@ -375,11 +469,12 @@ def main() -> None:
         log.info("build_confirmatory_dataset: correctness scoring in main process")
     log.info("build_confirmatory_dataset: writing outputs online to %s", outputs_path)
 
-    total_rows = 0
+    total_rows = int(existing_rows)
+    rows_written_this_run = 0
     total_correct = 0
     total_score_errors = 0
     rows_since_flush = 0
-    outputs_fp = outputs_path.open("w", encoding="utf-8")
+    outputs_fp = outputs_path.open("a", encoding="utf-8")
     try:
         if not use_worker_pool:
             tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
@@ -392,7 +487,7 @@ def main() -> None:
                 device_map=device,
             )
             model.eval()
-            for i, prob in enumerate(problems):
+            for completed_idx, (i, prob, sample_ids_to_generate) in enumerate(generation_tasks, start=1):
                 rows = _generate_rows_for_problem(
                     problem_index=i,
                     prob=prob,
@@ -405,8 +500,10 @@ def main() -> None:
                     gen_config=gen_config,
                     force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                     confirmatory_store_explanation_only=confirmatory_store_explanation_only,
+                    sample_ids_to_generate=sample_ids_to_generate,
                 )
                 rows, num_correct, num_score_errors = _score_rows_for_problem(prob=prob, rows=rows)
+                rows_written_this_run += len(rows)
                 total_rows, rows_since_flush = _write_rows_if_needed(
                     outputs_fp,
                     rows,
@@ -416,8 +513,8 @@ def main() -> None:
                 total_correct += num_correct
                 total_score_errors += num_score_errors
                 _log_progress(
-                    completed_problems=i + 1,
-                    total_problems=len(problems),
+                    completed_problems=completed_idx,
+                    total_problems=len(generation_tasks),
                     count_rows=total_rows,
                 )
         else:
@@ -444,13 +541,13 @@ def main() -> None:
                 )
                 p.start()
                 workers.append(p)
-            for i, prob in enumerate(problems):
-                task_queue.put((i, prob))
+            for task_idx, (i, prob, sample_ids_to_generate) in enumerate(generation_tasks):
+                task_queue.put((task_idx, i, prob, sample_ids_to_generate))
             for _ in workers:
                 task_queue.put(None)
             log.info(
                 "build_confirmatory_dataset: dispatched %d problems to %d workers",
-                len(problems),
+                len(generation_tasks),
                 len(workers),
             )
 
@@ -480,7 +577,7 @@ def main() -> None:
             next_idx_to_score = 0
             next_idx = 0
             completed = 0
-            for _ in range(len(problems)):
+            for _ in range(len(generation_tasks)):
                 status, idx, payload = result_queue.get()
                 if status != "ok":
                     raise RuntimeError(f"Worker failed during build_confirmatory_dataset: {payload}")
@@ -490,10 +587,10 @@ def main() -> None:
                 while next_idx_to_score in pending_generated:
                     rows = pending_generated.pop(next_idx_to_score)
                     if scorer_workers > 0:
-                        scorer_task_queue.put((next_idx_to_score, problems[next_idx_to_score], rows))
+                        scorer_task_queue.put((next_idx_to_score, generation_tasks[next_idx_to_score][1], rows))
                     else:
                         scored_rows, num_correct, num_score_errors = _score_rows_for_problem(
-                            prob=problems[next_idx_to_score],
+                            prob=generation_tasks[next_idx_to_score][1],
                             rows=rows,
                         )
                         pending_scored[next_idx_to_score] = (scored_rows, num_correct, num_score_errors)
@@ -507,6 +604,7 @@ def main() -> None:
 
                 while next_idx in pending_scored:
                     rows, num_correct, num_score_errors = pending_scored.pop(next_idx)
+                    rows_written_this_run += len(rows)
                     total_rows, rows_since_flush = _write_rows_if_needed(
                         outputs_fp,
                         rows,
@@ -518,20 +616,21 @@ def main() -> None:
                     next_idx += 1
                 _log_progress(
                     completed_problems=completed,
-                    total_problems=len(problems),
+                    total_problems=len(generation_tasks),
                     count_rows=total_rows,
                 )
 
             if scorer_workers > 0:
                 for _ in scorer_procs:
                     scorer_task_queue.put(None)
-                while next_idx < len(problems):
+                while next_idx < len(generation_tasks):
                     status, idx, rows, num_correct, num_score_errors = scorer_result_queue.get()
                     if status != "ok":
                         raise RuntimeError(f"Scorer worker failed during build_confirmatory_dataset: {rows}")
                     pending_scored[int(idx)] = (rows, int(num_correct), int(num_score_errors))
                     while next_idx in pending_scored:
                         rows, num_correct, num_score_errors = pending_scored.pop(next_idx)
+                        rows_written_this_run += len(rows)
                         total_rows, rows_since_flush = _write_rows_if_needed(
                             outputs_fp,
                             rows,
@@ -556,11 +655,11 @@ def main() -> None:
 
     total_examples = len(problems)
     expected_rows = total_examples * num_outputs_per_example
-    if total_rows != expected_rows:
+    if total_rows < expected_rows:
         raise RuntimeError(
             "build_confirmatory_dataset row-count invariant failed: "
-            f"expected {expected_rows} rows ({total_examples} * {num_outputs_per_example}) "
-            f"but wrote {total_rows}."
+            f"expected at least {expected_rows} rows ({total_examples} * {num_outputs_per_example}) "
+            f"but found {total_rows}."
         )
     correctness = float(total_correct / max(total_rows, 1))
 
@@ -576,6 +675,9 @@ def main() -> None:
                 "resume_run_dir": resume_run_dir,
                 "max_length": max_length,
                 "num_outputs_per_example": num_outputs_per_example,
+                "rows_missing_before_resume": int(missing_rows_before),
+                "rows_existing_before_resume": int(existing_rows),
+                "rows_written_this_run": int(rows_written_this_run),
                 "temperature": temperature,
                 "seed": seed,
                 "delta_num_epochs": num_epochs,

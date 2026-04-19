@@ -18,10 +18,11 @@ benchmark:
   - gsm8k
 
 cluster:
-  - train:0-5977
+  - train:0-7472
+  
 train:
-  - train:0-5977
+  - train:0-7472
 valid:
-  - train:5978-6725
+
 test:
   - test:0-1318

@@ -1,123 +1,6 @@
-benchmark:
-  - gpqa
-gpqa_variants:
-  - gpqa_main
-
-# Entry format:
-#   <hf_split>:<variant>:<index>
-#   <hf_split>:<variant>:<start>-<end>
-# GPQA on HF currently exposes only split "train"; valid/test subsets are
-# disjoint index slices from that split.
-cluster:
-  - train:gpqa_main:0-357
-train:
-  - train:gpqa_main:0-357
-valid:
-  - train:gpqa_main:54
-  - train:gpqa_main:198
-  - train:gpqa_main:348
-  - train:gpqa_main:330
-  - train:gpqa_main:291
-  - train:gpqa_main:222
-  - train:gpqa_main:62
-  - train:gpqa_main:22
-  - train:gpqa_main:189
-  - train:gpqa_main:265
-  - train:gpqa_main:70
-  - train:gpqa_main:315
-  - train:gpqa_main:324
-  - train:gpqa_main:270
-  - train:gpqa_main:64
-  - train:gpqa_main:130
-  - train:gpqa_main:126
-  - train:gpqa_main:95
-  - train:gpqa_main:63
-  - train:gpqa_main:170
-  - train:gpqa_main:108
-  - train:gpqa_main:71
-  - train:gpqa_main:58
-  - train:gpqa_main:17
-  - train:gpqa_main:75
-  - train:gpqa_main:217
-  - train:gpqa_main:225
-  - train:gpqa_main:104
-  - train:gpqa_main:173
-  - train:gpqa_main:328
-  - train:gpqa_main:314
-  - train:gpqa_main:268
-  - train:gpqa_main:264
-  - train:gpqa_main:113
-  - train:gpqa_main:86
-  - train:gpqa_main:303
-  - train:gpqa_main:154
-  - train:gpqa_main:322
-  - train:gpqa_main:162
-  - train:gpqa_main:142
-  - train:gpqa_main:140
-  - train:gpqa_main:224
-  - train:gpqa_main:301
-  - train:gpqa_main:25
-  - train:gpqa_main:302
-  - train:gpqa_main:211
-  - train:gpqa_main:336
-  - train:gpqa_main:247
-  - train:gpqa_main:4
-  - train:gpqa_main:41
-  - train:gpqa_main:235
-  - train:gpqa_main:39
-  - train:gpqa_main:182
-  - train:gpqa_main:335
-  - train:gpqa_main:208
-  - train:gpqa_main:117
-  - train:gpqa_main:45
-  - train:gpqa_main:332
-  - train:gpqa_main:281
-  - train:gpqa_main:147
-  - train:gpqa_main:66
-  - train:gpqa_main:141
-  - train:gpqa_main:16
-  - train:gpqa_main:263
-test:
-  - train:gpqa_main:358-447
-
-
-
-
-
-
-
-
-#   benchmark:
-#   - gpqa
-# gpqa_variants:
-#   - gpqa_main
-#   - gpqa_extended
-#   - gpqa_diamond
-
-# # Entry format:
-# #   <hf_split>:<variant>:<index>
-# #   <hf_split>:<variant>:<start>-<end>
-# # GPQA on HF currently exposes only split "train"; valid/test subsets are
-# # disjoint index slices from that split.
-# cluster:
-#   - train:gpqa_main:0-255
-#   - train:gpqa_extended:0-255
-#   - train:gpqa_diamond:0-255
-# train:
-#   - train:gpqa_main:0-127
-#   - train:gpqa_extended:0-127
-#   - train:gpqa_diamond:0-127
-# valid:
-#   - train:gpqa_main:128-191
-#   - train:gpqa_extended:128-191
-#   - train:gpqa_diamond:128-191
-# test:
-#   - train:gpqa_main:192-255
-#   - train:gpqa_extended:192-255
-#   - train:gpqa_diamond:192-255
-
-
-
+# Random 90/10 split of gpqa_main indices 0..447 (448 examples).
+# RNG: Python random.shuffle(seed=42). Train: 403 (~90.0%), Test: 45 (~10.0%).
+#
 # | Hub config (`name=`) | CSV | Examples (rows − header) |
 # |----------------------|-----|---------------------------|
 # | `gpqa_main` | `gpqa_main.csv` | **448** |
@@ -125,16 +8,97 @@ test:
 # | `gpqa_diamond` | `gpqa_diamond.csv` | **198** |
 # | `gpqa_experts` | `gpqa_experts.csv` | **60** |
 
-# **Total lines across those four files:** 448 + 546 + 198 + 60 = **1252** examples (as separate Hub configs, not one flat split).
 
-# ### How it is partitioned on Hugging Face
+benchmark:
+  - gpqa
+gpqa_variants:
+  - gpqa_main
 
-# 1. **By configuration, not by train/val/test**  
-#    You choose a subset by **`datasets.load_dataset("Idavidrein/gpqa", name="gpqa_main")`** (or `gpqa_extended`, `gpqa_diamond`, `gpqa_experts`). Each name is its own table (one CSV per config).
+cluster:
 
-# 2. **Splits inside each config**  
-#    The dataset is **gated** on the Hub, so unauthenticated downloads fail, but this repo’s lm-eval task YAML matches common Hub behavior: **only a `train` split** is exposed for the loaded config, and there is **no** separate `validation` / `test` split from the publisher for that config. That is why lm-eval sets `training_split: train`, `validation_split: train`, `test_split: null` for GPQA tasks.
+train:
+  - train:gpqa_main:0-2
+  - train:gpqa_main:4-11
+  - train:gpqa_main:14
+  - train:gpqa_main:17-43
+  - train:gpqa_main:45-46
+  - train:gpqa_main:48-51
+  - train:gpqa_main:53-56
+  - train:gpqa_main:58-70
+  - train:gpqa_main:72-78
+  - train:gpqa_main:80
+  - train:gpqa_main:82-100
+  - train:gpqa_main:102-109
+  - train:gpqa_main:113
+  - train:gpqa_main:115-118
+  - train:gpqa_main:120-124
+  - train:gpqa_main:126-139
+  - train:gpqa_main:141
+  - train:gpqa_main:143-173
+  - train:gpqa_main:175-213
+  - train:gpqa_main:215
+  - train:gpqa_main:217-228
+  - train:gpqa_main:230-257
+  - train:gpqa_main:259-278
+  - train:gpqa_main:280-286
+  - train:gpqa_main:288-300
+  - train:gpqa_main:303-307
+  - train:gpqa_main:309-326
+  - train:gpqa_main:328-331
+  - train:gpqa_main:333-345
+  - train:gpqa_main:347-356
+  - train:gpqa_main:358
+  - train:gpqa_main:360-365
+  - train:gpqa_main:367-376
+  - train:gpqa_main:378
+  - train:gpqa_main:380-387
+  - train:gpqa_main:389
+  - train:gpqa_main:391-412
+  - train:gpqa_main:414-431
+  - train:gpqa_main:433-434
+  - train:gpqa_main:436-443
+  - train:gpqa_main:445-447
 
-# So: **HF does not partition `gpqa_main` into train/val/test**; you get **one split (`train`) with 448 rows** for `gpqa_main`. Any train/valid/test slicing is **your own** convention on top of indices, not something the Hub defines for that config.
+valid:
 
-# **Note:** The repo is gated; to see counts live you need HF access and e.g. `len(load_dataset("Idavidrein/gpqa", "gpqa_main", split="train"))` after `huggingface-cli login`. The numbers above are from the public GitHub `dataset.zip` that mirrors those CSVs.
+test:
+  - train:gpqa_main:3
+  - train:gpqa_main:12-13
+  - train:gpqa_main:15-16
+  - train:gpqa_main:44
+  - train:gpqa_main:47
+  - train:gpqa_main:52
+  - train:gpqa_main:57
+  - train:gpqa_main:71
+  - train:gpqa_main:79
+  - train:gpqa_main:81
+  - train:gpqa_main:101
+  - train:gpqa_main:110-112
+  - train:gpqa_main:114
+  - train:gpqa_main:119
+  - train:gpqa_main:125
+  - train:gpqa_main:140
+  - train:gpqa_main:142
+  - train:gpqa_main:174
+  - train:gpqa_main:214
+  - train:gpqa_main:216
+  - train:gpqa_main:229
+  - train:gpqa_main:258
+  - train:gpqa_main:279
+  - train:gpqa_main:287
+  - train:gpqa_main:301-302
+  - train:gpqa_main:308
+  - train:gpqa_main:327
+  - train:gpqa_main:332
+  - train:gpqa_main:346
+  - train:gpqa_main:357
+  - train:gpqa_main:359
+  - train:gpqa_main:366
+  - train:gpqa_main:377
+  - train:gpqa_main:379
+  - train:gpqa_main:388
+  - train:gpqa_main:390
+  - train:gpqa_main:413
+  - train:gpqa_main:432
+  - train:gpqa_main:435
+  - train:gpqa_main:444

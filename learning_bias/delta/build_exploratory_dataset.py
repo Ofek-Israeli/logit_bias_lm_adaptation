@@ -116,7 +116,7 @@ def _validate_candidate_count(
     if num_candidate_tok <= 0:
         raise ValueError(
             "DELTA_NUM_CANDIDATE_TOKENS must be > 0 in paper z-first mode "
-            "for build_exploratory_dataset."
+            "for build_counterfactual_dataset."
         )
     if vocab_size is not None and num_candidate_tok > vocab_size:
         raise ValueError(
@@ -482,7 +482,7 @@ def _log_progress(
     )
     if should_log:
         log.info(
-            "build_exploratory_dataset progress: problems=%d/%d rows_written=%d",
+            "build_counterfactual_dataset progress: problems=%d/%d rows_written=%d",
             completed_problems,
             total_problems,
             count_rows,
@@ -490,7 +490,7 @@ def _log_progress(
 
 
 def main() -> None:
-    """Entry point for build_exploratory_dataset artifact creation.
+    """Entry point for build_counterfactual_dataset artifact creation.
 
     Steps:
     - load and validate configuration;
@@ -501,9 +501,9 @@ def main() -> None:
     """
     cfg = load_config()
     designation = get_designation(cfg)
-    if designation not in {"build_exploratory_dataset", "build-logz-dataset", "learn-deltas"}:
+    if designation not in {"build_counterfactual_dataset", "build-logz-dataset", "learn-deltas"}:
         raise ValueError(
-            "build_exploratory_dataset.py requires designation 'build_exploratory_dataset' "
+            "build_counterfactual_dataset.py requires designation 'build_counterfactual_dataset' "
             "(or legacy 'build-logz-dataset') or 'learn-deltas' "
             "(for learn-deltas pipeline pre-step), "
             f"but config has {designation!r}."
@@ -575,10 +575,10 @@ def main() -> None:
 
     use_worker_pool = get_build_logz_use_worker_pool(cfg)
     if use_worker_pool:
-        log.info("build_exploratory_dataset: auto multi-GPU worker mode enabled (devices=%s)", devices)
+        log.info("build_counterfactual_dataset: auto multi-GPU worker mode enabled (devices=%s)", devices)
     else:
-        log.info("build_exploratory_dataset: single-process mode on device=%s", device)
-    log.info("build_exploratory_dataset: writing examples online to %s", examples_path)
+        log.info("build_counterfactual_dataset: single-process mode on device=%s", device)
+    log.info("build_counterfactual_dataset: writing examples online to %s", examples_path)
 
     mat_kwargs = _build_materialization_kwargs(
         reward_mode=reward_mode,
@@ -657,7 +657,7 @@ def main() -> None:
             for _ in workers:
                 task_queue.put(None)
             log.info(
-                "build_exploratory_dataset: dispatched %d problems to %d workers",
+                "build_counterfactual_dataset: dispatched %d problems to %d workers",
                 len(problems),
                 len(workers),
             )
@@ -668,7 +668,7 @@ def main() -> None:
             for _ in range(len(problems)):
                 status, idx, payload = result_queue.get()
                 if status != "ok":
-                    raise RuntimeError(f"Worker failed during build_exploratory_dataset: {payload}")
+                    raise RuntimeError(f"Worker failed during build_counterfactual_dataset: {payload}")
                 pending[int(idx)] = payload
                 completed += 1
                 while next_idx in pending:

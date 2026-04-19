@@ -14,8 +14,8 @@ export LB_GPU := $(GPU)
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         baseline \
         train-lora-split \
-        learn-deltas learn-deltas-from-dataset reinforce-deltas build_exploratory_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_mu_from_confirmatory_dataset transform_mu_with_tau \
+        learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset transform_iwre_with_tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -29,47 +29,85 @@ help:
 	@echo "Learning Bias - available targets:"
 	@echo ""
 	@echo "  Configuration:"
-	@echo "    make help              - show this help"
 	@echo "    make LB_CONFIG_FILE=configs/targets/<target>.cfg menuconfig  - interactive config for that target"
-	@echo "    make defconfig         - create .config from default"
-	@echo "    make olddefconfig      - apply defaults for new options"
-	@echo "    make print-config      - print current config"
-	@echo "    make verify-config     - verify config propagation"
 	@echo ""
-	@echo "  LM Eval:"
-	@echo "    make lm-eval-smoke     - quick smoke test"
-	@echo "    make lm-eval-run       - full eval run"
-	@echo "    make lm-eval-inspect-prompts  - inspect prompts"
-	@echo "    make lm-eval-summarize - summarize results"
 	@echo ""
 	@echo "  Baseline & learning:"
-	@echo "    make LB_CONFIG_FILE=configs/targets/baseline.cfg baseline  - unmodified model on configured split"
-	@echo "    make LB_CONFIG_FILE=configs/targets/train_lora_split.cfg train-lora-split  - GRPO LoRA train/eval on train/valid/test YAML splits"
-	@echo "    make TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg train-lora-split  - same via torchrun (DDP on N GPUs; align DEVICE with each rank)"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_logz_dataset.cfg build_exploratory_dataset  - generate counterfactual dataset"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_q_dataset.cfg build_confirmatory_dataset  - generate dataset (outputs + correctness)"
-	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas  - Monte Carlo closed-form bias estimation"
-	@echo "    make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset  - compute deltas from persisted examples.jsonl"
-	@echo "    make calculate_log_z_from_dataset INPUT=... OUTPUT_PT=... TAU=... [NUM_SAMPLED_POSITIONS=...]  - auto-detect JSONL or CSV and build log(z) checkpoint"
-	@echo "    make LB_CONFIG_FILE=configs/targets/calculate_mu_from_confirmatory_dataset.cfg calculate_mu_from_confirmatory_dataset  - compute mu(y) from confirmatory JSONL (supports multi-GPU)"
-	@echo "    make transform_mu_with_tau INPUT=... TAU=... [OUTPUT_PT=...]  - exact componentwise tau transform for .pt vector"
-	@echo "    make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas  - REINFORCE bias optimization"
+	@echo "    make baseline LB_CONFIG_FILE=configs/targets/baseline.cfg:"
+	@echo "        Unmodified model on configured split"
+	@echo ""
+	@echo "    make train-lora-split LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
+	@echo "        GRPO LoRA train/eval on train/valid/test YAML splits"
+	@echo ""
+	@echo "    make train-lora-split TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
+	@echo "        Same via torchrun (DDP on N GPUs; align DEVICE with each rank)"
+	@echo ""
+	@echo "    make build_counterfactual_datasetLB_CONFIG_FILE=configs/targets/build_counterfactual_dataset.cfg:"
+	@echo "        Generate counterfactual dataset"
+	@echo ""
+	@echo "    make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/build_confirmatory_dataset.cfg:"
+	@echo "        Generate dataset (outputs + correctness)"
+	@echo ""
+	@echo "    make calculate_log_z_from_dataset INPUT=... OUTPUT_PT=... TAU=... NUM_SAMPLED_POSITIONS=...:"
+	@echo "        Auto-detect JSONL or CSV and build log(z) checkpoint"	
+	@echo ""
+	@echo "    make calculate_iwre_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/calculate_iwre_from_confirmatory_dataset.cfg:"
+	@echo "        Calculate IWRE(y) from confirmatory JSONL (supports multi-GPU)"
+	@echo "        IWRE = importance-weighted reward estimator"
+	@echo "        Requires IWRE_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+#	@echo "        **Formula:**"
+#	@echo "        - Per token **y**, average over sampled positions: reward **r** times indicator that the token is **y**, divided by reference policy mass **π₀(y | prefix)**."
+#	@echo "        \`\`\`"
+#	@echo "        IWRE_hat(y) = (1/N) * sum_rows sum_{t in sampled(row)}"
+#	@echo "                      1{token_t = y} * r(row) / pi0(y | prefix_t)"
+#	@echo ""
+#	@echo "        (1/M) * sum_j sum_k sum_l"
+#	@echo "          1{ Y_{j,k,t_{j,k,l}} = y } / pi0( y | X_j, Y_{j,k,1 : t_{j,k,l}-1} ) * r(Y_{j,k})"
+#	@echo "        \`\`\`"
+	@echo ""
+	@echo "    make transform_iwre_with_tau INPUT=... TAU=... [OUTPUT_PT=...]"
+	@echo "        Exact componentwise tau transform for IWRE .pt vector"
+#	@echo "        **Transformation:** same length vector; for each component **y** (scalar entry):"
+#	@echo "        \`\`\`"
+#	@echo "        out[y] = log( 1 + (exp(1/tau) - 1) * in[y] )"
+#	@echo "        \`\`\`"
+#	@echo "        (equivalently: **log1p( (exp(1/tau)-1) * in[y] )** with domain check **1 + (...) * in[y] > 0**)"
+	@echo ""
 	@echo ""
 	@echo "  Cluster builders:"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_clusters.cfg build-answer-token-clusters  - corpus-answer token clustering"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_vocab_clusters.cfg build-vocab-embedding-clusters  - vocab embedding KMeans"
+	@echo "    make LB_CONFIG_FILE=configs/targets/build_clusters.cfg build-answer-token-clusters:"
+	@echo "        Corpus-answer token clustering"
+	@echo ""
+	@echo "    make LB_CONFIG_FILE=configs/targets/build_vocab_clusters.cfg build-vocab-embedding-clusters:"
+	@echo "        Vocab embedding KMeans"
+	@echo ""
 	@echo ""
 	@echo "  Checkpoint evaluation:"
-	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp [CHECKPOINT=/path/to/checkpoint_or_vector.pt] [SPLIT=valid]  - one checkpoint (Q/log(z), raw/cluster/ffn)"
-	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp_dym_ol_opt.cfg eval-closed-form-cp-dym-ol-opt  - checkpoint dir + warmstart FFN"
-	@echo "    make LB_CONFIG_FILE=configs/targets/eval_reinforce_cp.cfg eval-reinforce-cp  - multiple checkpoints + online plots"
-	@echo "    make LB_CONFIG_FILE=configs/targets/test.cfg test  - best checkpoint on test split"
+	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp [CHECKPOINT=/path/to/checkpoint_or_vector.pt] [SPLIT=valid]:"
+	@echo "        One checkpoint (Q/log(z), raw/cluster/ffn)"
 	@echo ""
-	@echo "  Maintenance:"
-	@echo "    make kill-gpu-processes  - kill ALL NVIDIA GPU-using processes system-wide"
-	@echo "    make kill-gpu            - alias for kill-gpu-processes"
-	@echo ""
-	@echo "  Overrides: LB_CONFIG_FILE=... or CONFIG=path/to.config  GPU=N  (e.g. make LB_CONFIG_FILE=... learn-deltas GPU=1)"
+
+
+# Deprecated targets intentionally hidden from `make help`:
+# - make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas
+# - make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset
+# - make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas
+# - make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp_dym_ol_opt.cfg eval-closed-form-cp-dym-ol-opt
+# - make LB_CONFIG_FILE=configs/targets/eval_reinforce_cp.cfg eval-reinforce-cp
+# - make LB_CONFIG_FILE=configs/targets/test.cfg test
+#	@echo "    make defconfig         - create .config from default"
+#	@echo "    make olddefconfig      - apply defaults for new options"
+#	@echo "    make print-config      - print current config"
+#	@echo "    make verify-config     - verify config propagation"
+#	@echo "    make help              - show this help"
+#	@echo "    make lm-eval-smoke     - quick smoke test"
+#	@echo "    make lm-eval-run       - full eval run"
+#	@echo "    make lm-eval-inspect-prompts  - inspect prompts"
+#	@echo "    make lm-eval-summarize - summarize results"
+#	@echo "  Maintenance:"
+#	@echo "    make kill-gpu-processes  - kill ALL NVIDIA GPU-using processes system-wide"
+#	@echo "    make kill-gpu            - alias for kill-gpu-processes"
+#	@echo ""
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -132,17 +170,17 @@ train-lora-split:
 learn-deltas:
 	@PIPELINE_MODE="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config, get_delta_logz_pipeline_mode; cfg=load_config(); print(get_delta_logz_pipeline_mode(cfg))" )"; \
 	if [ "$$PIPELINE_MODE" = "paper_z_first" ]; then \
-		$(PYTHON) delta/build_exploratory_dataset.py; \
+		$(PYTHON) delta/build_counterfactual_dataset.py; \
 	fi
 	$(PYTHON) delta/learn_deltas.py
 
 learn-deltas-from-dataset:
 	$(PYTHON) delta/learn_deltas.py
 
-build_exploratory_dataset:
-	$(PYTHON) delta/build_exploratory_dataset.py
+build_counterfactual_dataset:
+	$(PYTHON) delta/build_counterfactual_dataset.py
 
-build-logz-dataset: build_exploratory_dataset
+build-logz-dataset: build_counterfactual_dataset
 
 build_confirmatory_dataset:
 	$(PYTHON) delta/build_confirmatory_dataset.py
@@ -177,10 +215,15 @@ calculate_log_z_from_dataset:
 		$(PYTHON) delta/log_estimation_from_dataset.py --input "$(INPUT)" --output-pt "$(OUTPUT_PT)" --tau "$(TAU)"; \
 	fi
 
-calculate_mu_from_confirmatory_dataset:
+# IWRE = importance-weighted reward estimator.
+# IWRE formula:
+# \frac{1}{M} \sum_{j=1}^m \sum_{k=1}^{n_j} \sum_{\ell=1}^{m_{j, k}}
+# \frac{\mathbf{1}\left\{Y_{j, k, t_{j, k, \ell}}=y\right\}}
+# {\pi_0\left(y \mid X_j, Y_{j, k, 1: t_{j, k, \ell}-1}\right)} r\left(Y_{j, k}\right)
+calculate_iwre_from_confirmatory_dataset:
 	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'INPUT_JSONL_PATH',''))" )}"; \
 	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'NUM_SAMPLED_POSITIONS',0))" )}"; \
-	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'OUTPUT_PT_PATH',''))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'IWRE_OUTPUT_PT_PATH',''))" )}"; \
 	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
 		echo "INPUT is required (or set INPUT_JSONL_PATH in config)."; \
 		exit 1; \
@@ -190,10 +233,10 @@ calculate_mu_from_confirmatory_dataset:
 		exit 1; \
 	fi; \
 	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
-		echo "OUTPUT_PT is required (or set OUTPUT_PT_PATH in config)."; \
+		echo "OUTPUT_PT is required (or set IWRE_OUTPUT_PT_PATH in config)."; \
 		exit 1; \
 	fi; \
-	CMD="$(PYTHON) delta/compute_mu_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
+	CMD="$(PYTHON) delta/compute_iwre_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
 	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
 	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
 	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
@@ -202,15 +245,15 @@ calculate_mu_from_confirmatory_dataset:
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
 	eval $$CMD
 
-transform_mu_with_tau:
+transform_iwre_with_tau:
 	@INPUT_ARG="$${INPUT:-}"; \
 	TAU_ARG="$${TAU:-}"; \
 	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
-		echo "INPUT is required. Example: make transform_mu_with_tau INPUT=/path/to/input.pt TAU=1.0 [OUTPUT_PT=/path/to/output.pt]"; \
+		echo "INPUT is required. Example: make transform_iwre_with_tau INPUT=/path/to/input.pt TAU=1.0 [OUTPUT_PT=/path/to/output.pt]"; \
 		exit 1; \
 	fi; \
 	if [ -z "$$(echo "$$TAU_ARG" | tr -d '[:space:]')" ]; then \
-		echo "TAU is required. Example: make transform_mu_with_tau INPUT=/path/to/input.pt TAU=1.0"; \
+		echo "TAU is required. Example: make transform_iwre_with_tau INPUT=/path/to/input.pt TAU=1.0"; \
 		exit 1; \
 	fi; \
 	$(PYTHON) -c "tau=float('$$TAU_ARG'); import sys; sys.exit(0 if tau > 0 else 1)" || { \
@@ -226,7 +269,7 @@ transform_mu_with_tau:
 	else \
 		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_tau_"$$TAU_ARG"_transformed.pt; \
 	fi; \
-	$(PYTHON) delta/transform_mu_with_tau.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --output-pt "$$OUTPUT_ARG"
+	$(PYTHON) delta/transform_iwre_with_tau.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --output-pt "$$OUTPUT_ARG"
 
 # ---------------------------------------------------------------------------
 # REINFORCE
