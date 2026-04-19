@@ -1,0 +1,22 @@
+# Entry format:
+#   <hf_split>:<index>
+#   <hf_split>:<start>-<end>  (inclusive)
+#
+# Source dataset:
+#   EleutherAI/hendrycks_math
+#   train split has 7500 rows (0-7499)
+#   test split has 5000 rows (0-4999)
+#
+# Benchmark key may be either "hendrycks_math" or "minerva_math".
+
+benchmark:
+  - hendrycks_math
+
+cluster:
+  - train:0-5999
+train:
+  - train:0-5999
+valid:
+  - train:6000-6749
+test:
+  - test:0-4999

@@ -6,6 +6,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/load_kconfig.sh"
 
+if [[ -z "${LM_EVAL_TASK:-}" ]]; then
+    echo "ERROR: Could not resolve LM_EVAL_TASK." >&2
+    echo "Set CONFIG_LM_EVAL_TASK explicitly or provide benchmark in SPLIT_YAML_PATH." >&2
+    exit 1
+fi
+
 # Timestamped output directory
 MODEL_SLUG="${MODEL_NAME_OR_PATH//\//_}"
 TIMESTAMP="$(date +%Y-%m-%dT%H-%M-%S)"

@@ -205,9 +205,8 @@ python3 eval/dataset_index_manifest.py --task minerva_math --split test
 Two modes, configured via the "Reward mode" choice in menuconfig:
 
 1. `correctness` -- binary 0/1
-   - Minerva: SymPy-based `is_equiv` from `minerva_math`
-   - GPQA: multiple-choice label match (`(A)`/`(B)`/`(C)`/`(D)`)
-   - AIME: lm-eval built-in AIME scorer (`process_results`) with task-native normalization
+   - All supported benchmarks route through lm-eval built-ins (`process_results`, task filters, and task metrics), including `minerva_math`, `hendrycks_math`, `gpqa`, `gsm8k`, `aime`, `ifeval`, and `humaneval*`.
+   - Unknown/missing benchmark labels fail fast instead of silently falling back.
 2. `correctness - length/max_length` -- correctness minus generated tokens / max_length
 
 `length` = number of generated output tokens.

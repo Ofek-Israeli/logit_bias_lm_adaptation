@@ -5,15 +5,48 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 import pandas as pd
 
 
-def find_latest_run(output_root: str = "eval/outputs") -> Path | None:
+def _parse_kconfig_value(config_path: Path, key: str) -> str:
+    if not config_path.is_file():
+        return ""
+    prefix = f"{key}="
+    for line in config_path.read_text(encoding="utf-8").splitlines():
+        raw = line.strip()
+        if not raw.startswith(prefix):
+            continue
+        val = raw[len(prefix) :].strip()
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            val = val[1:-1]
+        return val
+    return ""
+
+
+def _infer_output_root(default_root: str = "eval/outputs") -> Path:
+    env_output = os.environ.get("OUTPUT_DIR", "").strip()
+    if env_output:
+        return Path(env_output)
+
+    cfg_raw = os.environ.get("LB_CONFIG_FILE", "").strip()
+    if cfg_raw:
+        cfg_path = Path(cfg_raw)
+        if not cfg_path.is_absolute():
+            cfg_path = Path(__file__).resolve().parents[1] / cfg_path
+        cfg_output = _parse_kconfig_value(cfg_path, "CONFIG_OUTPUT_DIR").strip()
+        if cfg_output:
+            return Path(cfg_output)
+
+    return Path(default_root)
+
+
+def find_latest_run(output_root: Path) -> Path | None:
     """Find the most recently modified results JSON under output_root."""
-    root = Path(output_root)
+    root = output_root
     if not root.exists():
         return None
     results_files = sorted(root.rglob("results*.json"), key=lambda p: p.stat().st_mtime)
@@ -60,7 +93,7 @@ def main() -> None:
             print(f"ERROR: {p} not found", file=sys.stderr)
             sys.exit(1)
     else:
-        latest = find_latest_run()
+        latest = find_latest_run(_infer_output_root())
         if latest is None:
             print("No results found. Run 'make lm-eval-run' first.", file=sys.stderr)
             sys.exit(1)

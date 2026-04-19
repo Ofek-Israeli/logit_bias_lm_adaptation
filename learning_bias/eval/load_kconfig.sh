@@ -64,11 +64,49 @@ export VLLM_EXTRA_ARGS="$(_strip_quotes "${CONFIG_VLLM_EXTRA_ARGS:-}")"
 export SPLIT_YAML_PATH="$(_strip_quotes "${CONFIG_SPLIT_YAML_PATH:-train_valid_test.yaml}")"
 
 # LM Eval
-export LM_EVAL_TASK="$(_strip_quotes "${CONFIG_LM_EVAL_TASK:-minerva_math}")"
+export LM_EVAL_TASK="$(_strip_quotes "${CONFIG_LM_EVAL_TASK:-}")"
 export LM_EVAL_BATCH_SIZE="${CONFIG_LM_EVAL_BATCH_SIZE:-1}"
 export LM_EVAL_NUM_FEWSHOT="${CONFIG_LM_EVAL_NUM_FEWSHOT:-0}"
 export LM_EVAL_LIMIT="$(_strip_quotes "${CONFIG_LM_EVAL_LIMIT:-}")"
 export LM_EVAL_LOG_SAMPLES="$(_bool "${CONFIG_LM_EVAL_LOG_SAMPLES:-n}")"
+
+_resolve_lm_eval_task_from_split_yaml() {
+    python3 - "$BASE_DIR" "$SPLIT_YAML_PATH" <<'PYEOF'
+import sys
+from pathlib import Path
+import yaml
+
+base_dir = Path(sys.argv[1])
+raw_path = sys.argv[2].strip()
+if not raw_path:
+    print("")
+    raise SystemExit(0)
+path = Path(raw_path)
+if not path.is_absolute():
+    path = base_dir / path
+if not path.is_file():
+    print("")
+    raise SystemExit(0)
+try:
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+except Exception:
+    print("")
+    raise SystemExit(0)
+if not isinstance(raw, dict):
+    print("")
+    raise SystemExit(0)
+benchmark = raw.get("benchmark", "")
+if isinstance(benchmark, list):
+    benchmark = str(benchmark[0]).strip() if benchmark else ""
+else:
+    benchmark = str(benchmark).strip()
+print(benchmark)
+PYEOF
+}
+
+if [[ -z "$LM_EVAL_TASK" ]]; then
+    export LM_EVAL_TASK="$(_resolve_lm_eval_task_from_split_yaml)"
+fi
 
 # Baseline
 export BASELINE_INDICES="$(_strip_quotes "${CONFIG_BASELINE_INDICES:-}")"

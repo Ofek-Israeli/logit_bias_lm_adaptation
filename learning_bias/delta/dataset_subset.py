@@ -81,6 +81,7 @@ HENDRYCKS_MATH_SUBJECTS = [
 
 GPQA_VARIANTS = ["gpqa_main", "gpqa_extended", "gpqa_diamond"]
 HUMANEVAL_BENCHMARKS = {"humaneval", "humaneval_instruct", "humaneval_64"}
+MATH_BENCHMARKS = {"minerva_math", "hendrycks_math"}
 _SPLIT_SUBSET_KEYS = {"cluster", "train", "valid", "test"}
 _SPLIT_METADATA_KEYS = {
     "benchmark",
@@ -113,15 +114,26 @@ AIME_VARIANT_SPECS = {
 }
 AIME_VARIANTS = list(AIME_VARIANT_SPECS.keys())
 
-# Map dataset subject name to lm_eval minerva_math task name
-SUBJECT_TO_LMEVAL_TASK = {
-    "algebra": "minerva_math_algebra",
-    "counting_and_probability": "minerva_math_counting_and_prob",
-    "geometry": "minerva_math_geometry",
-    "intermediate_algebra": "minerva_math_intermediate_algebra",
-    "number_theory": "minerva_math_num_theory",
-    "prealgebra": "minerva_math_prealgebra",
-    "precalculus": "minerva_math_precalc",
+# Map dataset subject name to lm_eval task name by benchmark family.
+SUBJECT_TO_LMEVAL_TASK: dict[str, dict[str, str]] = {
+    "minerva_math": {
+        "algebra": "minerva_math_algebra",
+        "counting_and_probability": "minerva_math_counting_and_prob",
+        "geometry": "minerva_math_geometry",
+        "intermediate_algebra": "minerva_math_intermediate_algebra",
+        "number_theory": "minerva_math_num_theory",
+        "prealgebra": "minerva_math_prealgebra",
+        "precalculus": "minerva_math_precalc",
+    },
+    "hendrycks_math": {
+        "algebra": "hendrycks_math_algebra",
+        "counting_and_probability": "hendrycks_math_counting_and_prob",
+        "geometry": "hendrycks_math_geometry",
+        "intermediate_algebra": "hendrycks_math_intermediate_algebra",
+        "number_theory": "hendrycks_math_num_theory",
+        "prealgebra": "hendrycks_math_prealgebra",
+        "precalculus": "hendrycks_math_precalc",
+    },
 }
 
 
@@ -142,10 +154,11 @@ def build_lmeval_samples(
     global_idx = 0
     global_indices_set = set(global_indices)
 
-    if benchmark == "minerva_math":
+    if benchmark in MATH_BENCHMARKS:
+        subject_task_map = SUBJECT_TO_LMEVAL_TASK[benchmark]
         for subj in HENDRYCKS_MATH_SUBJECTS:
             ds = load_dataset("EleutherAI/hendrycks_math", name=subj, split=split)
-            task_name = SUBJECT_TO_LMEVAL_TASK[subj]
+            task_name = subject_task_map[subj]
             local_indices: list[int] = []
             for local_idx, _ in enumerate(ds):
                 if global_idx in global_indices_set:
@@ -205,8 +218,8 @@ def load_problems(
 
     Returns a list of dicts with keys: index, problem, solution, subject, level.
     """
-    if task == "minerva_math":
-        all_problems = _load_all_problems_for_split("minerva_math", split)
+    if task in MATH_BENCHMARKS:
+        all_problems = _load_all_problems_for_split(task, split)
     elif task == "gsm8k":
         all_problems = _load_all_problems_for_split("gsm8k", split)
     elif task == "gpqa":
@@ -404,8 +417,8 @@ def _load_all_problems_for_split(
     gpqa_variant: str | None = None,
 ) -> list[dict]:
     """Load all problems for a benchmark split, in global-index order."""
-    if benchmark == "minerva_math":
-        return _load_all_minerva_for_split(hf_split)
+    if benchmark in MATH_BENCHMARKS:
+        return _load_all_math_for_split(hf_split, benchmark=benchmark)
     if benchmark == "gsm8k":
         return _load_all_gsm8k_for_split(hf_split)
     if benchmark == "gpqa":
@@ -423,8 +436,8 @@ def _load_all_problems_for_split(
     raise ValueError(f"Unsupported benchmark: {benchmark!r}")
 
 
-def _load_all_minerva_for_split(hf_split: str) -> list[dict]:
-    """Load all Minerva problems for a single HF split."""
+def _load_all_math_for_split(hf_split: str, benchmark: str) -> list[dict]:
+    """Load all Hendrycks/Minerva math-family problems for a single HF split."""
     all_problems: list[dict] = []
     global_idx = 0
     for subj in HENDRYCKS_MATH_SUBJECTS:
@@ -437,7 +450,7 @@ def _load_all_minerva_for_split(hf_split: str) -> list[dict]:
                     "solution": row["solution"],
                     "subject": subj,
                     "level": row.get("level", ""),
-                    "benchmark": "minerva_math",
+                    "benchmark": benchmark,
                 }
             )
             global_idx += 1
@@ -642,9 +655,9 @@ def _normalize_gpqa_row(row: dict, global_idx: int, variant: str, seed: int) -> 
     correct_idx = choices.index(correct_answer)
     answer_label = f"({chr(65 + correct_idx)})"
 
+    # Match lm-eval gpqa generative doc_to_text format.
     prompt = (
-        "What is the correct answer to this question:"
-        f"{question}\nChoices:\n"
+        f"Question: {question}\nChoices:\n"
         f"(A) {choices[0]}\n"
         f"(B) {choices[1]}\n"
         f"(C) {choices[2]}\n"
@@ -700,15 +713,17 @@ def _read_split_yaml(path: str | Path) -> dict:
 
 
 def _parse_benchmark(raw: dict) -> str:
-    benchmark_raw = raw.get("benchmark", "minerva_math")
+    if "benchmark" not in raw:
+        raise ValueError("Split YAML must define a 'benchmark' field.")
+    benchmark_raw = raw.get("benchmark", "")
     if isinstance(benchmark_raw, list):
         if not benchmark_raw:
-            return "minerva_math"
+            raise ValueError("Split YAML benchmark list is empty.")
         benchmark = str(benchmark_raw[0]).strip()
     else:
         benchmark = str(benchmark_raw).strip()
-    benchmark = benchmark or "minerva_math"
-    if benchmark not in {"minerva_math", "gsm8k", "gpqa", "aime", "ifeval", *HUMANEVAL_BENCHMARKS}:
+    benchmark = benchmark.strip()
+    if benchmark not in {*MATH_BENCHMARKS, "gsm8k", "gpqa", "aime", "ifeval", *HUMANEVAL_BENCHMARKS}:
         raise ValueError(f"Unsupported benchmark in split YAML: {benchmark!r}")
     return benchmark
 

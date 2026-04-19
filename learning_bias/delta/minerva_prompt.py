@@ -13,7 +13,8 @@ from aime_harness_adapter import get_aime_stop_strings, render_aime_prompt
 from response_format import append_mc_output_instructions
 
 STOP_STRING = "Problem:"
-GPQA_STOP_STRING = "What is the correct answer to this question:"
+GPQA_STOP_STRING = "Question:"
+GPQA_STOP_STRINGS = [GPQA_STOP_STRING, "</s>", "<|im_end|>"]
 GSM8K_STOP_STRING = "Question:"
 GSM8K_STOP_STRINGS = [GSM8K_STOP_STRING, "</s>", "<|im_end|>"]
 IFEVAL_STOP_STRINGS = ["</s>", "<|im_end|>"]
@@ -61,12 +62,14 @@ def build_prompt(
             "```python\n"
             f"{problem_text}\n"
         )
-    stripped = problem_text.lstrip()
-    if stripped.startswith(GPQA_STOP_STRING) and "Choices:\n(A)" in stripped:
+    benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
+    if benchmark == "gpqa":
         if force_mc_explanation_then_answer:
-            benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
             return append_mc_output_instructions(problem_text, benchmark=benchmark)
         return problem_text
+    if benchmark == "hendrycks_math":
+        # Match lm-eval hendrycks_math doc_to_text.
+        return f"Problem: {problem_text}\nAnswer:"
     return FEWSHOT_PREFIX + "Problem:\n" + problem_text + "\n\nSolution:"
 
 
@@ -82,6 +85,8 @@ def get_stop_strings_for_prompt(prompt_text: str, problem: dict | None = None) -
         return HUMANEVAL_STOP_STRINGS
     if problem is not None and str(problem.get("benchmark", "")).lower() == "humaneval_instruct":
         return HUMANEVAL_INSTRUCT_STOP_STRINGS
+    if problem is not None and str(problem.get("benchmark", "")).lower() == "gpqa":
+        return GPQA_STOP_STRINGS
     if prompt_text.lstrip().startswith(GPQA_STOP_STRING):
-        return [GPQA_STOP_STRING]
+        return GPQA_STOP_STRINGS
     return [STOP_STRING]

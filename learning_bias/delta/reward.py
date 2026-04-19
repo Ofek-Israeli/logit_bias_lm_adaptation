@@ -1,27 +1,24 @@
 """Reward functions for delta/encoder/REINFORCE learning.
 
-Delegates answer checking to lm_eval's minerva_math utils, which use
-the Minerva-style "Final Answer" extraction and SymPy-based equivalence.
+All benchmark scoring delegates to lm-evaluation-harness built-ins.
 """
 
 from __future__ import annotations
 
-import re
-
 from lm_eval.api.metrics import exact_match_hf_evaluate
-from lm_eval.filters.extraction import RegexFilter
+from lm_eval.filters.extraction import MultiChoiceRegexFilter, RegexFilter
 from lm_eval.filters.selection import TakeFirstFilter
 from aime_harness_adapter import get_aime_answer_key
 from lm_eval.tasks.aime.utils import process_results as aime_process_results
+from lm_eval.tasks.gpqa.generative.utils import preprocess as gpqa_preprocess
+from lm_eval.tasks.hendrycks_math.utils import process_results as hendrycks_process_results
 from lm_eval.tasks.ifeval.utils import process_results as ifeval_process_results
 from lm_eval.tasks.minerva_math.utils import (
-    get_unnormalized_answer,
-    is_equiv,
     last_boxed_only_string,
     normalize_final_answer,
+    process_results as minerva_process_results,
     remove_boxed,
 )
-from response_format import extract_final_answer_letter
 
 SUPPORTED_REWARD_MODES = {"correctness", "correctness - length/max_length"}
 GSM8K_EXACT_MATCH_REGEXES_TO_IGNORE = [",", r"\$", r"(?s).*#### ", r"\.$"]
@@ -30,7 +27,87 @@ _GSM8K_FLEX_REGEX_FILTER = RegexFilter(
     group_select=-1,
 )
 _GSM8K_TAKE_FIRST_FILTER = TakeFirstFilter()
+_GPQA_STRICT_MATCH_FILTER = RegexFilter(regex_pattern=r"(?<=The answer is )(.*)(?=.)")
+_GPQA_FLEX_EXTRACT_FILTER = MultiChoiceRegexFilter(
+    regex_pattern=r"(\([A-Z]\))",
+    group_select=-1,
+    ignore_case=True,
+    ignore_punctuation=True,
+)
+_GPQA_TAKE_FIRST_FILTER = TakeFirstFilter()
 _HUMANEVAL_BENCHMARKS = {"humaneval", "humaneval_instruct", "humaneval_64"}
+_SUPPORTED_BENCHMARKS = {
+    "hendrycks_math",
+    "minerva_math",
+    "gpqa",
+    "gsm8k",
+    "aime",
+    "ifeval",
+    *_HUMANEVAL_BENCHMARKS,
+}
+
+
+def _apply_first_filtered_value(filter_obj, generated: str, doc: dict) -> str:
+    filtered = list(filter_obj.apply([[str(generated)]], [doc]))
+    if not filtered:
+        return "[invalid]"
+    first = list(_GPQA_TAKE_FIRST_FILTER.apply(filtered, [doc]))
+    if not first:
+        return "[invalid]"
+    return str(first[0])
+
+
+def _compute_gpqa_correctness_lm_eval(
+    generated: str,
+    gold_solution: str,
+    problem: dict | None = None,
+    strict_mc_final_answer_parsing: bool = True,
+) -> float:
+    """Score GPQA with lm-eval's built-in generative filters + exact_match."""
+    if not isinstance(problem, dict) or not isinstance(problem.get("choices"), list):
+        raise ValueError("GPQA scoring requires problem['choices'] from dataset_subset.")
+    doc = {
+        "choices": [
+            gpqa_preprocess(choice)
+            for choice in list((problem or {}).get("choices", []))
+            if str(choice).strip()
+        ]
+    }
+    filter_obj = _GPQA_STRICT_MATCH_FILTER if strict_mc_final_answer_parsing else _GPQA_FLEX_EXTRACT_FILTER
+    pred = _apply_first_filtered_value(filter_obj, generated, doc)
+    result = exact_match_hf_evaluate(
+        predictions=[pred],
+        references=[str(gold_solution)],
+        ignore_case=True,
+        ignore_punctuation=True,
+    )
+    return float(result.get("exact_match", 0.0) >= 1.0)
+
+
+def _compute_hendrycks_math_correctness_lm_eval(generated: str, gold_solution: str) -> float:
+    """Score Hendrycks MATH with lm-eval hendrycks_math.process_results."""
+    doc = {"solution": str(gold_solution)}
+    try:
+        result = hendrycks_process_results(doc, [str(generated)])
+    except Exception:
+        return 0.0
+    return float(result.get("exact_match", 0))
+
+
+def _compute_minerva_math_correctness_lm_eval(generated: str, gold_solution: str) -> float:
+    """Score Minerva MATH with lm-eval minerva_math.process_results."""
+    boxed = last_boxed_only_string(str(gold_solution))
+    if boxed is None:
+        return 0.0
+    try:
+        answer = normalize_final_answer(remove_boxed(boxed))
+        result = minerva_process_results(
+            {"solution": str(gold_solution), "answer": answer},
+            [str(generated)],
+        )
+    except Exception:
+        return 0.0
+    return float(result.get("exact_match", 0))
 
 
 def _compute_gsm8k_correctness_lm_eval(
@@ -58,24 +135,13 @@ def _compute_gsm8k_correctness_lm_eval(
     return float(result.get("exact_match", 0.0) >= 1.0)
 
 
-def extract_answer(generated: str) -> str:
-    """Extract and normalize the answer from a generated string.
-
-    Uses Minerva-style extraction: looks for
-    "Final Answer: The final answer is X. I hope it is correct."
-    Falls back to "[invalidanswer]" if the pattern is absent.
-    """
-    raw = get_unnormalized_answer(generated)
-    return normalize_final_answer(raw)
-
-
 def _compute_humaneval_correctness_lm_eval(
     generated: str,
     gold_solution: str,
     problem: dict | None = None,
 ) -> float:
     """Score HumanEval with lm-eval's built-in `pass_at_k` (k=1)."""
-    # Import lazily so non-HumanEval workflows don't require HF_ALLOW_CODE_EVAL.
+    # Import lazily so non-HumanEval workflows do not require code-eval setup.
     from lm_eval.tasks.humaneval.utils import (
         build_predictions as humaneval_build_predictions,
         build_predictions_instruct as humaneval_build_predictions_instruct,
@@ -114,8 +180,14 @@ def compute_correctness(
     problem: dict | None = None,
     strict_mc_final_answer_parsing: bool = True,
 ) -> float:
-    """Binary correctness for Minerva-style and GPQA-style targets."""
-    benchmark = str(problem.get("benchmark", "")).lower() if isinstance(problem, dict) else ""
+    """Binary correctness using lm-eval built-ins for all supported tasks."""
+    benchmark = str(problem.get("benchmark", "")).lower().strip() if isinstance(problem, dict) else ""
+    if benchmark not in _SUPPORTED_BENCHMARKS:
+        raise ValueError(
+            f"Unsupported or missing benchmark for compute_correctness: {benchmark!r}. "
+            f"Supported benchmarks: {sorted(_SUPPORTED_BENCHMARKS)}"
+        )
+
     if benchmark in _HUMANEVAL_BENCHMARKS:
         return _compute_humaneval_correctness_lm_eval(generated, gold_solution, problem=problem)
     if benchmark == "ifeval":
@@ -137,26 +209,18 @@ def compute_correctness(
         return float(result.get("exact_match", 0))
     if benchmark == "gsm8k":
         return _compute_gsm8k_correctness_lm_eval(generated, gold_solution, problem=problem)
-
-    benchmark_is_gpqa = benchmark == "gpqa"
-    mc_gold = _extract_choice_label(gold_solution)
-    if mc_gold is not None:
-        mc_pred = _extract_choice_label(
+    if benchmark == "hendrycks_math":
+        return _compute_hendrycks_math_correctness_lm_eval(generated, gold_solution)
+    if benchmark == "minerva_math":
+        return _compute_minerva_math_correctness_lm_eval(generated, gold_solution)
+    if benchmark == "gpqa":
+        return _compute_gpqa_correctness_lm_eval(
             generated,
-            strict=bool(strict_mc_final_answer_parsing and benchmark_is_gpqa),
+            gold_solution,
+            problem=problem,
+            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
         )
-        return 1.0 if mc_pred == mc_gold else 0.0
-
-    boxed = last_boxed_only_string(gold_solution)
-    if boxed is None:
-        return 0.0
-    try:
-        gold = remove_boxed(boxed)
-    except (AssertionError, Exception):
-        return 0.0
-    gold_normalized = normalize_final_answer(gold)
-    answer = extract_answer(generated)
-    return 1.0 if is_equiv(answer, gold_normalized) else 0.0
+    raise ValueError(f"Unreachable benchmark dispatch path: {benchmark!r}")
 
 
 def compute_reward(
@@ -183,7 +247,7 @@ def compute_reward(
             f"Supported: {SUPPORTED_REWARD_MODES}"
         )
 
-    c = compute_correctness(
+    correctness = compute_correctness(
         generated,
         gold_solution,
         problem=problem,
@@ -191,37 +255,8 @@ def compute_reward(
     )
 
     if mode == "correctness":
-        return lambda_correctness * c
+        return lambda_correctness * correctness
     else:
         if max_length <= 0:
             raise ValueError(f"max_length must be > 0, got {max_length}")
-        return lambda_correctness * c - lambda_length * (num_tokens / max_length)
-
-
-def _extract_choice_label(text: str, strict: bool = False) -> str | None:
-    """Extract a normalized multiple-choice label from free text.
-
-    Returns one of "(A)", "(B)", "(C)", "(D)" when detected.
-    """
-    letter = extract_final_answer_letter(text, strict=strict)
-    if letter is not None:
-        return f"({letter})"
-
-    if strict:
-        return None
-
-    # Prefer explicit "Answer: X" style if present.
-    m = re.search(r"answer\s*[:\-]?\s*\(?\s*([ABCD])\s*\)?", text, flags=re.IGNORECASE)
-    if m:
-        return f"({m.group(1).upper()})"
-
-    # Fall back to first standalone option token.
-    m = re.search(r"\(([ABCD])\)", text, flags=re.IGNORECASE)
-    if m:
-        return f"({m.group(1).upper()})"
-
-    m = re.search(r"\b([ABCD])\b", text, flags=re.IGNORECASE)
-    if m:
-        return f"({m.group(1).upper()})"
-
-    return None
+        return lambda_correctness * correctness - lambda_length * (num_tokens / max_length)
