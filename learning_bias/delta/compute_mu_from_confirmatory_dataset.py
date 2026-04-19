@@ -84,6 +84,12 @@ def _parse_args() -> argparse.Namespace:
         help='Comma-separated devices (e.g., "cuda:0,cuda:1" or "cpu").',
     )
     parser.add_argument(
+        "--progress-log-every",
+        type=int,
+        default=None,
+        help="Log worker progress every N processed rows (0 disables periodic logs).",
+    )
+    parser.add_argument(
         "--trust-remote-code",
         action=argparse.BooleanOptionalAction,
         default=None,
@@ -193,6 +199,11 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
     seed = int(args.seed) if args.seed is not None else get_int(cfg, "MU_SEED", 42)
     batch_size = int(args.batch_size) if args.batch_size is not None else get_int(cfg, "MU_BATCH_SIZE", 8)
     max_rows = int(args.max_rows) if args.max_rows is not None else get_int(cfg, "MU_MAX_ROWS", 0)
+    progress_log_every = (
+        int(args.progress_log_every)
+        if args.progress_log_every is not None
+        else get_int(cfg, "MU_PROGRESS_LOG_EVERY", 200)
+    )
     dtype_name = args.dtype or get_str(cfg, "MU_DTYPE", "float16") or "float16"
     trust_remote_code = (
         bool(args.trust_remote_code)
@@ -222,6 +233,8 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         raise ValueError("No devices configured.")
     if max_rows < 0:
         raise ValueError("--max-rows must be >= 0.")
+    if progress_log_every < 0:
+        raise ValueError("--progress-log-every must be >= 0.")
 
     return {
         "input_jsonl": str(Path(input_jsonl).expanduser().resolve()),
@@ -231,6 +244,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         "seed": int(seed),
         "batch_size": int(batch_size),
         "max_rows": int(max_rows),
+        "progress_log_every": int(progress_log_every),
         "dtype_name": str(dtype_name),
         "dtype": _torch_dtype_from_name(dtype_name),
         "devices": devices,
@@ -386,6 +400,8 @@ def _worker_main(
     sampled_positions: int,
     seed: int,
     dtype_name: str,
+    expected_rows: int,
+    progress_log_every: int,
     result_queue,
 ) -> None:
     try:
@@ -409,6 +425,8 @@ def _worker_main(
         used_positions = 0
         clamped_positions = 0
         positive_reward_positions = 0
+        worker_started = time.time()
+        next_progress_log = int(progress_log_every) if progress_log_every > 0 else 0
 
         pending: list[RowWorkItem] = []
         with open(shard_path, "r", encoding="utf-8") as f:
@@ -427,6 +445,24 @@ def _worker_main(
 
                 item = _build_work_item(payload, seed=seed, s=sampled_positions, row_index=row_index)
                 rows_processed += 1
+                if next_progress_log > 0 and rows_processed >= next_progress_log:
+                    elapsed = max(time.time() - worker_started, 1e-9)
+                    pct = (
+                        100.0 * float(rows_processed) / float(expected_rows)
+                        if expected_rows > 0
+                        else float("nan")
+                    )
+                    log.info(
+                        "[worker %d] progress: rows=%d/%d (%.1f%%), used_positions=%d, elapsed=%.1fs, rows_per_sec=%.1f",
+                        worker_index,
+                        rows_processed,
+                        expected_rows,
+                        pct,
+                        used_positions,
+                        elapsed,
+                        rows_processed / elapsed,
+                    )
+                    next_progress_log += int(progress_log_every)
                 if item is None:
                     rows_skipped_empty += 1
                     continue
@@ -461,6 +497,17 @@ def _worker_main(
             used_positions += u
             clamped_positions += c
             positive_reward_positions += p
+
+        elapsed_total = max(time.time() - worker_started, 1e-9)
+        log.info(
+            "[worker %d] done: rows=%d/%d, used_positions=%d, clamped=%d, elapsed=%.1fs",
+            worker_index,
+            rows_processed,
+            expected_rows,
+            used_positions,
+            clamped_positions,
+            elapsed_total,
+        )
 
         result_queue.put(
             {
@@ -531,6 +578,12 @@ def main() -> None:
             len(devices),
             shard_meta["per_worker_rows"],
         )
+        log.info(
+            "Starting mu estimation with batch_size=%d, sampled_positions=%d, progress_log_every=%d",
+            int(resolved["batch_size"]),
+            int(resolved["num_sampled_positions"]),
+            int(resolved["progress_log_every"]),
+        )
 
         ctx = mp.get_context("spawn")
         result_queue = ctx.Queue()
@@ -548,6 +601,8 @@ def main() -> None:
                     "sampled_positions": int(resolved["num_sampled_positions"]),
                     "seed": int(resolved["seed"]),
                     "dtype_name": str(resolved["dtype_name"]),
+                    "expected_rows": int(shard_meta["per_worker_rows"][i]),
+                    "progress_log_every": int(resolved["progress_log_every"]),
                     "result_queue": result_queue,
                 },
             )
@@ -604,6 +659,7 @@ def main() -> None:
         "num_sampled_positions_per_trajectory": int(resolved["num_sampled_positions"]),
         "max_rows": int(resolved["max_rows"]),
         "batch_size_per_worker": int(resolved["batch_size"]),
+        "progress_log_every_rows": int(resolved["progress_log_every"]),
         "vocab_size": int(VOCAB_SIZE),
         "rows_seen": int(rows_seen),
         "rows_processed": int(rows_processed),
