@@ -15,7 +15,7 @@ export LB_GPU := $(GPU)
         baseline \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset transform_iwre_with_tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset transform_iwre_with_tau tune-tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -72,6 +72,9 @@ help:
 #	@echo "        out[y] = log( 1 + (exp(1/tau) - 1) * in[y] )"
 #	@echo "        \`\`\`"
 #	@echo "        (equivalently: **log1p( (exp(1/tau)-1) * in[y] )** with domain check **1 + (...) * in[y] > 0**)"
+	@echo ""
+	@echo "    make LB_CONFIG_FILE=configs/targets/tune_tau.cfg tune-tau"
+	@echo "        Tune tau with configurable skopt GP-BO or Optuna TPE backend"
 	@echo ""
 	@echo ""
 	@echo "  Cluster builders:"
@@ -270,6 +273,9 @@ transform_iwre_with_tau:
 		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_tau_"$$TAU_ARG"_transformed.pt; \
 	fi; \
 	$(PYTHON) delta/transform_iwre_with_tau.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --output-pt "$$OUTPUT_ARG"
+
+tune-tau:
+	$(PYTHON) delta/tune_tau.py
 
 # ---------------------------------------------------------------------------
 # REINFORCE

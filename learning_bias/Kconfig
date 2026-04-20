@@ -33,6 +33,9 @@ config DESIGNATION_BUILD_Q_DATASET
 config DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
     bool "calculate_iwre_from_confirmatory_dataset"
 
+config DESIGNATION_TUNE_TAU
+    bool "tune-tau"
+
 config DESIGNATION_BUILD_CLUSTERS
     bool "build-clusters"
 
@@ -63,6 +66,7 @@ config DESIGNATION
     default "build_counterfactual_dataset" if DESIGNATION_BUILD_LOGZ_DATASET
     default "build_confirmatory_dataset" if DESIGNATION_BUILD_Q_DATASET
     default "calculate_iwre_from_confirmatory_dataset" if DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
+    default "tune-tau" if DESIGNATION_TUNE_TAU
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
     default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
@@ -85,7 +89,7 @@ config MODEL_NAME_OR_PATH
 config DEVICE
     string "Device list"
     default "cuda:0"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
     help
       Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
       or "cpu". All designated targets parse this setting for device usage.
@@ -109,14 +113,14 @@ config OUTPUT_DIR
 config SPLIT_YAML_PATH
     string "Split YAML path"
     default "train_valid_test.yaml"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
     help
       YAML file defining train/valid/test/cluster subsets.
 
 config DELTA_MAX_LENGTH
     int "Max generation length"
     default 512
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
 
 choice
     prompt "Reward mode"
@@ -144,12 +148,12 @@ config REWARD_LAMBDA_LENGTH
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
     default n
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
 
 config MC_FORCE_EXPLANATION_THEN_ANSWER
     bool "Force MC response format: explanation first, answer second"
     default y
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
     help
       For multiple-choice tasks (for example GPQA), append response-format
       instructions so the model writes explanation text first and a final
@@ -166,7 +170,7 @@ config CONFIRMATORY_STORE_EXPLANATION_ONLY
 config MC_STRICT_FINAL_ANSWER_PARSING
     bool "Score MC using strict final answer parsing"
     default y
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
     help
       For MC correctness checks, extract the final answer letter only from
       explicit answer markers (e.g., "Answer: (B)") and ignore incidental
@@ -180,7 +184,7 @@ config RUN_NAME
 config RESUME_RUN_DIR
     string "Resume into existing run directory"
     default ""
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
 
 endmenu
 
@@ -601,6 +605,74 @@ config IWRE_MAX_ROWS
 config IWRE_DTYPE
     string "Model compute dtype (float16|bfloat16|float32)"
     default "float16"
+
+endmenu
+
+menu "tune-tau target config"
+    depends on DESIGNATION_TUNE_TAU
+
+choice
+    prompt "Tau tuning algorithm"
+    default TAU_TUNE_ALGO_SKOPT_GP
+
+config TAU_TUNE_ALGO_SKOPT_GP
+    bool "GP-Bayesian optimization (scikit-optimize)"
+
+config TAU_TUNE_ALGO_OPTUNA_TPE
+    bool "TPE (Optuna)"
+
+endchoice
+
+config TAU_TUNE_INPUT_PT_PATH
+    string "Input IWRE tensor path (.pt)"
+    default ""
+    help
+      Path to input IWRE tensor passed to transform_iwre_with_tau INPUT=...
+
+config TAU_TUNE_MIN
+    string "Tau minimum"
+    default "0.1"
+    help
+      Lower bound for tau search interval (strictly > 0).
+
+config TAU_TUNE_MAX
+    string "Tau maximum"
+    default "2.0"
+    help
+      Upper bound for tau search interval (must be > TAU_TUNE_MIN).
+
+config TAU_TUNE_EVAL_BUDGET
+    int "Evaluation budget (hard cap)"
+    default 20
+    range 1 2147483647
+    help
+      Maximum number of expensive eval-closed-form-cp calls.
+
+config TAU_TUNE_RANDOM_SEED
+    int "Random seed"
+    default 42
+
+config TAU_TUNE_SKOPT_N_INITIAL_POINTS
+    int "skopt initial random points"
+    default 5
+    range 1 2147483647
+    depends on TAU_TUNE_ALGO_SKOPT_GP
+
+config TAU_TUNE_SKOPT_ACQ_FUNC
+    string "skopt acquisition function (EI|PI|LCB)"
+    default "EI"
+    depends on TAU_TUNE_ALGO_SKOPT_GP
+
+config TAU_TUNE_OPTUNA_N_STARTUP_TRIALS
+    int "Optuna TPE startup trials"
+    default 10
+    range 0 2147483647
+    depends on TAU_TUNE_ALGO_OPTUNA_TPE
+
+config TAU_TUNE_OPTUNA_MULTIVARIATE
+    bool "Optuna multivariate TPE"
+    default n
+    depends on TAU_TUNE_ALGO_OPTUNA_TPE
 
 endmenu
 
