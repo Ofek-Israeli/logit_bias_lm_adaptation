@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Estimate per-token IWRE(y) from a confirmatory JSONL dataset.
+r"""Estimate per-token IWRE(y) from a confirmatory JSONL dataset.
 
 IWRE stands for importance-weighted reward estimator.
 
