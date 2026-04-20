@@ -43,6 +43,8 @@ class TuneConfig:
     eval_budget: int
     random_seed: int
     algo_skopt_gp: bool
+    algo_step_sweep: bool
+    step_size: float
     skopt_n_initial_points: int
     skopt_acq_func: str
     optuna_n_startup_trials: int
@@ -80,6 +82,9 @@ def _read_tune_config(cfg: dict[str, str], project_root: Path) -> TuneConfig:
     eval_budget = get_int(cfg, "TAU_TUNE_EVAL_BUDGET", 20)
     if eval_budget <= 0:
         raise ValueError(f"TAU_TUNE_EVAL_BUDGET must be > 0, got {eval_budget}")
+    step_size = get_float(cfg, "TAU_TUNE_STEP_SIZE", 0.05)
+    if step_size <= 0:
+        raise ValueError(f"TAU_TUNE_STEP_SIZE must be > 0, got {step_size}")
 
     skopt_acq_func = get_str(cfg, "TAU_TUNE_SKOPT_ACQ_FUNC", "EI").strip() or "EI"
     if skopt_acq_func not in {"EI", "PI", "LCB"}:
@@ -98,6 +103,8 @@ def _read_tune_config(cfg: dict[str, str], project_root: Path) -> TuneConfig:
         eval_budget=eval_budget,
         random_seed=get_int(cfg, "TAU_TUNE_RANDOM_SEED", 42),
         algo_skopt_gp=get_bool(cfg, "TAU_TUNE_ALGO_SKOPT_GP", True),
+        algo_step_sweep=get_bool(cfg, "TAU_TUNE_ALGO_STEP_SWEEP", False),
+        step_size=step_size,
         skopt_n_initial_points=max(1, get_int(cfg, "TAU_TUNE_SKOPT_N_INITIAL_POINTS", 5)),
         skopt_acq_func=skopt_acq_func,
         optuna_n_startup_trials=max(0, get_int(cfg, "TAU_TUNE_OPTUNA_N_STARTUP_TRIALS", 10)),
@@ -276,6 +283,31 @@ def _run_optuna(
     return float(study.best_params["tau"]), float(study.best_value)
 
 
+def _run_step_sweep(
+    tune_cfg: TuneConfig,
+    state: dict[str, int],
+    trials: list[dict[str, object]],
+) -> tuple[float, float]:
+    """Deterministically evaluate tau values on a fixed ascending grid."""
+    best_tau = tune_cfg.tau_min
+    best_val = float("-inf")
+    tau = tune_cfg.tau_min
+    step_index = 0
+    eps = 1e-12
+
+    while tau <= tune_cfg.tau_max + eps and state["eval_calls"] < state["effective_budget"]:
+        val_correctness = _evaluate_tau(tau, tune_cfg, state, trials, "step_sweep")
+        if val_correctness > best_val:
+            best_val = val_correctness
+            best_tau = tau
+        step_index += 1
+        tau = tune_cfg.tau_min + (step_index * tune_cfg.step_size)
+
+    if not trials:
+        raise RuntimeError("Step sweep produced no trials; check TAU_TUNE_MIN/MAX/STEP_SIZE.")
+    return float(best_tau), float(best_val)
+
+
 def main() -> None:
     cfg = load_config()
     require_designation(cfg, "tune-tau")
@@ -304,6 +336,9 @@ def main() -> None:
         if tune_cfg.algo_skopt_gp:
             algorithm = "skopt_gp"
             best_tau, best_val = _run_skopt(tune_cfg, state, trials)
+        elif tune_cfg.algo_step_sweep:
+            algorithm = "step_sweep"
+            best_tau, best_val = _run_step_sweep(tune_cfg, state, trials)
         else:
             algorithm = "optuna_tpe"
             best_tau, best_val = _run_optuna(tune_cfg, state, trials)
@@ -321,6 +356,7 @@ def main() -> None:
         "effective_budget": effective_budget,
         "eval_calls_used": state["eval_calls"],
         "random_seed": tune_cfg.random_seed,
+        "step_size": tune_cfg.step_size if algorithm == "step_sweep" else None,
         "best_tau": best_tau,
         "best_val_correctness": best_val,
         "elapsed_sec": elapsed_sec,

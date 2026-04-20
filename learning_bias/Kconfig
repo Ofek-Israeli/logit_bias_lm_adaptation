@@ -621,6 +621,9 @@ config TAU_TUNE_ALGO_SKOPT_GP
 config TAU_TUNE_ALGO_OPTUNA_TPE
     bool "TPE (Optuna)"
 
+config TAU_TUNE_ALGO_STEP_SWEEP
+    bool "Step sweep (fixed grid)"
+
 endchoice
 
 config TAU_TUNE_INPUT_PT_PATH
@@ -651,6 +654,13 @@ config TAU_TUNE_EVAL_BUDGET
 config TAU_TUNE_RANDOM_SEED
     int "Random seed"
     default 42
+
+config TAU_TUNE_STEP_SIZE
+    string "Step sweep tau step size"
+    default "0.05"
+    depends on TAU_TUNE_ALGO_STEP_SWEEP
+    help
+      Positive step size for deterministic tau sweep over [TAU_TUNE_MIN, TAU_TUNE_MAX].
 
 config TAU_TUNE_SKOPT_N_INITIAL_POINTS
     int "skopt initial random points"
