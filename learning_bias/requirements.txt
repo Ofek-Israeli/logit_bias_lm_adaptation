@@ -16,6 +16,8 @@ tqdm
 pandas
 numpy
 scikit-learn
+scikit-optimize
+optuna
 joblib
 safetensors
 sentence-transformers

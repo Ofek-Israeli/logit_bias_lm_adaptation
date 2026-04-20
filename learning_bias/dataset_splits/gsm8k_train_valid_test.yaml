@@ -22,7 +22,15 @@ cluster:
   
 train:
   - train:0-7472
+  
 valid:
-
+  - train:691-833
+  - train:1548-1607
+  - train:2347-2406
+  - train:3091-3375
+  - train:4132-4191
+  - train:4918-5029
+  - train:5702-6042
+  - train:6698-6757
 test:
   - test:0-1318
