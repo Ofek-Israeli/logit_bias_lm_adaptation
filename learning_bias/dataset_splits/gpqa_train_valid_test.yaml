@@ -59,52 +59,53 @@ train:
   - train:gpqa_main:436-443
   - train:gpqa_main:445-447
 
+# Valid: 45 examples drawn uniformly from `train` (403 indices). RNG seed=20260422.
 valid:
+  - train:gpqa_main:11
   - train:gpqa_main:14
-  - train:gpqa_main:34
-  - train:gpqa_main:43
-  - train:gpqa_main:46
-  - train:gpqa_main:53
-  - train:gpqa_main:72
-  - train:gpqa_main:78
-  - train:gpqa_main:88
-  - train:gpqa_main:91
-  - train:gpqa_main:94
+  - train:gpqa_main:45
+  - train:gpqa_main:70
+  - train:gpqa_main:73
+  - train:gpqa_main:87
   - train:gpqa_main:100
-  - train:gpqa_main:120
-  - train:gpqa_main:124
-  - train:gpqa_main:136
-  - train:gpqa_main:155
-  - train:gpqa_main:161
-  - train:gpqa_main:171
-  - train:gpqa_main:173
-  - train:gpqa_main:184
-  - train:gpqa_main:187
-  - train:gpqa_main:194
-  - train:gpqa_main:198
-  - train:gpqa_main:205
-  - train:gpqa_main:209
+  - train:gpqa_main:127
+  - train:gpqa_main:138
+  - train:gpqa_main:139
+  - train:gpqa_main:144
+  - train:gpqa_main:162
+  - train:gpqa_main:175
+  - train:gpqa_main:181
+  - train:gpqa_main:188
+  - train:gpqa_main:189
+  - train:gpqa_main:200
+  - train:gpqa_main:201
+  - train:gpqa_main:208
+  - train:gpqa_main:218
+  - train:gpqa_main:223
+  - train:gpqa_main:227
   - train:gpqa_main:232
-  - train:gpqa_main:244
-  - train:gpqa_main:249
-  - train:gpqa_main:256
-  - train:gpqa_main:265
-  - train:gpqa_main:274
-  - train:gpqa_main:293
-  - train:gpqa_main:307
-  - train:gpqa_main:310
-  - train:gpqa_main:312
-  - train:gpqa_main:349
-  - train:gpqa_main:353
+  - train:gpqa_main:245
+  - train:gpqa_main:251
+  - train:gpqa_main:253
+  - train:gpqa_main:266
+  - train:gpqa_main:292
+  - train:gpqa_main:295
+  - train:gpqa_main:325
+  - train:gpqa_main:334
+  - train:gpqa_main:336
+  - train:gpqa_main:344
   - train:gpqa_main:365
-  - train:gpqa_main:370
-  - train:gpqa_main:372
+  - train:gpqa_main:369
+  - train:gpqa_main:376
+  - train:gpqa_main:381
   - train:gpqa_main:386
-  - train:gpqa_main:392
-  - train:gpqa_main:415
-  - train:gpqa_main:429
-  - train:gpqa_main:434
-  - train:gpqa_main:439
+  - train:gpqa_main:395
+  - train:gpqa_main:396
+  - train:gpqa_main:399
+  - train:gpqa_main:408
+  - train:gpqa_main:410
+  - train:gpqa_main:418
+  - train:gpqa_main:420
 test:
   - train:gpqa_main:3
   - train:gpqa_main:12-13
