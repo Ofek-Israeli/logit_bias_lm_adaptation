@@ -68,6 +68,15 @@ def main() -> None:
 
     scale = math.exp(1.0 / tau)
     transformed_input = tensor[:, 0] + (scale * tensor[:, 1])
+
+    # Unseen tokens from A/B estimation have both A and B exactly zero.
+    unseen_mask = (tensor[:, 0] == 0.0) & (tensor[:, 1] == 0.0)
+    seen_positive_mask = (~unseen_mask) & (transformed_input > 0.0)
+    num_filled_unseen = int(unseen_mask.sum().item())
+    if num_filled_unseen > 0 and bool(seen_positive_mask.any()):
+        min_seen = torch.min(transformed_input[seen_positive_mask])
+        transformed_input = torch.where(unseen_mask, min_seen, transformed_input)
+
     non_positive = transformed_input <= 0.0
     num_clamped = int(non_positive.sum().item())
     if num_clamped > 0:
@@ -90,6 +99,7 @@ def main() -> None:
     print(f"input_shape: {tuple(tensor.shape)}")
     print(f"output_shape: {tuple(transformed.shape)}")
     print(f"output_dtype: {transformed.dtype}")
+    print(f"num_filled_unseen: {num_filled_unseen}")
     print(f"num_clamped_non_positive: {num_clamped}")
     print(f"output_min: {float(transformed.min().item()):.10f}")
     print(f"output_max: {float(transformed.max().item()):.10f}")
