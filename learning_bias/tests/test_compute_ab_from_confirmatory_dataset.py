@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "delta"))
 from compute_A_B_from_confirmatory_dataset import (  # noqa: E402
     EXPECTED_DESIGNATION,
     _counts_to_denom_add,
+    _parse_c_list,
     _parse_k_list,
     _resolve_run_args,
     _sample_positions_ordered,
@@ -44,6 +45,7 @@ def test_resolve_run_args_reads_ab_config_and_c(tmp_path: Path) -> None:
         trust_remote_code=None,
         progress_log_every=None,
         c=None,
+        c_list=None,
         k_list=None,
     )
     cfg = {
@@ -94,10 +96,40 @@ def test_parse_k_list_and_resolve_with_k_list_override(tmp_path: Path) -> None:
         trust_remote_code=True,
         progress_log_every=10,
         c=0.0,
+        c_list=None,
     )
     resolved = _resolve_run_args(args, {"DESIGNATION": EXPECTED_DESIGNATION})
     assert resolved["k_list"] == [1, 4, 8]
     assert resolved["num_sampled_positions"] == 8
+
+
+def test_parse_c_list_and_resolve_with_c_list_override(tmp_path: Path) -> None:
+    assert _parse_c_list("0.1,0,0.1,0.2") == [0.0, 0.1, 0.2]
+    with pytest.raises(ValueError):
+        _parse_c_list("-0.1,0.4")
+
+    split_yaml = tmp_path / "split.yaml"
+    split_yaml.write_text("valid:\n  - train:0\n", encoding="utf-8")
+    args = argparse.Namespace(
+        input_jsonl="/tmp/in.jsonl",
+        split_yaml_path=str(split_yaml),
+        num_sampled_positions=2,
+        k_list="1,4",
+        output_pt="/tmp/out.pt",
+        model_name=None,
+        seed=123,
+        batch_size=4,
+        max_rows=0,
+        dtype="float16",
+        devices="cuda:0",
+        trust_remote_code=True,
+        progress_log_every=10,
+        c=99.0,
+        c_list="0,0.25,0.5",
+    )
+    resolved = _resolve_run_args(args, {"DESIGNATION": EXPECTED_DESIGNATION})
+    assert resolved["c_list"] == [0.0, 0.25, 0.5]
+    assert resolved["c"] == pytest.approx(0.0)
 
 
 def test_sample_positions_ordered_is_deterministic() -> None:
@@ -140,6 +172,6 @@ def test_transform_ab_with_tau_formula(tmp_path: Path, monkeypatch: pytest.Monke
     transform_ab_main()
 
     out = torch.load(output_pt)
-    expected = ab[:, 0] + torch.exp(torch.tensor(1.0 / tau)) * ab[:, 1]
+    expected = torch.log(ab[:, 0] + torch.exp(torch.tensor(1.0 / tau)) * ab[:, 1])
     assert out.shape == (3,)
     assert torch.allclose(out, expected.float(), atol=1e-6, rtol=1e-6)

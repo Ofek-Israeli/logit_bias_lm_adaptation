@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Transform A/B tensor with tau: out(y) = A(y) + exp(1/tau) * B(y).
+"""Transform A/B tensor with tau: out(y) = ln(A(y) + exp(1/tau) * B(y)).
 
 Input tensor shape must be [128256, 2], with columns [A, B].
 Output tensor shape is [128256].
@@ -33,7 +33,7 @@ def _load_tensor(path: Path) -> torch.Tensor:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Transform [A,B] tensor with out=A + exp(1/tau)*B."
+        description="Transform [A,B] tensor with out=log(A + exp(1/tau)*B)."
     )
     parser.add_argument("--input-pt", required=True, help="Path to input A/B .pt file.")
     parser.add_argument("--tau", type=float, required=True, help="Tau (must be > 0).")
@@ -67,7 +67,14 @@ def main() -> None:
         )
 
     scale = math.exp(1.0 / tau)
-    transformed = (tensor[:, 0] + (scale * tensor[:, 1])).to(torch.float32)
+    transformed_input = tensor[:, 0] + (scale * tensor[:, 1])
+    non_positive = transformed_input <= 0.0
+    if bool(non_positive.any()):
+        raise ValueError(
+            "log(A + exp(1/tau)*B) is undefined for non-positive values; "
+            f"found {int(non_positive.sum().item())} entries <= 0."
+        )
+    transformed = torch.log(transformed_input).to(torch.float32)
     if not bool(torch.isfinite(transformed).all()):
         raise ValueError("Transformed tensor contains non-finite values.")
 

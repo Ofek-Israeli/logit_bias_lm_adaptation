@@ -120,6 +120,11 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help="Constant c in denominator regularization c/sqrt(N(y)).",
     )
+    parser.add_argument(
+        "--c-list",
+        default=None,
+        help="Optional comma-separated c list for shared multi-c compute (e.g. 0,0.1,0.2).",
+    )
     return parser.parse_args()
 
 
@@ -147,6 +152,26 @@ def _parse_k_list(raw: str) -> list[int]:
         vals.add(k)
     if not vals:
         raise ValueError("k-list must contain at least one positive integer.")
+    return sorted(vals)
+
+
+def _parse_c_list(raw: str) -> list[float]:
+    vals: set[float] = set()
+    for part in str(raw).split(","):
+        token = part.strip()
+        if not token:
+            continue
+        try:
+            c = float(token)
+        except ValueError as exc:
+            raise ValueError(f"Invalid c-list value {token!r} in {raw!r}") from exc
+        if not math.isfinite(c):
+            raise ValueError(f"All c values must be finite, got {c!r}")
+        if c < 0:
+            raise ValueError(f"All c values must be >= 0, got {c}")
+        vals.add(float(c))
+    if not vals:
+        raise ValueError("c-list must contain at least one non-negative float.")
     return sorted(vals)
 
 
@@ -196,6 +221,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         else get_int(cfg, "AB_NUM_SAMPLED_POSITIONS", 0)
     )
     k_list_raw = str(args.k_list).strip() if args.k_list is not None else ""
+    c_list_raw = str(args.c_list).strip() if args.c_list is not None else get_str(cfg, "AB_C_LIST", "").strip()
     model_name = args.model_name or get_str(cfg, "MODEL_NAME_OR_PATH", DEFAULT_MODEL) or DEFAULT_MODEL
     seed = int(args.seed) if args.seed is not None else get_int(cfg, "AB_SEED", 42)
     batch_size = int(args.batch_size) if args.batch_size is not None else get_int(cfg, "AB_BATCH_SIZE", 8)
@@ -242,6 +268,14 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
     if k_list_raw:
         k_list = _parse_k_list(k_list_raw)
         sampled_positions = max(k_list)
+    c_list = [float(c_value)]
+    if c_list_raw:
+        c_list = _parse_c_list(c_list_raw)
+    else:
+        if not math.isfinite(c_value):
+            raise ValueError(f"--c/AB_C must be finite, got {c_value!r}")
+        if c_value < 0:
+            raise ValueError(f"--c/AB_C must be >= 0, got {c_value}")
 
     return {
         "input_jsonl": str(Path(input_jsonl).expanduser().resolve()),
@@ -258,13 +292,18 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         "dtype": _torch_dtype_from_name(dtype_name),
         "devices": devices,
         "trust_remote_code": bool(trust_remote_code),
-        "c": float(c_value),
+        "c": float(c_list[0]),
+        "c_list": [float(c) for c in c_list],
     }
 
 
 def _output_metadata_path(output_pt: Path) -> Path:
     stem = output_pt.with_suffix("")
     return stem.with_name(stem.name + ".metadata.json")
+
+
+def _c_key(c_value: float) -> str:
+    return f"c_{format(float(c_value), '.12g')}"
 
 
 def _worker_count_tokens(
@@ -728,7 +767,7 @@ def _run_pass2_scores(
 
 
 def _counts_to_denom_add(token_counts: np.ndarray, c_value: float) -> np.ndarray:
-    denom_add = np.zeros(VOCAB_SIZE, dtype=np.float64)
+    denom_add = np.zeros(token_counts.shape, dtype=np.float64)
     if c_value == 0.0:
         return denom_add
     mask = token_counts > 0
@@ -889,11 +928,12 @@ def _score_batch_ab_multi(
     model,
     pad_token_id: int,
     device: str,
+    c_list: list[float],
     k_list: list[int],
-    denom_add_per_k: list[np.ndarray],
-    a_sum_per_k: list[np.ndarray],
-    b_sum_per_k: list[np.ndarray],
-) -> tuple[list[int], int, int]:
+    denom_add_per_c_per_k: list[list[np.ndarray]],
+    a_sum_per_c_per_k: list[list[np.ndarray]],
+    b_sum_per_c_per_k: list[list[np.ndarray]],
+) -> tuple[list[list[int]], int, int]:
     log_probs, prompt_lens = _prepare_log_probs(
         items=items,
         tokenizer=tokenizer,
@@ -901,7 +941,7 @@ def _score_batch_ab_multi(
         pad_token_id=pad_token_id,
         device=device,
     )
-    used_positions_per_k = [0 for _ in k_list]
+    used_positions_per_c_per_k = [[0 for _ in k_list] for _ in c_list]
     clamped_positions = 0
     invalid_denom_count = 0
     for i, item in enumerate(items):
@@ -922,20 +962,21 @@ def _score_batch_ab_multi(
                 p0 = EPS
                 clamped_positions += 1
 
-            for k_idx, take in enumerate(take_per_k):
-                if rank0 >= take:
-                    continue
-                denom = p0 + float(denom_add_per_k[k_idx][tok_id])
-                if denom <= 0.0:
-                    invalid_denom_count += 1
-                    continue
-                contrib = 1.0 / denom
-                if reward > 0.0:
-                    b_sum_per_k[k_idx][tok_id] += contrib
-                else:
-                    a_sum_per_k[k_idx][tok_id] += contrib
-                used_positions_per_k[k_idx] += 1
-    return used_positions_per_k, clamped_positions, invalid_denom_count
+            for c_idx in range(len(c_list)):
+                for k_idx, take in enumerate(take_per_k):
+                    if rank0 >= take:
+                        continue
+                    denom = p0 + float(denom_add_per_c_per_k[c_idx][k_idx][tok_id])
+                    if denom <= 0.0:
+                        invalid_denom_count += 1
+                        continue
+                    contrib = 1.0 / denom
+                    if reward > 0.0:
+                        b_sum_per_c_per_k[c_idx][k_idx][tok_id] += contrib
+                    else:
+                        a_sum_per_c_per_k[c_idx][k_idx][tok_id] += contrib
+                    used_positions_per_c_per_k[c_idx][k_idx] += 1
+    return used_positions_per_c_per_k, clamped_positions, invalid_denom_count
 
 
 def _worker_score_ab_multi(
@@ -947,12 +988,13 @@ def _worker_score_ab_multi(
     trust_remote_code: bool,
     batch_size: int,
     max_k: int,
+    c_list: list[float],
     k_list: list[int],
     seed: int,
     dtype_name: str,
     expected_rows: int,
     progress_log_every: int,
-    denom_add_per_k: list[np.ndarray],
+    denom_add_per_c_per_k: list[list[np.ndarray]],
     result_queue,
 ) -> None:
     try:
@@ -969,11 +1011,15 @@ def _worker_score_ab_multi(
         )
         model.eval()
 
-        a_sum_per_k = [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list]
-        b_sum_per_k = [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list]
+        a_sum_per_c_per_k = [
+            [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list] for _ in c_list
+        ]
+        b_sum_per_c_per_k = [
+            [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list] for _ in c_list
+        ]
         rows_processed = 0
         rows_skipped_empty = 0
-        used_positions_per_k = [0 for _ in k_list]
+        used_positions_per_c_per_k = [[0 for _ in k_list] for _ in c_list]
         clamped_positions = 0
         invalid_denom_count = 0
         started = time.time()
@@ -1019,13 +1065,15 @@ def _worker_score_ab_multi(
                         model=model,
                         pad_token_id=pad_token_id,
                         device=device,
+                        c_list=c_list,
                         k_list=k_list,
-                        denom_add_per_k=denom_add_per_k,
-                        a_sum_per_k=a_sum_per_k,
-                        b_sum_per_k=b_sum_per_k,
+                        denom_add_per_c_per_k=denom_add_per_c_per_k,
+                        a_sum_per_c_per_k=a_sum_per_c_per_k,
+                        b_sum_per_c_per_k=b_sum_per_c_per_k,
                     )
-                    for idx in range(len(k_list)):
-                        used_positions_per_k[idx] += int(used[idx])
+                    for c_idx in range(len(c_list)):
+                        for k_idx in range(len(k_list)):
+                            used_positions_per_c_per_k[c_idx][k_idx] += int(used[c_idx][k_idx])
                     clamped_positions += c
                     invalid_denom_count += bad
                     pending.clear()
@@ -1037,13 +1085,15 @@ def _worker_score_ab_multi(
                 model=model,
                 pad_token_id=pad_token_id,
                 device=device,
+                c_list=c_list,
                 k_list=k_list,
-                denom_add_per_k=denom_add_per_k,
-                a_sum_per_k=a_sum_per_k,
-                b_sum_per_k=b_sum_per_k,
+                denom_add_per_c_per_k=denom_add_per_c_per_k,
+                a_sum_per_c_per_k=a_sum_per_c_per_k,
+                b_sum_per_c_per_k=b_sum_per_c_per_k,
             )
-            for idx in range(len(k_list)):
-                used_positions_per_k[idx] += int(used[idx])
+            for c_idx in range(len(c_list)):
+                for k_idx in range(len(k_list)):
+                    used_positions_per_c_per_k[c_idx][k_idx] += int(used[c_idx][k_idx])
             clamped_positions += c
             invalid_denom_count += bad
 
@@ -1060,11 +1110,13 @@ def _worker_score_ab_multi(
             {
                 "status": "ok",
                 "worker_index": int(worker_index),
-                "a_sum_per_k": a_sum_per_k,
-                "b_sum_per_k": b_sum_per_k,
+                "a_sum_per_c_per_k": a_sum_per_c_per_k,
+                "b_sum_per_c_per_k": b_sum_per_c_per_k,
                 "rows_processed": int(rows_processed),
                 "rows_skipped_empty": int(rows_skipped_empty),
-                "used_positions_per_k": [int(x) for x in used_positions_per_k],
+                "used_positions_per_c_per_k": [
+                    [int(x) for x in used_positions_per_k] for used_positions_per_k in used_positions_per_c_per_k
+                ],
                 "clamped_positions": int(clamped_positions),
                 "invalid_denom_count": int(invalid_denom_count),
             }
@@ -1079,8 +1131,9 @@ def _run_pass2_scores_multi(
     resolved: dict[str, Any],
     devices: list[str],
     per_worker_rows: list[int],
+    c_list: list[float],
     k_list: list[int],
-    denom_add_per_k: list[np.ndarray],
+    denom_add_per_c_per_k: list[list[np.ndarray]],
 ) -> dict[str, Any]:
     ctx = mp.get_context("spawn")
     result_queue = ctx.Queue()
@@ -1097,33 +1150,39 @@ def _run_pass2_scores_multi(
                 "trust_remote_code": bool(resolved["trust_remote_code"]),
                 "batch_size": int(resolved["batch_size"]),
                 "max_k": max_k,
+                "c_list": [float(c) for c in c_list],
                 "k_list": [int(k) for k in k_list],
                 "seed": int(resolved["seed"]),
                 "dtype_name": str(resolved["dtype_name"]),
                 "expected_rows": int(per_worker_rows[i]),
                 "progress_log_every": int(resolved["progress_log_every"]),
-                "denom_add_per_k": denom_add_per_k,
+                "denom_add_per_c_per_k": denom_add_per_c_per_k,
                 "result_queue": result_queue,
             },
         )
         p.start()
         procs.append(p)
 
-    a_sum_per_k = [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list]
-    b_sum_per_k = [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list]
+    a_sum_per_c_per_k = [
+        [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list] for _ in c_list
+    ]
+    b_sum_per_c_per_k = [
+        [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list] for _ in c_list
+    ]
     rows_processed = 0
     rows_skipped_empty = 0
-    used_positions_per_k = [0 for _ in k_list]
+    used_positions_per_c_per_k = [[0 for _ in k_list] for _ in c_list]
     clamped_positions = 0
     invalid_denom_count = 0
     for i in range(len(procs)):
         msg = result_queue.get()
         if msg.get("status") != "ok":
             raise RuntimeError(f"Pass2 multi-k worker failed: {msg}")
-        for k_idx in range(len(k_list)):
-            a_sum_per_k[k_idx] += msg["a_sum_per_k"][k_idx]
-            b_sum_per_k[k_idx] += msg["b_sum_per_k"][k_idx]
-            used_positions_per_k[k_idx] += int(msg["used_positions_per_k"][k_idx])
+        for c_idx in range(len(c_list)):
+            for k_idx in range(len(k_list)):
+                a_sum_per_c_per_k[c_idx][k_idx] += msg["a_sum_per_c_per_k"][c_idx][k_idx]
+                b_sum_per_c_per_k[c_idx][k_idx] += msg["b_sum_per_c_per_k"][c_idx][k_idx]
+                used_positions_per_c_per_k[c_idx][k_idx] += int(msg["used_positions_per_c_per_k"][c_idx][k_idx])
         rows_processed += int(msg["rows_processed"])
         rows_skipped_empty += int(msg["rows_skipped_empty"])
         clamped_positions += int(msg["clamped_positions"])
@@ -1142,11 +1201,13 @@ def _run_pass2_scores_multi(
             p.terminate()
 
     return {
-        "a_sum_per_k": a_sum_per_k,
-        "b_sum_per_k": b_sum_per_k,
+        "a_sum_per_c_per_k": a_sum_per_c_per_k,
+        "b_sum_per_c_per_k": b_sum_per_c_per_k,
         "rows_processed": int(rows_processed),
         "rows_skipped_empty": int(rows_skipped_empty),
-        "used_positions_per_k": [int(x) for x in used_positions_per_k],
+        "used_positions_per_c_per_k": [
+            [int(x) for x in used_positions_per_k] for used_positions_per_k in used_positions_per_c_per_k
+        ],
         "clamped_positions": int(clamped_positions),
         "invalid_denom_count": int(invalid_denom_count),
     }
@@ -1195,8 +1256,9 @@ def main() -> None:
             raise ValueError("No rows remained after mandatory valid-split exclusion.")
 
         k_list = [int(k) for k in resolved["k_list"]]
+        c_list = [float(c) for c in resolved["c_list"]]
         per_worker_rows = [int(x) for x in shard_meta["per_worker_rows"]]
-        if len(k_list) == 1:
+        if len(k_list) == 1 and len(c_list) == 1:
             log.info("Pass1: counting N(y) over sampled positions.")
             pass1 = _run_pass1_counts(
                 shard_paths=shard_paths,
@@ -1253,6 +1315,7 @@ def main() -> None:
                 "k_list": k_list,
                 "used_positions_per_k": [int(used_positions_pass1)],
                 "unique_tokens_per_k": [int(np.count_nonzero(token_counts > 0))],
+                "c_list": c_list,
             }
         else:
             log.info("Pass1 (multi-k): counting N_k(y) for k_list=%s", k_list)
@@ -1274,49 +1337,69 @@ def main() -> None:
                 used_positions_per_k_pass1,
             )
 
-            denom_add_per_k = [_counts_to_denom_add(counts_per_k[i], float(resolved["c"])) for i in range(len(k_list))]
-            log.info("Pass2 (multi-k): scoring A_k/B_k with denominator regularization c=%s", resolved["c"])
+            denom_add_per_c_per_k = [
+                [_counts_to_denom_add(counts_per_k[k_idx], float(c_value)) for k_idx in range(len(k_list))]
+                for c_value in c_list
+            ]
+            log.info(
+                "Pass2 (multi-k, multi-c): scoring A_k/B_k for c_list=%s",
+                c_list,
+            )
             pass2m = _run_pass2_scores_multi(
                 shard_paths=shard_paths,
                 resolved=resolved,
                 devices=devices,
                 per_worker_rows=per_worker_rows,
+                c_list=c_list,
                 k_list=k_list,
-                denom_add_per_k=denom_add_per_k,
+                denom_add_per_c_per_k=denom_add_per_c_per_k,
             )
             if int(pass2m["invalid_denom_count"]) > 0:
                 raise ValueError(
                     f"Encountered non-positive denominator in {int(pass2m['invalid_denom_count'])} sampled positions."
                 )
-            used_positions_per_k_pass2 = [int(x) for x in pass2m["used_positions_per_k"]]
-            if used_positions_per_k_pass2 != used_positions_per_k_pass1:
-                raise RuntimeError(
-                    "Pass mismatch in multi-k mode: used_positions_per_k differs "
-                    f"({used_positions_per_k_pass2} vs {used_positions_per_k_pass1})."
-                )
+            used_positions_per_c_per_k_pass2 = [
+                [int(x) for x in used_positions_per_k] for used_positions_per_k in pass2m["used_positions_per_c_per_k"]
+            ]
+            for c_idx, c_value in enumerate(c_list):
+                if used_positions_per_c_per_k_pass2[c_idx] != used_positions_per_k_pass1:
+                    raise RuntimeError(
+                        "Pass mismatch in multi-k mode: used_positions_per_k differs "
+                        f"for c={c_value} ({used_positions_per_c_per_k_pass2[c_idx]} vs {used_positions_per_k_pass1})."
+                    )
             log.info(
-                "Pass2 (multi-k) complete: rows=%d used_positions_per_k=%s clamped=%d",
+                "Pass2 (multi-k, multi-c) complete: rows=%d clamped=%d",
                 int(pass2m["rows_processed"]),
-                used_positions_per_k_pass2,
                 int(pass2m["clamped_positions"]),
             )
-            out_dict: dict[str, torch.Tensor] = {}
-            for k_idx, k in enumerate(k_list):
-                norm = float(used_positions_per_k_pass2[k_idx])
-                a_k = (pass2m["a_sum_per_k"][k_idx] / norm).astype(np.float32)
-                b_k = (pass2m["b_sum_per_k"][k_idx] / norm).astype(np.float32)
-                ab_k = np.stack([a_k, b_k], axis=1)
-                if ab_k.shape != (VOCAB_SIZE, 2):
-                    raise RuntimeError(
-                        f"A/B shape mismatch for k={k}: expected ({VOCAB_SIZE}, 2), got {ab_k.shape}"
-                    )
-                if not np.isfinite(ab_k).all():
-                    raise RuntimeError(f"A/B tensor contains non-finite values for k={k}.")
-                out_dict[f"k_{k}"] = torch.from_numpy(ab_k)
-            output_obj = out_dict
+            if len(c_list) == 1:
+                used_positions_per_k_pass2 = used_positions_per_c_per_k_pass2[0]
+            out_dict: dict[str, torch.Tensor | dict[str, torch.Tensor]] = {}
+            for c_idx, c_value in enumerate(c_list):
+                per_k_dict: dict[str, torch.Tensor] = {}
+                for k_idx, k in enumerate(k_list):
+                    norm = float(used_positions_per_c_per_k_pass2[c_idx][k_idx])
+                    a_k = (pass2m["a_sum_per_c_per_k"][c_idx][k_idx] / norm).astype(np.float32)
+                    b_k = (pass2m["b_sum_per_c_per_k"][c_idx][k_idx] / norm).astype(np.float32)
+                    ab_k = np.stack([a_k, b_k], axis=1)
+                    if ab_k.shape != (VOCAB_SIZE, 2):
+                        raise RuntimeError(
+                            f"A/B shape mismatch for c={c_value}, k={k}: expected ({VOCAB_SIZE}, 2), got {ab_k.shape}"
+                        )
+                    if not np.isfinite(ab_k).all():
+                        raise RuntimeError(f"A/B tensor contains non-finite values for c={c_value}, k={k}.")
+                    per_k_dict[f"k_{k}"] = torch.from_numpy(ab_k)
+                out_dict[_c_key(c_value)] = per_k_dict
+
+            if len(c_list) == 1:
+                output_obj = out_dict[_c_key(c_list[0])]
+            else:
+                output_obj = out_dict
             multi_stats = {
                 "k_list": k_list,
-                "used_positions_per_k": used_positions_per_k_pass2,
+                "c_list": c_list,
+                "used_positions_per_k": used_positions_per_k_pass1,
+                "used_positions_per_c_per_k": used_positions_per_c_per_k_pass2,
                 "unique_tokens_per_k": [int(np.count_nonzero(counts_per_k[i] > 0)) for i in range(len(k_list))],
             }
 
@@ -1333,6 +1416,7 @@ def main() -> None:
         "dtype": str(resolved["dtype_name"]),
         "seed": int(resolved["seed"]),
         "c": float(resolved["c"]),
+        "c_list": [float(c) for c in multi_stats["c_list"]],
         "num_sampled_positions_per_trajectory": int(resolved["num_sampled_positions"]),
         "k_list": [int(k) for k in multi_stats["k_list"]],
         "max_rows": int(resolved["max_rows"]),
@@ -1348,6 +1432,10 @@ def main() -> None:
         "unique_sampled_token_ids_per_k": [int(x) for x in multi_stats["unique_tokens_per_k"]],
         "runtime_sec": float(time.time() - started),
     }
+    if "used_positions_per_c_per_k" in multi_stats:
+        metadata["effective_sampled_positions_per_c_per_k"] = [
+            [int(x) for x in row] for row in multi_stats["used_positions_per_c_per_k"]
+        ]
     if isinstance(output_obj, torch.Tensor):
         out_arr = output_obj.numpy()
         metadata["a_min"] = float(np.min(out_arr[:, 0]))

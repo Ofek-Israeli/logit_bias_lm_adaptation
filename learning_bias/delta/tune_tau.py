@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import math
 import os
 import re
 import subprocess
@@ -65,6 +66,10 @@ def _resolve_output_root(project_root: Path, cfg: dict[str, str]) -> Path:
 def _read_tune_config(cfg: dict[str, str], project_root: Path) -> TuneConfig:
     tau_min = get_float(cfg, "TAU_TUNE_MIN", 0.1)
     tau_max = get_float(cfg, "TAU_TUNE_MAX", 2.0)
+    if not math.isfinite(tau_min):
+        raise ValueError(f"TAU_TUNE_MIN must be finite, got {tau_min!r}")
+    if not math.isfinite(tau_max):
+        raise ValueError(f"TAU_TUNE_MAX must be finite, got {tau_max!r}")
     if tau_min <= 0:
         raise ValueError(f"TAU_TUNE_MIN must be > 0, got {tau_min}")
     if tau_max <= tau_min:
@@ -83,6 +88,8 @@ def _read_tune_config(cfg: dict[str, str], project_root: Path) -> TuneConfig:
     if eval_budget <= 0:
         raise ValueError(f"TAU_TUNE_EVAL_BUDGET must be > 0, got {eval_budget}")
     step_size = get_float(cfg, "TAU_TUNE_STEP_SIZE", 0.05)
+    if not math.isfinite(step_size):
+        raise ValueError(f"TAU_TUNE_STEP_SIZE must be finite, got {step_size!r}")
     if step_size <= 0:
         raise ValueError(f"TAU_TUNE_STEP_SIZE must be > 0, got {step_size}")
 
@@ -92,7 +99,33 @@ def _read_tune_config(cfg: dict[str, str], project_root: Path) -> TuneConfig:
             f"TAU_TUNE_SKOPT_ACQ_FUNC must be one of EI/PI/LCB, got {skopt_acq_func!r}"
         )
 
-    eval_cfg_path = project_root / "configs/targets/eval_closed_form_cp.cfg"
+    skopt_n_initial_points = get_int(cfg, "TAU_TUNE_SKOPT_N_INITIAL_POINTS", 5)
+    if skopt_n_initial_points <= 0:
+        raise ValueError(
+            f"TAU_TUNE_SKOPT_N_INITIAL_POINTS must be > 0, got {skopt_n_initial_points}"
+        )
+    optuna_n_startup_trials = get_int(cfg, "TAU_TUNE_OPTUNA_N_STARTUP_TRIALS", 10)
+    if optuna_n_startup_trials < 0:
+        raise ValueError(
+            f"TAU_TUNE_OPTUNA_N_STARTUP_TRIALS must be >= 0, got {optuna_n_startup_trials}"
+        )
+    algo_skopt_gp = get_bool(cfg, "TAU_TUNE_ALGO_SKOPT_GP", True)
+    algo_step_sweep = get_bool(cfg, "TAU_TUNE_ALGO_STEP_SWEEP", False)
+    algo_optuna_tpe = get_bool(cfg, "TAU_TUNE_ALGO_OPTUNA_TPE", False)
+    algo_true_count = int(algo_skopt_gp) + int(algo_step_sweep) + int(algo_optuna_tpe)
+    if algo_true_count != 1:
+        raise ValueError(
+            "Exactly one TAU_TUNE algorithm flag must be enabled "
+            f"(SKOPT_GP/STEP_SWEEP/OPTUNA_TPE), got {algo_true_count} enabled."
+        )
+
+    eval_cfg_raw = get_str(cfg, "TAU_TUNE_EVAL_CFG_PATH", "").strip()
+    if eval_cfg_raw:
+        eval_cfg_path = Path(eval_cfg_raw)
+        if not eval_cfg_path.is_absolute():
+            eval_cfg_path = (project_root / eval_cfg_path).resolve()
+    else:
+        eval_cfg_path = project_root / "configs/targets/eval_closed_form_cp.cfg"
     if not eval_cfg_path.is_file():
         raise FileNotFoundError(f"Required eval config file not found: {eval_cfg_path}")
 
@@ -102,12 +135,12 @@ def _read_tune_config(cfg: dict[str, str], project_root: Path) -> TuneConfig:
         tau_max=tau_max,
         eval_budget=eval_budget,
         random_seed=get_int(cfg, "TAU_TUNE_RANDOM_SEED", 42),
-        algo_skopt_gp=get_bool(cfg, "TAU_TUNE_ALGO_SKOPT_GP", True),
-        algo_step_sweep=get_bool(cfg, "TAU_TUNE_ALGO_STEP_SWEEP", False),
+        algo_skopt_gp=algo_skopt_gp,
+        algo_step_sweep=algo_step_sweep,
         step_size=step_size,
-        skopt_n_initial_points=max(1, get_int(cfg, "TAU_TUNE_SKOPT_N_INITIAL_POINTS", 5)),
+        skopt_n_initial_points=skopt_n_initial_points,
         skopt_acq_func=skopt_acq_func,
-        optuna_n_startup_trials=max(0, get_int(cfg, "TAU_TUNE_OPTUNA_N_STARTUP_TRIALS", 10)),
+        optuna_n_startup_trials=optuna_n_startup_trials,
         optuna_multivariate=get_bool(cfg, "TAU_TUNE_OPTUNA_MULTIVARIATE", False),
         eval_cfg_path=eval_cfg_path,
         project_root=project_root,
