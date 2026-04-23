@@ -255,6 +255,87 @@ def _is_better_trial(
     return False
 
 
+def _progress_state_path(tune_cfg: TuneKTauConfig) -> Path:
+    return (tune_cfg.ab_output_dir / "tune_c_k_tau.progress.json").resolve()
+
+
+def _trial_key(c_value: float, k_value: int, tau_value: float) -> str:
+    return f"{format(float(c_value), '.12g')}|{int(k_value)}|{format(float(tau_value), '.12g')}"
+
+
+def _resume_signature(tune_cfg: TuneKTauConfig) -> dict[str, object]:
+    return {
+        "input_jsonl_path": str(Path(tune_cfg.input_jsonl_path).resolve()),
+        "split_yaml_path": str(Path(tune_cfg.split_yaml_path).resolve()),
+        "model_name": str(tune_cfg.model_name),
+        "dtype": str(tune_cfg.dtype),
+        "devices": str(tune_cfg.devices),
+        "batch_size": int(tune_cfg.batch_size),
+        "seed": int(tune_cfg.seed),
+        "max_rows": int(tune_cfg.max_rows),
+        "eval_cfg_path": str(Path(tune_cfg.eval_cfg_path).resolve()),
+        "eval_cf_split_override": str(tune_cfg.eval_cf_split_override),
+        "c_list": [format(float(c), ".12g") for c in tune_cfg.c_list],
+        "k_list": [int(k) for k in tune_cfg.k_list],
+        "tau_list": [format(float(t), ".12g") for t in tune_cfg.tau_list],
+    }
+
+
+def _write_json_atomic(path: Path, payload: dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_path.replace(path)
+
+
+def _load_resume_progress(progress_path: Path, *, tune_cfg: TuneKTauConfig) -> list[dict[str, object]]:
+    if not progress_path.is_file():
+        return []
+    try:
+        payload = json.loads(progress_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        log.warning("Ignoring invalid progress file (JSON parse failed): %s", progress_path)
+        return []
+    if not isinstance(payload, dict):
+        log.warning("Ignoring invalid progress file (expected dict): %s", progress_path)
+        return []
+    if payload.get("version") != 1:
+        log.warning("Ignoring incompatible progress file version at %s", progress_path)
+        return []
+    signature = payload.get("signature")
+    if signature != _resume_signature(tune_cfg):
+        log.info("Progress signature mismatch, not reusing prior trial progress: %s", progress_path)
+        return []
+    trials = payload.get("completed_trials")
+    if not isinstance(trials, list):
+        log.warning("Ignoring invalid progress file (completed_trials missing): %s", progress_path)
+        return []
+    valid_trials: list[dict[str, object]] = []
+    for trial in trials:
+        if not isinstance(trial, dict):
+            continue
+        required = {"c", "k", "tau", "val_correctness", "ab_path", "transformed_path", "eval_artifacts_dir"}
+        if not required.issubset(trial.keys()):
+            continue
+        valid_trials.append(trial)
+    return valid_trials
+
+
+def _save_resume_progress(
+    progress_path: Path,
+    *,
+    tune_cfg: TuneKTauConfig,
+    completed_trials: list[dict[str, object]],
+) -> None:
+    payload: dict[str, object] = {
+        "version": 1,
+        "signature": _resume_signature(tune_cfg),
+        "completed_trials": completed_trials,
+        "updated_at_unix": time.time(),
+    }
+    _write_json_atomic(progress_path, payload)
+
+
 def _read_cfg(project_root: Path, cfg: dict[str, str]) -> TuneKTauConfig:
     input_jsonl_path = get_str(cfg, "TUNE_K_TAU_INPUT_JSONL_PATH", "").strip()
     split_yaml_path = get_str(cfg, "TUNE_K_TAU_SPLIT_YAML_PATH", "").strip()
@@ -447,15 +528,57 @@ def main() -> None:
     tune_cfg.best_pt_path.parent.mkdir(parents=True, exist_ok=True)
 
     eval_cfg_original = tune_cfg.eval_cfg_path.read_text()
-    trials: list[dict[str, object]] = []
+    progress_path = _progress_state_path(tune_cfg)
+    trials: list[dict[str, object]] = _load_resume_progress(progress_path, tune_cfg=tune_cfg)
     matrix_by_c: dict[float, dict[int, dict[float, float]]] = {
         c: {k: {} for k in tune_cfg.k_list} for c in tune_cfg.c_list
     }
+    valid_keys = {
+        _trial_key(c_value, k_value, tau_value)
+        for c_value in tune_cfg.c_list
+        for k_value in tune_cfg.k_list
+        for tau_value in tune_cfg.tau_list
+    }
+    completed_keys: set[str] = set()
+    restored_trials: list[dict[str, object]] = []
+    for trial in trials:
+        c = float(trial["c"])
+        k = int(trial["k"])
+        tau = float(trial["tau"])
+        trial_key = _trial_key(c, k, tau)
+        if c in matrix_by_c and k in matrix_by_c[c] and trial_key in valid_keys:
+            matrix_by_c[c][k][tau] = float(trial["val_correctness"])
+            completed_keys.add(trial_key)
+            restored_trials.append(trial)
+    trials = restored_trials
+    if completed_keys:
+        log.info("Loaded %d completed trial(s) from resume progress: %s", len(completed_keys), progress_path)
+
     best_score = float("-inf")
     best_c: float | None = None
     best_k: int | None = None
     best_tau: float | None = None
     best_source_path: Path | None = None
+    for trial in trials:
+        trial_score = float(trial["val_correctness"])
+        trial_c = float(trial["c"])
+        trial_k = int(trial["k"])
+        trial_tau = float(trial["tau"])
+        if _is_better_trial(
+            score=trial_score,
+            c_value=trial_c,
+            k_value=trial_k,
+            tau_value=trial_tau,
+            best_score=best_score,
+            best_c=best_c,
+            best_k=best_k,
+            best_tau=best_tau,
+        ):
+            best_score = trial_score
+            best_c = trial_c
+            best_k = trial_k
+            best_tau = trial_tau
+            best_source_path = Path(str(trial["transformed_path"])).resolve()
     started = time.perf_counter()
 
     try:
@@ -483,6 +606,15 @@ def main() -> None:
                 ab_path = ab_paths_by_c[float(c_value)][int(k)]
 
                 for tau in tune_cfg.tau_list:
+                    trial_key = _trial_key(c_value, k, tau)
+                    if trial_key in completed_keys:
+                        log.info(
+                            "Reusing completed eval result from progress for c=%s k=%d tau=%s",
+                            c_s,
+                            k,
+                            format(tau, ".12g"),
+                        )
+                        continue
                     tau_s = format(tau, ".12g")
                     transformed_path = (c_tr_dir / f"ab_k_{k}_tau_{tau_s}.pt").resolve()
                     if transformed_path.is_file():
@@ -523,6 +655,8 @@ def main() -> None:
                             "eval_artifacts_dir": str(artifacts_dir),
                         }
                     )
+                    completed_keys.add(trial_key)
+                    _save_resume_progress(progress_path, tune_cfg=tune_cfg, completed_trials=trials)
                     log.info("c=%s k=%d tau=%s -> val_correctness=%.6f", c_s, k, tau_s, val_correctness)
 
                     if _is_better_trial(

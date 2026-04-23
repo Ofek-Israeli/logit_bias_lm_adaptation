@@ -69,10 +69,13 @@ def main() -> None:
     scale = math.exp(1.0 / tau)
     transformed_input = tensor[:, 0] + (scale * tensor[:, 1])
     non_positive = transformed_input <= 0.0
-    if bool(non_positive.any()):
-        raise ValueError(
-            "log(A + exp(1/tau)*B) is undefined for non-positive values; "
-            f"found {int(non_positive.sum().item())} entries <= 0."
+    num_clamped = int(non_positive.sum().item())
+    if num_clamped > 0:
+        min_positive = torch.finfo(torch.float64).tiny
+        transformed_input = torch.where(
+            non_positive,
+            torch.full_like(transformed_input, min_positive),
+            transformed_input,
         )
     transformed = torch.log(transformed_input).to(torch.float32)
     if not bool(torch.isfinite(transformed).all()):
@@ -87,6 +90,7 @@ def main() -> None:
     print(f"input_shape: {tuple(tensor.shape)}")
     print(f"output_shape: {tuple(transformed.shape)}")
     print(f"output_dtype: {transformed.dtype}")
+    print(f"num_clamped_non_positive: {num_clamped}")
     print(f"output_min: {float(transformed.min().item()):.10f}")
     print(f"output_max: {float(transformed.max().item()):.10f}")
 

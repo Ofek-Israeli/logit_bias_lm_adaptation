@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -419,3 +420,72 @@ def test_main_does_not_apply_eval_split_override_when_empty(
     tune_mod.main()
 
     assert seen_split_override["value"] is False
+
+
+def test_main_resumes_partial_progress_and_skips_completed_evals(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = _mk_cfg(tmp_path)
+    cfg.tau_list = [0.1, 0.2]
+    cfg.ab_output_dir.mkdir(parents=True, exist_ok=True)
+    cfg.transform_output_dir.mkdir(parents=True, exist_ok=True)
+    cfg.run_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.ab_output_dir / "ab_multi_k.pt").write_bytes(b"ready")
+    c_ab_dir = cfg.ab_output_dir / "c_0p1"
+    c_tr_dir = cfg.transform_output_dir / "c_0p1"
+    c_ab_dir.mkdir(parents=True, exist_ok=True)
+    c_tr_dir.mkdir(parents=True, exist_ok=True)
+    ab_path = c_ab_dir / "ab_k_64.pt"
+    transformed_done = c_tr_dir / "ab_k_64_tau_0.1.pt"
+    ab_path.write_bytes(b"ab")
+    transformed_done.write_bytes(b"done")
+
+    progress_path = tune_mod._progress_state_path(cfg)
+    progress_payload = {
+        "version": 1,
+        "signature": tune_mod._resume_signature(cfg),
+        "completed_trials": [
+            {
+                "c": 0.1,
+                "k": 64,
+                "tau": 0.1,
+                "val_correctness": 0.4,
+                "ab_path": str(ab_path),
+                "transformed_path": str(transformed_done),
+                "eval_artifacts_dir": str(cfg.run_dir / "artifacts_prev"),
+            }
+        ],
+        "updated_at_unix": 0.0,
+    }
+    progress_path.write_text(json.dumps(progress_payload, indent=2) + "\n", encoding="utf-8")
+
+    calls = {"transform": 0, "eval": 0}
+
+    _patch_main_dependencies(monkeypatch, cfg, metric=0.5)
+    monkeypatch.setattr(tune_mod, "_compute_ab_for_all_k", lambda *_args, **_kwargs: None)
+
+    def _transform(_cfg: TuneKTauConfig, _ab_path: Path, _tau: float, transformed_path: Path) -> None:
+        calls["transform"] += 1
+        transformed_path.parent.mkdir(parents=True, exist_ok=True)
+        transformed_path.write_bytes(b"new")
+
+    def _run_shell(cmd: str, cwd: Path) -> SimpleNamespace:
+        if "eval-closed-form-cp" in cmd:
+            calls["eval"] += 1
+        return SimpleNamespace(
+            stdout=f"Artifacts: {(cfg.run_dir / 'artifacts').resolve()}\n",
+            returncode=0,
+            cwd=cwd,
+        )
+
+    monkeypatch.setattr(tune_mod, "_transform_ab_for_tau", _transform)
+    monkeypatch.setattr(tune_mod, "_run_shell", _run_shell)
+
+    tune_mod.main()
+
+    assert calls["transform"] == 1
+    assert calls["eval"] == 1
+    trials = json.loads((cfg.run_dir / "trials.json").read_text(encoding="utf-8"))
+    assert len(trials) == 2
+    assert any(float(t["tau"]) == pytest.approx(0.1) for t in trials)
+    assert any(float(t["tau"]) == pytest.approx(0.2) for t in trials)

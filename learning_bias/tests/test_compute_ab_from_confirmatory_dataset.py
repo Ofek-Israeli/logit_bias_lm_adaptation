@@ -175,3 +175,45 @@ def test_transform_ab_with_tau_formula(tmp_path: Path, monkeypatch: pytest.Monke
     expected = torch.log(ab[:, 0] + torch.exp(torch.tensor(1.0 / tau)) * ab[:, 1])
     assert out.shape == (3,)
     assert torch.allclose(out, expected.float(), atol=1e-6, rtol=1e-6)
+
+
+def test_transform_ab_with_tau_clamps_non_positive_before_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    input_pt = tmp_path / "ab.pt"
+    output_pt = tmp_path / "out.pt"
+    ab = torch.tensor(
+        [
+            [0.0, 0.0],   # exactly zero -> clamped
+            [-1.0, 0.0],  # negative -> clamped
+            [0.5, 0.5],   # positive -> unchanged path
+        ],
+        dtype=torch.float32,
+    )
+    torch.save(ab, input_pt)
+    tau = 1.0
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "transform_A_B_with_tau.py",
+            "--input-pt",
+            str(input_pt),
+            "--tau",
+            str(tau),
+            "--output-pt",
+            str(output_pt),
+            "--expected-size",
+            "3",
+        ],
+    )
+    transform_ab_main()
+
+    out = torch.load(output_pt)
+    transformed_input = ab[:, 0].double() + torch.exp(torch.tensor(1.0 / tau, dtype=torch.float64)) * ab[:, 1].double()
+    min_positive = torch.finfo(torch.float64).tiny
+    expected = torch.log(torch.clamp(transformed_input, min=min_positive)).float()
+    assert out.shape == (3,)
+    assert torch.isfinite(out).all()
+    assert torch.allclose(out, expected, atol=1e-6, rtol=1e-6)
