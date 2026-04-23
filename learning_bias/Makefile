@@ -15,7 +15,7 @@ export LB_GPU := $(GPU)
         baseline \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset transform_iwre_with_tau transform_A_B_with_tau tune-k-tau tune-tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset transform_iwre_with_tau transform_A_B_with_tau tune-c-k-tau tune-tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -80,8 +80,8 @@ help:
 	@echo "    make transform_A_B_with_tau INPUT=... TAU=... [OUTPUT_PT=...]"
 	@echo "        Componentwise transform for A/B tensor: out=A+exp(1/tau)*B"
 	@echo ""
-	@echo "    make LB_CONFIG_FILE=configs/targets/tune_k_tau.cfg tune-k-tau"
-	@echo "        Grid-search over k and tau; writes matrix and best transformed .pt"
+	@echo "    make LB_CONFIG_FILE=configs/targets/tune_c_k_tau.cfg tune-c-k-tau"
+	@echo "        Grid-search over c, k and tau; writes per-c matrices and best transformed .pt"
 	@echo ""
 	@echo "    make LB_CONFIG_FILE=configs/targets/tune_tau.cfg tune-tau"
 	@echo "        Tune tau with configurable skopt GP-BO or Optuna TPE backend"
@@ -214,6 +214,7 @@ MAX_ROWS ?=
 DTYPE ?=
 DEVICES ?=
 C ?=
+C_LIST ?=
 
 calculate_log_z_from_dataset:
 	@if [ -z "$(strip $(INPUT))" ]; then \
@@ -264,6 +265,7 @@ calculate_A_B_from_confirmatory_dataset:
 	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_INPUT_JSONL_PATH',''))" )}"; \
 	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'AB_NUM_SAMPLED_POSITIONS',0))" )}"; \
 	K_LIST_ARG="$${K_LIST:-}"; \
+	C_LIST_ARG="$${C_LIST:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_C_LIST',''))" )}"; \
 	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_OUTPUT_PT_PATH',''))" )}"; \
 	C_ARG="$${C:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_C','0.0'))" )}"; \
 	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
@@ -281,6 +283,7 @@ calculate_A_B_from_confirmatory_dataset:
 		exit 1; \
 	fi; \
 	CMD="$(PYTHON) delta/compute_A_B_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\" --c \"$$C_ARG\""; \
+	if [ -n "$$(echo "$$C_LIST_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --c-list \"$$C_LIST_ARG\""; fi; \
 	if [ -n "$$(echo "$$K_LIST_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k-list \"$$K_LIST_ARG\""; fi; \
 	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
 	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
@@ -345,7 +348,7 @@ transform_A_B_with_tau:
 	fi; \
 	$(PYTHON) delta/transform_A_B_with_tau.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --output-pt "$$OUTPUT_ARG"
 
-tune-k-tau:
+tune-c-k-tau:
 	$(PYTHON) delta/tune_k_tau.py
 
 tune-tau:

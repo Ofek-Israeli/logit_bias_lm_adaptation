@@ -40,7 +40,7 @@ config DESIGNATION_TRANSFORM_A_B_WITH_TAU
     bool "transform_A_B_with_tau"
 
 config DESIGNATION_TUNE_K_TAU
-    bool "tune-k-tau"
+    bool "tune-c-k-tau"
 
 config DESIGNATION_TUNE_TAU
     bool "tune-tau"
@@ -77,7 +77,7 @@ config DESIGNATION
     default "calculate_iwre_from_confirmatory_dataset" if DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
     default "calculate_A_B_from_confirmatory_dataset" if DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET
     default "transform_A_B_with_tau" if DESIGNATION_TRANSFORM_A_B_WITH_TAU
-    default "tune-k-tau" if DESIGNATION_TUNE_K_TAU
+    default "tune-c-k-tau" if DESIGNATION_TUNE_K_TAU
     default "tune-tau" if DESIGNATION_TUNE_TAU
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
@@ -697,7 +697,7 @@ config AB_TRANSFORM_OUTPUT_PT_PATH
 
 endmenu
 
-menu "tune-k-tau target config"
+menu "tune-c-k-tau target config"
     depends on DESIGNATION_TUNE_K_TAU
 
 config TUNE_K_TAU_INPUT_JSONL_PATH
@@ -716,9 +716,9 @@ config TUNE_K_TAU_TAU_LIST
     string "tau list (comma-separated positive floats)"
     default "1.0"
 
-config TUNE_K_TAU_C
-    string "Constant c for A/B denominator regularization"
-    default "0.0"
+config TUNE_K_TAU_C_LIST
+    string "c sweep list (comma-separated positive floats)"
+    default "0.1"
 
 config TUNE_K_TAU_AB_OUTPUT_DIR
     string "Directory for per-k A/B tensors"
@@ -735,6 +735,10 @@ config TUNE_K_TAU_MATRIX_TXT_PATH
 config TUNE_K_TAU_BEST_PT_PATH
     string "Best transformed .pt output path"
     default "outputs/tune_k_tau/best_transformed.pt"
+
+config TUNE_K_TAU_EVAL_CFG_PATH
+    string "Eval closed-form config path override (empty uses default target config path)"
+    default ""
 
 config TUNE_K_TAU_EVAL_CF_SPLIT_OVERRIDE
     string "Temporary eval split override for eval_closed_form_cp (empty = no override)"
@@ -789,6 +793,10 @@ config TAU_TUNE_INPUT_PT_PATH
     default ""
     help
       Path to input IWRE tensor passed to transform_iwre_with_tau INPUT=...
+
+config TAU_TUNE_EVAL_CFG_PATH
+    string "Eval closed-form config path override (empty uses default target config path)"
+    default ""
 
 config TAU_TUNE_MIN
     string "Tau minimum"
