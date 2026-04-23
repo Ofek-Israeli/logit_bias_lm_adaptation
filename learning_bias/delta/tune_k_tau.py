@@ -61,6 +61,7 @@ class TuneKTauConfig:
     transform_output_dir: Path
     matrix_txt_path: Path
     best_pt_path: Path
+    eval_cf_split_override: str
     eval_cfg_path: Path
     project_root: Path
     run_dir: Path
@@ -129,11 +130,20 @@ def _run_shell(command: str, cwd: Path) -> subprocess.CompletedProcess[str]:
 
 def _set_eval_checkpoint_path(eval_cfg_path: Path, checkpoint: str) -> None:
     target_line = f'CONFIG_EVAL_CF_CHECKPOINT_PATH="{checkpoint}"'
+    _set_eval_config_key(eval_cfg_path, "CONFIG_EVAL_CF_CHECKPOINT_PATH", target_line)
+
+
+def _set_eval_split_path(eval_cfg_path: Path, split: str) -> None:
+    target_line = f'CONFIG_EVAL_CF_SPLIT="{split}"'
+    _set_eval_config_key(eval_cfg_path, "CONFIG_EVAL_CF_SPLIT", target_line)
+
+
+def _set_eval_config_key(eval_cfg_path: Path, key_prefix: str, target_line: str) -> None:
     lines = eval_cfg_path.read_text().splitlines()
     replaced = False
     new_lines: list[str] = []
     for line in lines:
-        if line.startswith("CONFIG_EVAL_CF_CHECKPOINT_PATH="):
+        if line.startswith(f"{key_prefix}="):
             new_lines.append(target_line)
             replaced = True
         else:
@@ -198,6 +208,7 @@ def _read_cfg(project_root: Path, cfg: dict[str, str]) -> TuneKTauConfig:
     max_rows = get_int(cfg, "TUNE_K_TAU_MAX_ROWS", 0)
     progress_log_every = get_int(cfg, "TUNE_K_TAU_PROGRESS_LOG_EVERY", 200)
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH", "").strip()
+    eval_cf_split_override = get_str(cfg, "TUNE_K_TAU_EVAL_CF_SPLIT_OVERRIDE", "").strip()
 
     timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     run_dir = (project_root / "outputs" / "tune_k_tau" / timestamp).resolve()
@@ -233,6 +244,7 @@ def _read_cfg(project_root: Path, cfg: dict[str, str]) -> TuneKTauConfig:
         transform_output_dir=transform_output_dir,
         matrix_txt_path=matrix_txt_path,
         best_pt_path=best_pt_path,
+        eval_cf_split_override=eval_cf_split_override,
         eval_cfg_path=eval_cfg_path,
         project_root=project_root,
         run_dir=run_dir,
@@ -308,8 +320,16 @@ def main() -> None:
     started = time.perf_counter()
 
     try:
+        if tune_cfg.eval_cf_split_override:
+            _set_eval_split_path(tune_cfg.eval_cfg_path, tune_cfg.eval_cf_split_override)
+            log.info("Temporarily overriding CONFIG_EVAL_CF_SPLIT=%s", tune_cfg.eval_cf_split_override)
+
         ab_multi_path = (tune_cfg.ab_output_dir / "ab_multi_k.pt").resolve()
-        _compute_ab_for_all_k(tune_cfg, ab_multi_path)
+        if ab_multi_path.is_file():
+            log.info("Reusing existing multi-k A/B checkpoint: %s", ab_multi_path)
+        else:
+            log.info("Computing multi-k A/B checkpoint: %s", ab_multi_path)
+            _compute_ab_for_all_k(tune_cfg, ab_multi_path)
         ab_paths = _materialize_per_k_ab(ab_multi_path, tune_cfg.k_list, tune_cfg.ab_output_dir)
 
         for k in tune_cfg.k_list:
@@ -318,7 +338,11 @@ def main() -> None:
             for tau in tune_cfg.tau_list:
                 tau_s = format(tau, ".12g")
                 transformed_path = (tune_cfg.transform_output_dir / f"ab_k_{k}_tau_{tau_s}.pt").resolve()
-                _transform_ab_for_tau(tune_cfg, ab_path, tau, transformed_path)
+                if transformed_path.is_file():
+                    log.info("Reusing existing transformed checkpoint for k=%d tau=%s: %s", k, tau_s, transformed_path)
+                else:
+                    log.info("Computing transformed checkpoint for k=%d tau=%s: %s", k, tau_s, transformed_path)
+                    _transform_ab_for_tau(tune_cfg, ab_path, tau, transformed_path)
 
                 _set_eval_checkpoint_path(tune_cfg.eval_cfg_path, str(transformed_path))
                 eval_proc = _run_shell(EVAL_CMD, cwd=tune_cfg.project_root)

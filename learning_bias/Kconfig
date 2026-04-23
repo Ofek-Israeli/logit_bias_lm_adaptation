@@ -736,6 +736,10 @@ config TUNE_K_TAU_BEST_PT_PATH
     string "Best transformed .pt output path"
     default "outputs/tune_k_tau/best_transformed.pt"
 
+config TUNE_K_TAU_EVAL_CF_SPLIT_OVERRIDE
+    string "Temporary eval split override for eval_closed_form_cp (empty = no override)"
+    default ""
+
 config TUNE_K_TAU_DEVICES
     string "Device list override for A/B compute"
     default ""
