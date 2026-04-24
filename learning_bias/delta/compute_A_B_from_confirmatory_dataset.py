@@ -179,11 +179,13 @@ def _sample_positions_ordered(num_tokens: int, *, s: int, seed: int, row_index: 
     if num_tokens <= 0:
         return []
     take = min(s, num_tokens)
-    if take == num_tokens:
-        return list(range(num_tokens))
     row_seed = (int(seed) * 1_000_003 + int(row_index) * 97_409) & 0xFFFFFFFF
     rng = random.Random(row_seed)
     # Keep deterministic random order so prefixes [0:k] define nested subsets.
+    if take == num_tokens:
+        # Important for multi-k sharing: when k < num_tokens <= max_k, sampled[:k]
+        # must remain an unbiased random subset instead of a positional prefix.
+        return [int(x) for x in rng.sample(range(num_tokens), num_tokens)]
     return [int(x) for x in rng.sample(range(num_tokens), take)]
 
 
