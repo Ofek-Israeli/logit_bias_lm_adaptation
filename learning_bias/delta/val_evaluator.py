@@ -13,6 +13,7 @@ import time
 import torch
 from transformers import GenerationConfig
 
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
@@ -86,12 +87,18 @@ def evaluate_validation(
         ).to(device)
 
         with torch.no_grad():
+            extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                tokenizer=tokenizer,
+                problem=batch_problems[0] if batch_problems else None,
+                input_ids=encoded["input_ids"],
+                stop_strings=stop_strings,
+            )
             outputs = model.generate(
                 **encoded,
                 generation_config=gen_config,
                 logits_processor=[bias_proc],
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=stop_strings, tokenizer=tokenizer,
+                **extra_generate_kwargs,
             )
 
         prompt_len = encoded["input_ids"].shape[1]

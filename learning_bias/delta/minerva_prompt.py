@@ -7,12 +7,18 @@ each formatted as ``Problem:\\n{problem}\\n\\nSolution: {solution}\\n\\n``.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from lm_eval.tasks.minerva_math.utils import list_fewshot_samples
 
 from aime_harness_adapter import get_aime_stop_strings, render_aime_prompt
+from config_loader import get_hendrycks_prompt_mode, load_config
 from response_format import append_mc_output_instructions
 
 STOP_STRING = "Problem:"
+HENDRYCKS_FINAL_ANSWER_STOP = "__LB_STOP_AFTER_FINAL_ANSWER_LINE__"
+HENDRYCKS_SIMPLE_STOP_STRINGS = [STOP_STRING]
+HENDRYCKS_FINAL_CONTRACT_STOP_STRINGS = [HENDRYCKS_FINAL_ANSWER_STOP]
 GPQA_STOP_STRING = "Question:"
 GPQA_STOP_STRINGS = [GPQA_STOP_STRING, "</s>", "<|im_end|>"]
 GSM8K_STOP_STRING = "Question:"
@@ -68,7 +74,14 @@ def build_prompt(
             return append_mc_output_instructions(problem_text, benchmark=benchmark)
         return problem_text
     if benchmark == "hendrycks_math":
-        # Match lm-eval hendrycks_math doc_to_text.
+        if _resolve_hendrycks_prompt_mode() == "final_answer_contract":
+            return (
+                "Solve the following math problem step by step. Show your reasoning clearly, "
+                "then end with a line of the form:\n\n"
+                "Final answer: <answer>\n\n"
+                "Problem:\n"
+                f"{problem_text}\n"
+            )
         return f"Problem: {problem_text}\nAnswer:"
     return FEWSHOT_PREFIX + "Problem:\n" + problem_text + "\n\nSolution:"
 
@@ -87,6 +100,19 @@ def get_stop_strings_for_prompt(prompt_text: str, problem: dict | None = None) -
         return HUMANEVAL_INSTRUCT_STOP_STRINGS
     if problem is not None and str(problem.get("benchmark", "")).lower() == "gpqa":
         return GPQA_STOP_STRINGS
+    if problem is not None and str(problem.get("benchmark", "")).lower() == "hendrycks_math":
+        if _resolve_hendrycks_prompt_mode() == "final_answer_contract":
+            return HENDRYCKS_FINAL_CONTRACT_STOP_STRINGS
+        return HENDRYCKS_SIMPLE_STOP_STRINGS
     if prompt_text.lstrip().startswith(GPQA_STOP_STRING):
         return GPQA_STOP_STRINGS
     return [STOP_STRING]
+
+
+@lru_cache(maxsize=1)
+def _resolve_hendrycks_prompt_mode() -> str:
+    try:
+        cfg = load_config()
+        return get_hendrycks_prompt_mode(cfg)
+    except Exception:
+        return "simple_problem_answer"

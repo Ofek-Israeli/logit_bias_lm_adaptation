@@ -36,6 +36,7 @@ from config_loader import (
 )
 from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from model_load_utils import load_causal_lm
 from reward import compute_correctness
 from response_format import extract_explanation_only, extract_final_answer_letter
@@ -279,13 +280,18 @@ def _generate_rows_for_problem(
         if device.startswith("cuda:") and torch.cuda.is_available():
             torch.cuda.manual_seed_all(batch_seed)
         with torch.no_grad():
+            extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                tokenizer=tokenizer,
+                problem=prob,
+                input_ids=input_ids,
+                stop_strings=stop_strings,
+            )
             outputs = model.generate(
                 input_ids=input_ids,
                 attention_mask=attention_mask,
                 generation_config=gen_config,
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=stop_strings,
-                tokenizer=tokenizer,
+                **extra_generate_kwargs,
             )
         prompt_len = input_ids.shape[1]
         for local_j in range(this_batch):

@@ -176,6 +176,57 @@ config MC_STRICT_FINAL_ANSWER_PARSING
       explicit answer markers (e.g., "Answer: (B)") and ignore incidental
       letters in explanation text.
 
+choice
+    prompt "Hendrycks-MATH prompt mode"
+    default HENDRYCKS_PROMPT_MODE_SIMPLE
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+
+config HENDRYCKS_PROMPT_MODE_SIMPLE
+    bool "Simple prompt: Problem/Answer"
+    help
+      Use:
+        Problem: {question}
+        Answer:
+
+config HENDRYCKS_PROMPT_MODE_FINAL_ANSWER_CONTRACT
+    bool "Final-answer-contract prompt"
+    help
+      Use the verbose instruction prompt ending with an explicit
+      "Final answer: <answer>" line contract.
+
+endchoice
+
+config HENDRYCKS_PROMPT_MODE
+    string "Hendrycks prompt mode string"
+    default "simple_problem_answer" if HENDRYCKS_PROMPT_MODE_SIMPLE
+    default "final_answer_contract" if HENDRYCKS_PROMPT_MODE_FINAL_ANSWER_CONTRACT
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+
+choice
+    prompt "Hendrycks-MATH extraction mode"
+    default HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+
+config HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
+    bool "last non-nested $...$ OR last boxed"
+    help
+      Prefer the last non-nested $...$ span from model output; if unavailable,
+      fall back to extracting the last \\boxed{...}.
+
+config HENDRYCKS_EXTRACTION_MODE_FINAL_LINE_THEN_LAST_DOLLAR
+    bool "legacy: final-answer-line then last dollar"
+    help
+      Backward-compatible mode that first uses explicit "Final answer:" lines,
+      then falls back to last non-nested $...$.
+
+endchoice
+
+config HENDRYCKS_EXTRACTION_MODE
+    string "Hendrycks extraction mode string"
+    default "last_dollar_or_last_boxed" if HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
+    default "final_line_then_last_dollar" if HENDRYCKS_EXTRACTION_MODE_FINAL_LINE_THEN_LAST_DOLLAR
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+
 config RUN_NAME
     string "Run name"
     default ""

@@ -53,6 +53,7 @@ from dataset_artifacts import (
 )
 from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from model_load_utils import load_causal_lm
 from reward import compute_correctness, compute_reward
 
@@ -224,12 +225,17 @@ def _materialize_rows_for_problem(
 
     # Phase 1: sample one trajectory from the original prompt.
     with torch.no_grad():
+        traj_generate_kwargs = build_hendrycks_generate_kwargs(
+            tokenizer=tokenizer,
+            problem=prob,
+            input_ids=prompt_ids,
+            stop_strings=stop_strings,
+        )
         traj_outputs = model.generate(
             prompt_ids,
             generation_config=gen_config_traj,
             pad_token_id=tokenizer.pad_token_id,
-            stop_strings=stop_strings,
-            tokenizer=tokenizer,
+            **traj_generate_kwargs,
         )
     gen_ids = traj_outputs[0, prompt_ids.shape[1] :]
     gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
@@ -302,13 +308,18 @@ def _materialize_rows_for_problem(
         # Repeat continuation sampling M times per (position, token).
         for _m in range(num_continuations):
             with torch.no_grad():
+                cont_generate_kwargs = build_hendrycks_generate_kwargs(
+                    tokenizer=tokenizer,
+                    problem=prob,
+                    input_ids=input_ids,
+                    stop_strings=stop_strings,
+                )
                 continuations = model.generate(
                     input_ids,
                     attention_mask=attention_mask,
                     generation_config=gen_config_cont,
                     pad_token_id=tokenizer.pad_token_id,
-                    stop_strings=stop_strings,
-                    tokenizer=tokenizer,
+                    **cont_generate_kwargs,
                 )
 
             # Convert sampled continuations into schema rows.

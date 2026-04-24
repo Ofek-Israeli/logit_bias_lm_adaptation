@@ -4,6 +4,8 @@ from typing import Literal
 import torch
 import transformers
 
+HENDRYCKS_FINAL_ANSWER_STOP = "__LB_STOP_AFTER_FINAL_ANSWER_LINE__"
+
 
 def pad_and_concat(
     max_length: int,
@@ -111,19 +113,57 @@ class MultiTokenEOSCriteria(transformers.StoppingCriteria):
         return False not in self.done_tracker
 
 
+class FinalAnswerLineCriteria(transformers.StoppingCriteria):
+    """Stop after `Final answer: ...` line is terminated by newline."""
+
+    def __init__(
+        self,
+        tokenizer: transformers.PreTrainedTokenizer,
+        initial_decoder_input_length: int,
+        batch_size: int,
+    ) -> None:
+        self.initial_decoder_input_length = int(initial_decoder_input_length)
+        self.done_tracker = [False] * int(batch_size)
+        self.tokenizer = tokenizer
+
+    def __call__(self, input_ids, scores, **kwargs) -> bool:
+        generated_ids = input_ids[:, self.initial_decoder_input_length :]
+        generated_texts = self.tokenizer.batch_decode(generated_ids, skip_special_tokens=False)
+        for i, done in enumerate(self.done_tracker):
+            if done:
+                continue
+            text = str(generated_texts[i])
+            marker = text.rfind("Final answer:")
+            if marker < 0:
+                continue
+            tail = text[marker:]
+            if "\n" in tail:
+                self.done_tracker[i] = True
+        return all(self.done_tracker)
+
+
 def stop_sequences_criteria(
     tokenizer: transformers.PreTrainedTokenizer,
     stop_sequences: list[str],
     initial_decoder_input_length: int,
     batch_size: int,
 ) -> transformers.StoppingCriteriaList:
-    return transformers.StoppingCriteriaList(
-        [
-            *[
-                MultiTokenEOSCriteria(
-                    sequence, tokenizer, initial_decoder_input_length, batch_size
+    criteria: list[transformers.StoppingCriteria] = []
+    for sequence in stop_sequences:
+        if sequence == HENDRYCKS_FINAL_ANSWER_STOP:
+            criteria.append(
+                FinalAnswerLineCriteria(
+                    tokenizer=tokenizer,
+                    initial_decoder_input_length=initial_decoder_input_length,
+                    batch_size=batch_size,
                 )
-                for sequence in stop_sequences
-            ],
-        ]
+            )
+            continue
+        criteria.append(
+            MultiTokenEOSCriteria(
+                sequence, tokenizer, initial_decoder_input_length, batch_size
+            )
+        )
+    return transformers.StoppingCriteriaList(
+        criteria
     )

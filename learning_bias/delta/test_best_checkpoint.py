@@ -34,6 +34,7 @@ from config_loader import (
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
@@ -152,11 +153,17 @@ def main() -> None:
         ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
 
         with torch.no_grad():
+            extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                tokenizer=tokenizer,
+                problem=problem,
+                input_ids=ids,
+                stop_strings=stop_strings,
+            )
             out = model.generate(
                 ids, generation_config=gen_config,
                 logits_processor=LogitsProcessorList([hf_proc]),
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=stop_strings, tokenizer=tokenizer,
+                **extra_generate_kwargs,
             )
         gen_ids = out[0, ids.shape[1]:]
         gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
@@ -208,11 +215,17 @@ def main() -> None:
             stop_strings = get_stop_strings_for_prompt(prompt, problem)
             ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
             with torch.no_grad():
+                extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                    tokenizer=tokenizer,
+                    problem=problem,
+                    input_ids=ids,
+                    stop_strings=stop_strings,
+                )
                 out = model.generate(
                     ids, generation_config=gen_config,
                     logits_processor=LogitsProcessorList([hf_proc_logz]),
                     pad_token_id=tokenizer.pad_token_id,
-                    stop_strings=stop_strings, tokenizer=tokenizer,
+                    **extra_generate_kwargs,
                 )
             gen_ids_lz = out[0, ids.shape[1]:]
             gen_text_lz = tokenizer.decode(gen_ids_lz, skip_special_tokens=True)

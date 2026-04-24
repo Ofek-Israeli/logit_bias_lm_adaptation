@@ -38,6 +38,7 @@ def _worker_fn(
     result_queue: mp.Queue,
 ) -> None:
     """Worker loop: load model on *device*, then process tasks until shutdown."""
+    from hendrycks_stop import build_hendrycks_generate_kwargs
     from minerva_prompt import build_prompt, get_stop_strings_for_prompt
     from reward import compute_reward
     from val_evaluator import evaluate_validation
@@ -67,6 +68,7 @@ def _worker_fn(
         attention_mask: torch.Tensor | None,
         gen_config: GenerationConfig,
         stop_strings: list[str],
+        problem: dict | None,
     ) -> torch.Tensor:
         """Run generation and recursively split batch on CUDA OOM."""
         local_cfg = GenerationConfig(**gen_config.to_dict())
@@ -75,9 +77,15 @@ def _worker_fn(
                 kwargs = {
                     "generation_config": local_cfg,
                     "pad_token_id": tokenizer.pad_token_id,
-                    "stop_strings": stop_strings,
-                    "tokenizer": tokenizer,
                 }
+                kwargs.update(
+                    build_hendrycks_generate_kwargs(
+                        tokenizer=tokenizer,
+                        problem=problem,
+                        input_ids=input_ids,
+                        stop_strings=stop_strings,
+                    )
+                )
                 if attention_mask is not None:
                     kwargs["attention_mask"] = attention_mask
                 return model.generate(input_ids, **kwargs)
@@ -104,12 +112,14 @@ def _worker_fn(
                 None if attention_mask is None else attention_mask[:mid],
                 gen_config,
                 stop_strings,
+                problem,
             )
             right = _generate_with_adaptive_batch(
                 input_ids[mid:],
                 None if attention_mask is None else attention_mask[mid:],
                 gen_config,
                 stop_strings,
+                problem,
             )
             # Left/right recursive calls can produce different output lengths;
             # pad to merge safely.
@@ -176,6 +186,7 @@ def _worker_fn(
             attention_mask=None,
             gen_config=gen_config_traj,
             stop_strings=stop_strings,
+            problem=prob,
         )
         gen_ids = traj_outputs[0, prompt_ids.shape[1] :]
         gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
@@ -270,6 +281,7 @@ def _worker_fn(
                     attention_mask=attention_mask,
                     gen_config=gen_config_cont,
                     stop_strings=stop_strings,
+                    problem=prob,
                 )
                 for j in range(batch_size_a):
                     abs_j = chunk_start + j

@@ -205,7 +205,8 @@ python3 eval/dataset_index_manifest.py --task minerva_math --split test
 Two modes, configured via the "Reward mode" choice in menuconfig:
 
 1. `correctness` -- binary 0/1
-   - All supported benchmarks route through lm-eval built-ins (`process_results`, task filters, and task metrics), including `minerva_math`, `hendrycks_math`, `gpqa`, `gsm8k`, `aime`, `ifeval`, and `humaneval*`.
+   - All supported benchmarks route through lm-eval built-ins (task filters/metrics and normalization helpers), including `minerva_math`, `hendrycks_math`, `gpqa`, `gsm8k`, `aime`, `ifeval`, and `humaneval*`.
+   - Hendrycks-MATH extraction policy is centralized in `reward.py`: apply lm-eval stop-string behavior (`until: ["Problem:"]`), take the **last non-nested `$...$`** span from model output as final answer (fallback: full text if none), then compare with lm-eval Hendrycks normalization/equivalence (`is_equiv`/`strip_string`) against the gold final boxed answer.
    - Unknown/missing benchmark labels fail fast instead of silently falling back.
 2. `correctness - length/max_length` -- correctness minus generated tokens / max_length
 
