@@ -15,7 +15,7 @@ export LB_GPU := $(GPU)
         baseline \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset transform_iwre_with_tau tune-tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset transform_iwre_with_tau transform_A_B_with_tau tune-c-k-tau tune-tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -42,7 +42,7 @@ help:
 	@echo "    make train-lora-split TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
 	@echo "        Same via torchrun (DDP on N GPUs; align DEVICE with each rank)"
 	@echo ""
-	@echo "    make build_counterfactual_datasetLB_CONFIG_FILE=configs/targets/build_counterfactual_dataset.cfg:"
+	@echo "    make build_counterfactual_dataset LB_CONFIG_FILE=configs/targets/build_counterfactual_dataset.cfg:"
 	@echo "        Generate counterfactual dataset"
 	@echo ""
 	@echo "    make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/build_confirmatory_dataset.cfg:"
@@ -65,6 +65,10 @@ help:
 #	@echo "          1{ Y_{j,k,t_{j,k,l}} = y } / pi0( y | X_j, Y_{j,k,1 : t_{j,k,l}-1} ) * r(Y_{j,k})"
 #	@echo "        \`\`\`"
 	@echo ""
+	@echo "    make calculate_A_B_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/calculate_A_B_from_confirmatory_dataset.cfg:"
+	@echo "        Calculate per-token A(y), B(y) from confirmatory JSONL (supports multi-GPU)"
+	@echo "        Requires AB_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo ""
 	@echo "    make transform_iwre_with_tau INPUT=... TAU=... [OUTPUT_PT=...]"
 	@echo "        Exact componentwise tau transform for IWRE .pt vector"
 #	@echo "        **Transformation:** same length vector; for each component **y** (scalar entry):"
@@ -72,6 +76,12 @@ help:
 #	@echo "        out[y] = log( 1 + (exp(1/tau) - 1) * in[y] )"
 #	@echo "        \`\`\`"
 #	@echo "        (equivalently: **log1p( (exp(1/tau)-1) * in[y] )** with domain check **1 + (...) * in[y] > 0**)"
+	@echo ""
+	@echo "    make transform_A_B_with_tau INPUT=... TAU=... [OUTPUT_PT=...]"
+	@echo "        Componentwise transform for A/B tensor: out=A+exp(1/tau)*B"
+	@echo ""
+	@echo "    make LB_CONFIG_FILE=configs/targets/tune_c_k_tau.cfg tune-c-k-tau"
+	@echo "        Grid-search over c, k and tau; writes per-c matrices and best transformed .pt"
 	@echo ""
 	@echo "    make LB_CONFIG_FILE=configs/targets/tune_tau.cfg tune-tau"
 	@echo "        Tune tau with configurable skopt GP-BO or Optuna TPE backend"
@@ -196,12 +206,15 @@ OUTPUT_PT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/log_estimation_
 NUM_SAMPLED_POSITIONS ?=
 TAU ?=
 S ?=
+K_LIST ?=
 MODEL_NAME ?=
 SEED ?=
 BATCH_SIZE ?=
 MAX_ROWS ?=
 DTYPE ?=
 DEVICES ?=
+C ?=
+C_LIST ?=
 
 calculate_log_z_from_dataset:
 	@if [ -z "$(strip $(INPUT))" ]; then \
@@ -248,6 +261,38 @@ calculate_iwre_from_confirmatory_dataset:
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
 	eval $$CMD
 
+calculate_A_B_from_confirmatory_dataset:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_INPUT_JSONL_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'AB_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	K_LIST_ARG="$${K_LIST:-}"; \
+	C_LIST_ARG="$${C_LIST:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_C_LIST',''))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_OUTPUT_PT_PATH',''))" )}"; \
+	C_ARG="$${C:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_C','0.0'))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set AB_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$K_LIST_ARG" | tr -d '[:space:]')" ]; then \
+		if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
+			echo "S is required and must be > 0 (or set AB_NUM_SAMPLED_POSITIONS in config), unless K_LIST is provided."; \
+			exit 1; \
+		fi; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set AB_OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/compute_A_B_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\" --c \"$$C_ARG\""; \
+	if [ -n "$$(echo "$$C_LIST_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --c-list \"$$C_LIST_ARG\""; fi; \
+	if [ -n "$$(echo "$$K_LIST_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k-list \"$$K_LIST_ARG\""; fi; \
+	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
+	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
+	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
+	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
+	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
+	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	eval $$CMD
+
 transform_iwre_with_tau:
 	@INPUT_ARG="$${INPUT:-}"; \
 	TAU_ARG="$${TAU:-}"; \
@@ -273,6 +318,38 @@ transform_iwre_with_tau:
 		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_tau_"$$TAU_ARG"_transformed.pt; \
 	fi; \
 	$(PYTHON) delta/transform_iwre_with_tau.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --output-pt "$$OUTPUT_ARG"
+
+transform_A_B_with_tau:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_TRANSFORM_INPUT_PT_PATH',''))" )}"; \
+	TAU_ARG="$${TAU:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_TRANSFORM_TAU',''))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set AB_TRANSFORM_INPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$TAU_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TAU is required (or set AB_TRANSFORM_TAU in config)."; \
+		exit 1; \
+	fi; \
+	$(PYTHON) -c "tau=float('$$TAU_ARG'); import sys; sys.exit(0 if tau > 0 else 1)" || { \
+		echo "TAU must be > 0, got '$$TAU_ARG'."; \
+		exit 1; \
+	}; \
+	if [ -n "$${OUTPUT_PT:-}" ]; then \
+		OUTPUT_ARG="$$OUTPUT_PT"; \
+	else \
+		OUTPUT_ARG="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_TRANSFORM_OUTPUT_PT_PATH',''))" )"; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		INPUT_DIR="$${INPUT_ARG%/*}"; \
+		INPUT_FILE="$${INPUT_ARG##*/}"; \
+		INPUT_STEM="$${INPUT_FILE%.pt}"; \
+		if [ "$$INPUT_DIR" = "$$INPUT_ARG" ]; then INPUT_DIR="."; fi; \
+		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_tau_"$$TAU_ARG"_ab_transformed.pt; \
+	fi; \
+	$(PYTHON) delta/transform_A_B_with_tau.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --output-pt "$$OUTPUT_ARG"
+
+tune-c-k-tau:
+	$(PYTHON) delta/tune_k_tau.py
 
 tune-tau:
 	$(PYTHON) delta/tune_tau.py
