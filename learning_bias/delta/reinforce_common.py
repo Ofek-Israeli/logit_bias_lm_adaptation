@@ -12,7 +12,8 @@ import torch.nn.functional as F
 from transformers import GenerationConfig, LogitsProcessor, LogitsProcessorList
 
 sys.path.insert(0, os.path.dirname(__file__))
-from minerva_prompt import STOP_STRING
+from minerva_prompt import STOP_STRING, build_prompt, get_stop_strings_for_prompt
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from reward import compute_correctness, compute_reward
 
 
@@ -84,20 +85,29 @@ def sample_trajectories(
 
     bias_proc = BiasLogitsProcessor(bias)
     if stop_strings is None:
-        stop_strings = [STOP_STRING]
+        if isinstance(problem, dict) and isinstance(problem.get("problem"), str):
+            prompt_text = build_prompt(str(problem["problem"]), problem)
+            stop_strings = get_stop_strings_for_prompt(prompt_text, problem)
+        else:
+            stop_strings = [STOP_STRING]
 
     # Phase 1: Batched generation -- all N trajectories in one call
     expanded_ids = prompt_ids.expand(num_trajectories, -1)
     expanded_mask = torch.ones_like(expanded_ids)
     with torch.no_grad():
+        extra_generate_kwargs = build_hendrycks_generate_kwargs(
+            tokenizer=tokenizer,
+            problem=problem,
+            input_ids=expanded_ids,
+            stop_strings=stop_strings,
+        )
         all_outputs = model.generate(
             expanded_ids,
             attention_mask=expanded_mask,
             generation_config=gen_config,
             logits_processor=[bias_proc],
             pad_token_id=tokenizer.pad_token_id,
-            stop_strings=stop_strings,
-            tokenizer=tokenizer,
+            **extra_generate_kwargs,
         )
 
     # Phase 2: Score each trajectory and collect results

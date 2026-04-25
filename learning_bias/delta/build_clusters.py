@@ -40,6 +40,7 @@ from config_loader import (
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -64,15 +65,22 @@ def _generate_answers(
 
     for i in tqdm(range(0, len(prompts), batch_size), desc="generating answers"):
         batch = prompts[i : i + batch_size]
+        batch_problems = problems[i : i + batch_size]
         encoded = tokenizer(
             batch, return_tensors="pt", padding=True, truncation=False,
         ).to(device)
 
         with torch.no_grad():
+            extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                tokenizer=tokenizer,
+                problem=batch_problems[0] if batch_problems else None,
+                input_ids=encoded["input_ids"],
+                stop_strings=stop_strings,
+            )
             outputs = model.generate(
                 **encoded, generation_config=gen_config,
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=stop_strings, tokenizer=tokenizer,
+                **extra_generate_kwargs,
             )
 
         prompt_len = encoded["input_ids"].shape[1]

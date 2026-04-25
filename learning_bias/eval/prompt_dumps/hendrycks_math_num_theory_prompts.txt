@@ -1,0 +1,32 @@
+============================================================
+Example 0
+============================================================
+Problem: A positive multiple of 45 less than 1000 is randomly selected. What is the probability that it is a two-digit integer? Express your answer as a common fraction.
+Answer:
+
+============================================================
+Example 1
+============================================================
+Problem: Kirsty needs to hire a plumber to fix her house. The plumber charges $242_5$ dollars for every hour of labor and $367_{8}$ dollars for equipment. If the plumber works for $3.5_{10}$ hours, how many dollars (in base ten) will Kirsty owe the plumber?
+Answer:
+
+============================================================
+Example 2
+============================================================
+Problem: Find $n$ if $\gcd(n,40) = 10$ and $\mathop{\text{lcm}}[n,40] = 280$.
+Answer:
+
+============================================================
+Example 3
+============================================================
+Problem: Compute $17^{-1}\pmod{83}$. Express your answer as a residue from $0$ to $82$, inclusive.
+
+(You may find it helpful to consider the fact that $17\cdot 5=85$.)
+Answer:
+
+============================================================
+Example 4
+============================================================
+Problem: What is the largest integer less than $2010$ that has a remainder of $5$ when divided by $7,$ a remainder of $10$ when divided by $11,$ and a remainder of $10$ when divided by $13$?
+Answer:
+

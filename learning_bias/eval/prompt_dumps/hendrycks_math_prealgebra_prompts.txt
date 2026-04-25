@@ -1,0 +1,49 @@
+============================================================
+Example 0
+============================================================
+Problem: John and Gary are playing a game. John spins a spinner numbered with integers from 1 to 20. Gary then writes a list of all of the positive factors of the number spun except for the number itself. Gary then creates a new spinner with all of the numbers on his list. John then spins this spinner, and the process continues. The game is over when the spinner has no numbers on it. If John spins a 20 on his first spin, what is the maximum number of total spins (including the one he already made) that John can make before the game is over?
+Answer:
+
+============================================================
+Example 1
+============================================================
+Problem: What is the smallest multiple of $5$ which is greater than $-32$?
+Answer:
+
+============================================================
+Example 2
+============================================================
+Problem: What is the least common multiple of the first ten positive integers?
+Answer:
+
+============================================================
+Example 3
+============================================================
+Problem: A square and a regular heptagon  are coplanar and share a common side $\overline{AD}$, as shown. What is the degree measure of angle $BAC$?  Express your answer as a common fraction.
+
+[asy]
+for(int i=0; i <=7; ++i) {
+draw(dir(360*i/7+90)--dir(360*(i+1)/7+90));
+}
+pair A = dir(360*3/7+90);
+pair F = dir(360*4/7+90);
+pair C = A+dir(90)*(F-A);
+pair D = C+F-A;
+pair B = dir(360*2/7+90);
+
+draw(A--C--D--F);
+
+label("$A$",A,S);
+label("$B$",B,W);
+label("$C$",C,SE);
+label("$D$",F,S);
+
+[/asy]
+Answer:
+
+============================================================
+Example 4
+============================================================
+Problem: A housefly sits on the outer edge of a rotating circular ceiling fan with a diameter of 6 feet. The fan rotates constantly at a rate of 20 revolutions per minute. How many minutes had the housefly been on the fan during the time it took to travel $19{,}404\pi$ feet? Express your answer to the nearest whole number.
+Answer:
+

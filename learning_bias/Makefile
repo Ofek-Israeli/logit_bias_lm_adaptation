@@ -42,7 +42,7 @@ help:
 	@echo "    make train-lora-split TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
 	@echo "        Same via torchrun (DDP on N GPUs; align DEVICE with each rank)"
 	@echo ""
-	@echo "    make build_counterfactual_datasetLB_CONFIG_FILE=configs/targets/build_counterfactual_dataset.cfg:"
+	@echo "    make build_counterfactual_dataset LB_CONFIG_FILE=configs/targets/build_counterfactual_dataset.cfg:"
 	@echo "        Generate counterfactual dataset"
 	@echo ""
 	@echo "    make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/build_confirmatory_dataset.cfg:"

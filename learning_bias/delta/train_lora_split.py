@@ -43,6 +43,7 @@ from config_loader import (
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml, parse_split_yaml
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reward import compute_correctness
 
@@ -304,14 +305,19 @@ def _evaluate_correctness(
             truncation=False,
         ).to(device)
         with torch.no_grad():
+            extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                tokenizer=tokenizer,
+                problem=batch[0],
+                input_ids=encoded["input_ids"],
+                stop_strings=stop_strings,
+            )
             out = model.generate(
                 **encoded,
                 max_new_tokens=max_new_tokens,
                 do_sample=False,
                 temperature=1.0,
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=stop_strings,
-                tokenizer=tokenizer,
+                **extra_generate_kwargs,
             )
 
         prompt_len = encoded["input_ids"].shape[1]
@@ -381,14 +387,19 @@ def _evaluate_correctness_local(
             truncation=False,
         ).to(device)
         with torch.no_grad():
+            extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                tokenizer=tokenizer,
+                problem=batch[0],
+                input_ids=encoded["input_ids"],
+                stop_strings=stop_strings,
+            )
             out = model.generate(
                 **encoded,
                 max_new_tokens=max_new_tokens,
                 do_sample=False,
                 temperature=1.0,
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=stop_strings,
-                tokenizer=tokenizer,
+                **extra_generate_kwargs,
             )
 
         prompt_len = encoded["input_ids"].shape[1]

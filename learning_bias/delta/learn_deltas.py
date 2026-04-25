@@ -62,6 +62,7 @@ from dataset_artifacts import (
     accumulate_raw_stats_from_examples,
     read_examples_jsonl,
 )
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from model_load_utils import load_causal_lm
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import center_delta
@@ -806,19 +807,29 @@ def main() -> None:
     def _is_cuda_oom(exc: BaseException) -> bool:
         return isinstance(exc, torch.OutOfMemoryError) or ("CUDA out of memory" in str(exc))
 
-    def _generate_with_adaptive_batch(encoded_inputs: dict, gen_config, stop_strings: list[str]) -> torch.Tensor:
+    def _generate_with_adaptive_batch(
+        encoded_inputs: dict,
+        gen_config,
+        stop_strings: list[str],
+        problem: dict | None,
+    ) -> torch.Tensor:
         """Run generation and split batch recursively on CUDA OOM."""
         input_ids = encoded_inputs["input_ids"]
         attention_mask = encoded_inputs.get("attention_mask")
         local_cfg = GenerationConfig(**gen_config.to_dict())
         try:
             with torch.no_grad():
+                extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                    tokenizer=tokenizer,
+                    problem=problem,
+                    input_ids=encoded_inputs["input_ids"],
+                    stop_strings=stop_strings,
+                )
                 return model.generate(
                     **encoded_inputs,
                     generation_config=local_cfg,
                     pad_token_id=tokenizer.pad_token_id,
-                    stop_strings=stop_strings,
-                    tokenizer=tokenizer,
+                    **extra_generate_kwargs,
                 )
         except Exception as e:
             if not _is_cuda_oom(e):
@@ -842,8 +853,8 @@ def main() -> None:
             if attention_mask is not None:
                 left_inputs["attention_mask"] = attention_mask[:mid]
                 right_inputs["attention_mask"] = attention_mask[mid:]
-            left = _generate_with_adaptive_batch(left_inputs, gen_config, stop_strings)
-            right = _generate_with_adaptive_batch(right_inputs, gen_config, stop_strings)
+            left = _generate_with_adaptive_batch(left_inputs, gen_config, stop_strings, problem)
+            right = _generate_with_adaptive_batch(right_inputs, gen_config, stop_strings, problem)
             # Recursive halves may have different output sequence lengths.
             max_len = max(int(left.shape[1]), int(right.shape[1]))
             if int(left.shape[1]) < max_len:
@@ -928,6 +939,7 @@ def main() -> None:
                     {"input_ids": encoded["input_ids"], "attention_mask": encoded["attention_mask"]},
                     gen_config_traj,
                     stop_strings,
+                    batch_problems[0] if batch_problems else None,
                 )
 
                 prompt_lens = encoded["attention_mask"].sum(dim=1)
@@ -1037,6 +1049,7 @@ def main() -> None:
                                     {"input_ids": input_ids, "attention_mask": attention_mask},
                                     gen_config_cont,
                                     problem_stop_strings,
+                                    batch_problems[bi],
                                 )
                                 for j in range(batch_size_a):
                                     abs_j = chunk_start + j

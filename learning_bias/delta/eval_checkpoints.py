@@ -46,6 +46,7 @@ from config_loader import (
     write_config_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
+from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import BiasLogitsProcessor, center_delta
 from reward import compute_correctness
@@ -77,13 +78,18 @@ def _evaluate_with_bias(
         ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
 
         with torch.no_grad():
+            extra_generate_kwargs = build_hendrycks_generate_kwargs(
+                tokenizer=tokenizer,
+                problem=problem,
+                input_ids=ids,
+                stop_strings=stop_strings,
+            )
             out = model.generate(
                 ids,
                 generation_config=gen_config,
                 logits_processor=LogitsProcessorList([hf_proc]),
                 pad_token_id=tokenizer.pad_token_id,
-                stop_strings=stop_strings,
-                tokenizer=tokenizer,
+                **extra_generate_kwargs,
             )
         gen_text = tokenizer.decode(out[0, ids.shape[1] :], skip_special_tokens=True)
         correct += compute_correctness(gen_text, problem["solution"], problem=problem)
