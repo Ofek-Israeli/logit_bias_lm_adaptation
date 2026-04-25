@@ -16,7 +16,7 @@ import jsonlines
 import numpy as np
 import pandas as pd
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
@@ -159,6 +159,46 @@ def _resolve_heads_from_vector(vector_obj, want_q: bool, want_logz: bool) -> dic
     if want_logz:
         return {"logz": vec}
     raise ValueError("Enable at least one head: EVAL_CF_HEAD_Q or EVAL_CF_HEAD_LOGZ")
+
+
+def _align_head_vector_to_vocab(vec: torch.Tensor, *, target_vocab_size: int, head_name: str) -> torch.Tensor:
+    """Align head tensor first dimension with runtime model vocab size.
+
+    If checkpoint vectors are shorter, zero-pad the tail. If longer, crop the tail.
+    This avoids implicit shape-dependent behavior in logits processors.
+    """
+    if target_vocab_size <= 0:
+        raise ValueError(f"Invalid target vocab size: {target_vocab_size}")
+    if vec.ndim not in {1, 2}:
+        raise ValueError(
+            f"Checkpoint head '{head_name}' must be rank-1 or rank-2 for vocab alignment, got {tuple(vec.shape)}"
+        )
+    current_size = int(vec.shape[0])
+    if current_size == target_vocab_size:
+        return vec
+    if current_size > target_vocab_size:
+        log.warning(
+            "Checkpoint head '%s' vocab dimension (%d) is larger than runtime model vocab (%d); "
+            "cropping tail entries.",
+            head_name,
+            current_size,
+            target_vocab_size,
+        )
+        return vec[:target_vocab_size] if vec.ndim == 1 else vec[:target_vocab_size, :]
+
+    pad_rows = target_vocab_size - current_size
+    log.warning(
+        "Checkpoint head '%s' vocab dimension (%d) is smaller than runtime model vocab (%d); "
+        "zero-padding tail entries.",
+        head_name,
+        current_size,
+        target_vocab_size,
+    )
+    if vec.ndim == 1:
+        pad = torch.zeros((pad_rows,), dtype=vec.dtype, device=vec.device)
+        return torch.cat([vec, pad], dim=0)
+    pad = torch.zeros((pad_rows, int(vec.shape[1])), dtype=vec.dtype, device=vec.device)
+    return torch.cat([vec, pad], dim=0)
 
 
 def _resolve_ffn_checkpoint_heads(
@@ -537,7 +577,34 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
-    log.info("Tokenizer ready (vocab_size=%d)", tokenizer.vocab_size)
+    tokenizer_vocab_size = int(tokenizer.vocab_size)
+    runtime_vocab_size = 0
+    try:
+        runtime_cfg = AutoConfig.from_pretrained(model_name, trust_remote_code=trust_remote)
+        runtime_vocab_size = int(getattr(runtime_cfg, "vocab_size", 0) or 0)
+    except Exception as exc:
+        log.warning("Could not load model config for vocab-size alignment: %s", exc)
+    if runtime_vocab_size <= 0:
+        runtime_vocab_size = tokenizer_vocab_size
+    if runtime_vocab_size != tokenizer_vocab_size:
+        log.warning(
+            "Tokenizer vocab_size (%d) differs from model config vocab_size (%d); "
+            "aligning checkpoint heads to model config size.",
+            tokenizer_vocab_size,
+            runtime_vocab_size,
+        )
+    log.info(
+        "Tokenizer ready (vocab_size=%d); runtime model vocab for bias alignment=%d",
+        tokenizer_vocab_size,
+        runtime_vocab_size,
+    )
+
+    for head_name in list(head_vectors.keys()):
+        head_vectors[head_name] = _align_head_vector_to_vocab(
+            head_vectors[head_name],
+            target_vocab_size=runtime_vocab_size,
+            head_name=head_name,
+        )
 
     use_pool = len(devices) > 1 and all(d.startswith("cuda:") for d in devices)
     model = None

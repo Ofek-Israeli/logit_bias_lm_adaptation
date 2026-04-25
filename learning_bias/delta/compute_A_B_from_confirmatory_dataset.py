@@ -661,7 +661,7 @@ def _run_pass1_counts(
     rows_processed = 0
     rows_skipped_empty = 0
     used_positions = 0
-    for _ in procs:
+    for i in range(len(procs)):
         msg = result_queue.get()
         if msg.get("status") != "ok":
             raise RuntimeError(f"Pass1 worker failed: {msg}")
@@ -671,7 +671,7 @@ def _run_pass1_counts(
         used_positions += int(msg["used_positions"])
         log.info(
             "Pass1 aggregation: completed_workers=%d/%d rows=%d used_positions=%d",
-            int(_ + 1),
+            int(i + 1),
             int(len(procs)),
             rows_processed,
             used_positions,
@@ -730,7 +730,7 @@ def _run_pass2_scores(
     used_positions = 0
     clamped_positions = 0
     invalid_denom_count = 0
-    for _ in procs:
+    for i in range(len(procs)):
         msg = result_queue.get()
         if msg.get("status") != "ok":
             raise RuntimeError(f"Pass2 worker failed: {msg}")
@@ -743,7 +743,7 @@ def _run_pass2_scores(
         invalid_denom_count += int(msg["invalid_denom_count"])
         log.info(
             "Pass2 aggregation: completed_workers=%d/%d rows=%d used_positions=%d clamped=%d",
-            int(_ + 1),
+            int(i + 1),
             int(len(procs)),
             rows_processed,
             used_positions,

@@ -15,7 +15,7 @@ export LB_GPU := $(GPU)
         baseline \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset transform_iwre_with_tau transform_A_B_with_tau tune-c-k-tau tune-tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_log_zhat_from_confirmatory_dataset transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_A_B_multi_k_with_tau tune-c-k-tau tune-tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -69,6 +69,14 @@ help:
 	@echo "        Calculate per-token A(y), B(y) from confirmatory JSONL (supports multi-GPU)"
 	@echo "        Requires AB_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
 	@echo ""
+	@echo "    make calculate_c_d LB_CONFIG_FILE=configs/targets/calculate_c_d.cfg:"
+	@echo "        Calculate per-token C(y), D(y) from confirmatory JSONL (supports multi-GPU)"
+	@echo "        Requires CD_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo ""
+	@echo "    make calculate_log_zhat_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/calculate_log_zhat_from_confirmatory_dataset.cfg:"
+	@echo "        Calculate per-token ln(Z_hat(y)) from confirmatory JSONL (supports multi-GPU)"
+	@echo "        Requires LOG_ZHAT_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo ""
 	@echo "    make transform_iwre_with_tau INPUT=... TAU=... [OUTPUT_PT=...]"
 	@echo "        Exact componentwise tau transform for IWRE .pt vector"
 #	@echo "        **Transformation:** same length vector; for each component **y** (scalar entry):"
@@ -78,7 +86,16 @@ help:
 #	@echo "        (equivalently: **log1p( (exp(1/tau)-1) * in[y] )** with domain check **1 + (...) * in[y] > 0**)"
 	@echo ""
 	@echo "    make transform_A_B_with_tau INPUT=... TAU=... [OUTPUT_PT=...]"
-	@echo "        Componentwise transform for A/B tensor: out=A+exp(1/tau)*B"
+	@echo "        Componentwise transform for A/B tensor: out=ln(A+exp(1/tau)*B)"
+	@echo ""
+	@echo "    make transform_c_d INPUT=... TAU=... EPSILON=... FLOOR_FOR_UNSEEN_TOKENS=... [OUTPUT_PT=...]"
+	@echo "        Transform C/D tensor: unseen floor then out=ln((epsilon^(1/tau))*C + D)"
+	@echo ""
+	@echo "    make transform_A_B_multi_k_with_tau INPUT=... C=... K=... TAU=... [OUTPUT_PT=...]"
+	@echo "        Select (c,k) from ab_multi_k.pt then apply A/B tau transform"
+	@echo ""
+	@echo "    make transform_A_B_multi_k_with_tau_no_ln INPUT=... C=... K=... TAU=... [OUTPUT_PT=...]"
+	@echo "        Same as above but saves A+exp(1/tau)*B (no final ln); default OUTPUT_PT uses _ab_transformed_linear.pt"
 	@echo ""
 	@echo "    make LB_CONFIG_FILE=configs/targets/tune_c_k_tau.cfg tune-c-k-tau"
 	@echo "        Grid-search over c, k and tau; writes per-c matrices and best transformed .pt"
@@ -205,6 +222,8 @@ INPUT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/7500_examples_deriv
 OUTPUT_PT ?= /workspace/ofek-lm-evaluation-harness/learning_bias/log_estimation_from_dataset.pt
 NUM_SAMPLED_POSITIONS ?=
 TAU ?=
+EPSILON ?=
+FLOOR_FOR_UNSEEN_TOKENS ?=
 S ?=
 K_LIST ?=
 MODEL_NAME ?=
@@ -293,6 +312,63 @@ calculate_A_B_from_confirmatory_dataset:
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
 	eval $$CMD
 
+calculate_c_d:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CD_INPUT_JSONL_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'CD_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CD_OUTPUT_PT_PATH',''))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set CD_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
+		echo "S is required and must be > 0 (or set CD_NUM_SAMPLED_POSITIONS in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set CD_OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/compute_c_d_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
+	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
+	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
+	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
+	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
+	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
+	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	eval $$CMD
+
+calculate_log_zhat_from_confirmatory_dataset:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOG_ZHAT_INPUT_JSONL_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'LOG_ZHAT_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	K_LIST_ARG="$${K_LIST:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOG_ZHAT_K_LIST',''))" )}"; \
+	C_LIST_ARG="$${C_LIST:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOG_ZHAT_C_LIST',''))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOG_ZHAT_OUTPUT_PT_PATH',''))" )}"; \
+	C_ARG="$${C:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOG_ZHAT_C','0.0'))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set LOG_ZHAT_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$K_LIST_ARG" | tr -d '[:space:]')" ]; then \
+		if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
+			echo "S is required and must be > 0 (or set LOG_ZHAT_NUM_SAMPLED_POSITIONS in config), unless K_LIST is provided."; \
+			exit 1; \
+		fi; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set LOG_ZHAT_OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/compute_log_zhat_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\" --c \"$$C_ARG\""; \
+	if [ -n "$$(echo "$$C_LIST_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --c-list \"$$C_LIST_ARG\""; fi; \
+	if [ -n "$$(echo "$$K_LIST_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k-list \"$$K_LIST_ARG\""; fi; \
+	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
+	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
+	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
+	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
+	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
+	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	eval $$CMD
+
 transform_iwre_with_tau:
 	@INPUT_ARG="$${INPUT:-}"; \
 	TAU_ARG="$${TAU:-}"; \
@@ -337,7 +413,11 @@ transform_A_B_with_tau:
 	if [ -n "$${OUTPUT_PT:-}" ]; then \
 		OUTPUT_ARG="$$OUTPUT_PT"; \
 	else \
-		OUTPUT_ARG="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_TRANSFORM_OUTPUT_PT_PATH',''))" )"; \
+		if [ -f ".config" ]; then \
+			OUTPUT_ARG="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'AB_TRANSFORM_OUTPUT_PT_PATH',''))" )"; \
+		else \
+			OUTPUT_ARG=""; \
+		fi; \
 	fi; \
 	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
 		INPUT_DIR="$${INPUT_ARG%/*}"; \
@@ -347,6 +427,183 @@ transform_A_B_with_tau:
 		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_tau_"$$TAU_ARG"_ab_transformed.pt; \
 	fi; \
 	$(PYTHON) delta/transform_A_B_with_tau.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --output-pt "$$OUTPUT_ARG"
+
+transform_c_d:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CD_TRANSFORM_INPUT_PT_PATH',''))" )}"; \
+	TAU_ARG="$${TAU:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CD_TRANSFORM_TAU',''))" )}"; \
+	EPSILON_ARG="$${EPSILON:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CD_TRANSFORM_EPSILON',''))" )}"; \
+	FLOOR_ARG="$${FLOOR_FOR_UNSEEN_TOKENS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CD_TRANSFORM_FLOOR_FOR_UNSEEN_TOKENS',''))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set CD_TRANSFORM_INPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$TAU_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TAU is required (or set CD_TRANSFORM_TAU in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$EPSILON_ARG" | tr -d '[:space:]')" ]; then \
+		echo "EPSILON is required (or set CD_TRANSFORM_EPSILON in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$FLOOR_ARG" | tr -d '[:space:]')" ]; then \
+		echo "FLOOR_FOR_UNSEEN_TOKENS is required (or set CD_TRANSFORM_FLOOR_FOR_UNSEEN_TOKENS in config)."; \
+		exit 1; \
+	fi; \
+	$(PYTHON) -c "tau=float('$$TAU_ARG'); import sys; sys.exit(0 if tau > 0 else 1)" || { \
+		echo "TAU must be > 0, got '$$TAU_ARG'."; \
+		exit 1; \
+	}; \
+	$(PYTHON) -c "epsilon=float('$$EPSILON_ARG'); import sys; sys.exit(0 if epsilon > 0 else 1)" || { \
+		echo "EPSILON must be > 0, got '$$EPSILON_ARG'."; \
+		exit 1; \
+	}; \
+	$(PYTHON) -c "floor=float('$$FLOOR_ARG'); import sys; sys.exit(0 if floor > 0 else 1)" || { \
+		echo "FLOOR_FOR_UNSEEN_TOKENS must be > 0, got '$$FLOOR_ARG'."; \
+		exit 1; \
+	}; \
+	if [ -n "$${OUTPUT_PT:-}" ]; then \
+		OUTPUT_ARG="$$OUTPUT_PT"; \
+	else \
+		OUTPUT_ARG="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CD_TRANSFORM_OUTPUT_PT_PATH',''))" )"; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		INPUT_DIR="$${INPUT_ARG%/*}"; \
+		INPUT_FILE="$${INPUT_ARG##*/}"; \
+		INPUT_STEM="$${INPUT_FILE%.pt}"; \
+		if [ "$$INPUT_DIR" = "$$INPUT_ARG" ]; then INPUT_DIR="."; fi; \
+		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_tau_"$$TAU_ARG"_eps_"$$EPSILON_ARG"_cd_transformed.pt; \
+	fi; \
+	$(PYTHON) delta/transform_c_d.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --epsilon "$$EPSILON_ARG" --floor-for-unseen-tokens "$$FLOOR_ARG" --output-pt "$$OUTPUT_ARG"
+
+transform_A_B_multi_k_with_tau:
+	@INPUT_ARG="$${INPUT:-}"; \
+	C_ARG="$${C:-}"; \
+	K_ARG="$${K:-}"; \
+	TAU_ARG="$${TAU:-}"; \
+	INPUT_JSONL_ARG="$${INPUT_JSONL:-}"; \
+	SPLIT_YAML_ARG="$${SPLIT_YAML:-}"; \
+	MODEL_NAME_ARG="$${MODEL_NAME:-}"; \
+	S_ARG="$${S:-}"; \
+	DEVICES_ARG="$${DEVICES:-}"; \
+	BATCH_SIZE_ARG="$${BATCH_SIZE:-}"; \
+	DTYPE_ARG="$${DTYPE:-}"; \
+	SEED_ARG="$${SEED:-}"; \
+	MAX_ROWS_ARG="$${MAX_ROWS:-}"; \
+	UNSEEN_FILL_MODE_ARG="$${UNSEEN_FILL_MODE:-}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required. Example: make transform_A_B_multi_k_with_tau INPUT=/path/to/ab_multi_k.pt C=0.2 K=256 TAU=0.025 [OUTPUT_PT=/path/to/output.pt]"; \
+		exit 1; \
+	fi; \
+	if [ ! -f "$$INPUT_ARG" ]; then \
+		echo "INPUT file not found: $$INPUT_ARG"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$C_ARG" | tr -d '[:space:]')" ]; then \
+		echo "C is required. Example: C=0.2"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$K_ARG" | tr -d '[:space:]')" ]; then \
+		echo "K is required. Example: K=256"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$TAU_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TAU is required. Example: TAU=0.025"; \
+		exit 1; \
+	fi; \
+	$(PYTHON) -c "k=int('$$K_ARG'); import sys; sys.exit(0 if k > 0 else 1)" || { \
+		echo "K must be a positive integer, got '$$K_ARG'."; \
+		exit 1; \
+	}; \
+	$(PYTHON) -c "tau=float('$$TAU_ARG'); import sys; sys.exit(0 if tau > 0 else 1)" || { \
+		echo "TAU must be > 0, got '$$TAU_ARG'."; \
+		exit 1; \
+	}; \
+	if [ -n "$${OUTPUT_PT:-}" ]; then \
+		OUTPUT_ARG="$$OUTPUT_PT"; \
+	else \
+		INPUT_DIR="$${INPUT_ARG%/*}"; \
+		INPUT_FILE="$${INPUT_ARG##*/}"; \
+		INPUT_STEM="$${INPUT_FILE%.pt}"; \
+		if [ "$$INPUT_DIR" = "$$INPUT_ARG" ]; then INPUT_DIR="."; fi; \
+		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_c_"$$C_ARG"_k_"$$K_ARG"_tau_"$$TAU_ARG"_ab_transformed.pt; \
+	fi; \
+	CMD="$(PYTHON) delta/transform_ab_multi_k_with_tau.py --input-pt \"$$INPUT_ARG\" --c \"$$C_ARG\" --k \"$$K_ARG\" --tau \"$$TAU_ARG\" --output-pt \"$$OUTPUT_ARG\" --auto-add-missing-c"; \
+	if [ -n "$$(echo "$$INPUT_JSONL_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --input-jsonl \"$$INPUT_JSONL_ARG\""; fi; \
+	if [ -n "$$(echo "$$SPLIT_YAML_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --split-yaml-path \"$$SPLIT_YAML_ARG\""; fi; \
+	if [ -n "$$(echo "$$MODEL_NAME_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --model-name \"$$MODEL_NAME_ARG\""; fi; \
+	if [ -n "$$(echo "$$S_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --num-sampled-positions \"$$S_ARG\""; fi; \
+	if [ -n "$$(echo "$$DEVICES_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --devices \"$$DEVICES_ARG\""; fi; \
+	if [ -n "$$(echo "$$BATCH_SIZE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --batch-size \"$$BATCH_SIZE_ARG\""; fi; \
+	if [ -n "$$(echo "$$DTYPE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --dtype \"$$DTYPE_ARG\""; fi; \
+	if [ -n "$$(echo "$$SEED_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --seed \"$$SEED_ARG\""; fi; \
+	if [ -n "$$(echo "$$MAX_ROWS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --max-rows \"$$MAX_ROWS_ARG\""; fi; \
+	if [ -n "$$(echo "$$UNSEEN_FILL_MODE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --unseen-fill-mode \"$$UNSEEN_FILL_MODE_ARG\""; fi; \
+	eval $$CMD
+
+transform_A_B_multi_k_with_tau_no_ln:
+	@INPUT_ARG="$${INPUT:-}"; \
+	C_ARG="$${C:-}"; \
+	K_ARG="$${K:-}"; \
+	TAU_ARG="$${TAU:-}"; \
+	INPUT_JSONL_ARG="$${INPUT_JSONL:-}"; \
+	SPLIT_YAML_ARG="$${SPLIT_YAML:-}"; \
+	MODEL_NAME_ARG="$${MODEL_NAME:-}"; \
+	S_ARG="$${S:-}"; \
+	DEVICES_ARG="$${DEVICES:-}"; \
+	BATCH_SIZE_ARG="$${BATCH_SIZE:-}"; \
+	DTYPE_ARG="$${DTYPE:-}"; \
+	SEED_ARG="$${SEED:-}"; \
+	MAX_ROWS_ARG="$${MAX_ROWS:-}"; \
+	UNSEEN_FILL_MODE_ARG="$${UNSEEN_FILL_MODE:-}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required. Example: make transform_A_B_multi_k_with_tau_no_ln INPUT=/path/to/ab_multi_k.pt C=0.2 K=256 TAU=0.025 [OUTPUT_PT=/path/to/output.pt]"; \
+		exit 1; \
+	fi; \
+	if [ ! -f "$$INPUT_ARG" ]; then \
+		echo "INPUT file not found: $$INPUT_ARG"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$C_ARG" | tr -d '[:space:]')" ]; then \
+		echo "C is required. Example: C=0.2"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$K_ARG" | tr -d '[:space:]')" ]; then \
+		echo "K is required. Example: K=256"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$TAU_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TAU is required. Example: TAU=0.025"; \
+		exit 1; \
+	fi; \
+	$(PYTHON) -c "k=int('$$K_ARG'); import sys; sys.exit(0 if k > 0 else 1)" || { \
+		echo "K must be a positive integer, got '$$K_ARG'."; \
+		exit 1; \
+	}; \
+	$(PYTHON) -c "tau=float('$$TAU_ARG'); import sys; sys.exit(0 if tau > 0 else 1)" || { \
+		echo "TAU must be > 0, got '$$TAU_ARG'."; \
+		exit 1; \
+	}; \
+	if [ -n "$${OUTPUT_PT:-}" ]; then \
+		OUTPUT_ARG="$$OUTPUT_PT"; \
+	else \
+		INPUT_DIR="$${INPUT_ARG%/*}"; \
+		INPUT_FILE="$${INPUT_ARG##*/}"; \
+		INPUT_STEM="$${INPUT_FILE%.pt}"; \
+		if [ "$$INPUT_DIR" = "$$INPUT_ARG" ]; then INPUT_DIR="."; fi; \
+		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_c_"$$C_ARG"_k_"$$K_ARG"_tau_"$$TAU_ARG"_ab_transformed_linear.pt; \
+	fi; \
+	CMD="$(PYTHON) delta/transform_ab_multi_k_with_tau.py --input-pt \"$$INPUT_ARG\" --c \"$$C_ARG\" --k \"$$K_ARG\" --tau \"$$TAU_ARG\" --output-pt \"$$OUTPUT_ARG\" --auto-add-missing-c --skip-ln"; \
+	if [ -n "$$(echo "$$INPUT_JSONL_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --input-jsonl \"$$INPUT_JSONL_ARG\""; fi; \
+	if [ -n "$$(echo "$$SPLIT_YAML_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --split-yaml-path \"$$SPLIT_YAML_ARG\""; fi; \
+	if [ -n "$$(echo "$$MODEL_NAME_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --model-name \"$$MODEL_NAME_ARG\""; fi; \
+	if [ -n "$$(echo "$$S_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --num-sampled-positions \"$$S_ARG\""; fi; \
+	if [ -n "$$(echo "$$DEVICES_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --devices \"$$DEVICES_ARG\""; fi; \
+	if [ -n "$$(echo "$$BATCH_SIZE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --batch-size \"$$BATCH_SIZE_ARG\""; fi; \
+	if [ -n "$$(echo "$$DTYPE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --dtype \"$$DTYPE_ARG\""; fi; \
+	if [ -n "$$(echo "$$SEED_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --seed \"$$SEED_ARG\""; fi; \
+	if [ -n "$$(echo "$$MAX_ROWS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --max-rows \"$$MAX_ROWS_ARG\""; fi; \
+	if [ -n "$$(echo "$$UNSEEN_FILL_MODE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --unseen-fill-mode \"$$UNSEEN_FILL_MODE_ARG\""; fi; \
+	eval $$CMD
 
 tune-c-k-tau:
 	$(PYTHON) delta/tune_k_tau.py
