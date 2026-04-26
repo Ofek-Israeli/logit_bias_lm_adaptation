@@ -20,7 +20,6 @@ from lm_eval.tasks.hendrycks_math.utils import (
     last_boxed_only_string as hendrycks_last_boxed_only_string,
     remove_boxed as hendrycks_remove_boxed,
 )
-from lm_eval.tasks.ifeval.utils import process_results as ifeval_process_results
 from lm_eval.tasks.minerva_math.utils import (
     last_boxed_only_string,
     normalize_final_answer,
@@ -111,6 +110,18 @@ def _resolve_hendrycks_extraction_mode() -> str:
         return get_hendrycks_extraction_mode(cfg)
     except Exception:
         return "last_dollar_or_last_boxed"
+
+
+@lru_cache(maxsize=1)
+def _get_ifeval_process_results():
+    """Import IFEval scorer only when an IFEval benchmark is actually scored.
+
+    This keeps unrelated workflows (e.g., GSM8K) from failing at module import
+    time due to optional IFEval/NLTK runtime data setup.
+    """
+    from lm_eval.tasks.ifeval.utils import process_results as ifeval_process_results
+
+    return ifeval_process_results
 
 
 def _compute_gpqa_correctness_lm_eval(
@@ -288,6 +299,7 @@ def compute_correctness(
             "instruction_id_list": problem.get("instruction_id_list"),
             "kwargs": problem.get("kwargs"),
         }
+        ifeval_process_results = _get_ifeval_process_results()
         result = ifeval_process_results(doc, [generated])
         return float(result.get("prompt_level_strict_acc", 0))
     if benchmark == "aime":
