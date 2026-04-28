@@ -39,6 +39,12 @@ config DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET
 config DESIGNATION_CALCULATE_C_D
     bool "calculate_c_d"
 
+config DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET
+    bool "calculate_row_token_mass_from_confirmatory_dataset"
+
+config DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
+    bool "calculate_row_length_vector_from_confirmatory_dataset"
+
 config DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET
     bool "calculate_log_zhat_from_confirmatory_dataset"
 
@@ -47,6 +53,9 @@ config DESIGNATION_TRANSFORM_A_B_WITH_TAU
 
 config DESIGNATION_TRANSFORM_C_D
     bool "transform_c_d"
+
+config DESIGNATION_TRANSFORM_LAPLACIAN_SMOOTHING
+    bool "transform_laplacian_smoothing"
 
 config DESIGNATION_TUNE_K_TAU
     bool "tune-c-k-tau"
@@ -86,9 +95,12 @@ config DESIGNATION
     default "calculate_iwre_from_confirmatory_dataset" if DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
     default "calculate_A_B_from_confirmatory_dataset" if DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET
     default "calculate_c_d" if DESIGNATION_CALCULATE_C_D
+    default "calculate_row_token_mass_from_confirmatory_dataset" if DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET
+    default "calculate_row_length_vector_from_confirmatory_dataset" if DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
     default "calculate_log_zhat_from_confirmatory_dataset" if DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET
     default "transform_A_B_with_tau" if DESIGNATION_TRANSFORM_A_B_WITH_TAU
     default "transform_c_d" if DESIGNATION_TRANSFORM_C_D
+    default "transform_laplacian_smoothing" if DESIGNATION_TRANSFORM_LAPLACIAN_SMOOTHING
     default "tune-c-k-tau" if DESIGNATION_TUNE_K_TAU
     default "tune-tau" if DESIGNATION_TUNE_TAU
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
@@ -113,7 +125,7 @@ config MODEL_NAME_OR_PATH
 config DEVICE
     string "Device list"
     default "cuda:0"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_TAU
     help
       Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
       or "cpu". All designated targets parse this setting for device usage.
@@ -137,14 +149,14 @@ config OUTPUT_DIR
 config SPLIT_YAML_PATH
     string "Split YAML path"
     default "train_valid_test.yaml"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
     help
       YAML file defining train/valid/test/cluster subsets.
 
 config DELTA_MAX_LENGTH
     int "Max generation length"
     default 512
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
 
 choice
     prompt "Reward mode"
@@ -172,12 +184,12 @@ config REWARD_LAMBDA_LENGTH
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
     default n
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
 
 config MC_FORCE_EXPLANATION_THEN_ANSWER
     bool "Force MC response format: explanation first, answer second"
     default y
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
     help
       For multiple-choice tasks (for example GPQA), append response-format
       instructions so the model writes explanation text first and a final
@@ -194,7 +206,7 @@ config CONFIRMATORY_STORE_EXPLANATION_ONLY
 config MC_STRICT_FINAL_ANSWER_PARSING
     bool "Score MC using strict final answer parsing"
     default y
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
     help
       For MC correctness checks, extract the final answer letter only from
       explicit answer markers (e.g., "Answer: (B)") and ignore incidental
@@ -203,7 +215,7 @@ config MC_STRICT_FINAL_ANSWER_PARSING
 choice
     prompt "Hendrycks-MATH prompt mode"
     default HENDRYCKS_PROMPT_MODE_SIMPLE
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
 
 config HENDRYCKS_PROMPT_MODE_SIMPLE
     bool "Simple prompt: Problem/Answer"
@@ -224,12 +236,12 @@ config HENDRYCKS_PROMPT_MODE
     string "Hendrycks prompt mode string"
     default "simple_problem_answer" if HENDRYCKS_PROMPT_MODE_SIMPLE
     default "final_answer_contract" if HENDRYCKS_PROMPT_MODE_FINAL_ANSWER_CONTRACT
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
 
 choice
     prompt "Hendrycks-MATH extraction mode"
     default HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
 
 config HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
     bool "last non-nested $...$ OR last boxed"
@@ -249,7 +261,7 @@ config HENDRYCKS_EXTRACTION_MODE
     string "Hendrycks extraction mode string"
     default "last_dollar_or_last_boxed" if HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
     default "final_line_then_last_dollar" if HENDRYCKS_EXTRACTION_MODE_FINAL_LINE_THEN_LAST_DOLLAR
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
 
 config RUN_NAME
     string "Run name"
@@ -797,6 +809,128 @@ config CD_DTYPE
 
 endmenu
 
+menu "calculate_row_token_mass_from_confirmatory_dataset target config"
+    depends on DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET
+
+config ROW_MASS_INPUT_JSONL_PATH
+    string "Input confirmatory JSONL path"
+    default ""
+    help
+      Absolute or relative path to confirmatory dataset JSONL rows.
+
+config ROW_MASS_SPLIT_YAML_PATH
+    string "Split YAML path (required for mandatory valid exclusion)"
+    default ""
+    help
+      Absolute or relative path to split YAML. Rows in ROW_MASS_INPUT_JSONL_PATH
+      that map to the YAML valid subset are always excluded.
+
+config ROW_MASS_NUM_SAMPLED_POSITIONS
+    int "Sampled positions per trajectory (P)"
+    default 1
+    range 1 2147483647
+
+config ROW_MASS_OUTPUT_PT_PATH
+    string "Output row-token mass sparse CSR path (.pt)"
+    default ""
+
+config ROW_MASS_DEVICES
+    string "Device list override for row-token-mass target"
+    default ""
+    help
+      Optional comma-separated device list override for this target only.
+      Example: "cuda:0,cuda:1,cuda:2,cuda:3". If empty, DEVICE is used.
+
+config ROW_MASS_BATCH_SIZE
+    int "Per-worker batch size"
+    default 8
+
+config ROW_MASS_PROGRESS_LOG_EVERY
+    int "Worker progress logging interval (rows, 0 disables)"
+    default 200
+
+config ROW_MASS_SEED
+    int "Random seed"
+    default 42
+
+config ROW_MASS_MAX_ROWS
+    int "Optional row cap (0 = all)"
+    default 0
+
+config ROW_MASS_DTYPE
+    string "Model compute dtype (float16|bfloat16|float32)"
+    default "float16"
+
+endmenu
+
+menu "calculate_row_length_vector_from_confirmatory_dataset target config"
+    depends on DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
+
+config ROW_LEN_INPUT_JSONL_PATH
+    string "Input confirmatory JSONL path"
+    default ""
+    help
+      Absolute or relative path to confirmatory dataset JSONL rows.
+
+config ROW_LEN_SPLIT_YAML_PATH
+    string "Split YAML path (required for mandatory valid exclusion)"
+    default ""
+    help
+      Absolute or relative path to split YAML. Rows in ROW_LEN_INPUT_JSONL_PATH
+      that map to the YAML valid subset are always excluded.
+
+config ROW_LEN_OUTPUT_PT_PATH
+    string "Output row-length vector path (.pt)"
+    default ""
+
+config ROW_LEN_T
+    int "Constant T in (T - LenInTokens(y))"
+    default 0
+
+choice
+    prompt "Row-length value mode"
+    default ROW_LEN_MODE_LENGTH_GAP
+    help
+      Select exactly one value formula mode.
+
+config ROW_LEN_MODE_LENGTH_GAP
+    bool "length_gap: out = T - LenInTokens(y)"
+
+config ROW_LEN_MODE_TCORR_PLUS_LAMBDA_LENGTH_GAP
+    bool "tcorr_plus_lambda_length_gap: out = corr(y) + lambda*(T - LenInTokens(y))"
+
+config ROW_LEN_MODE_T_OVER_LENGTH
+    bool "t_over_length: out = T / LenInTokens(y)"
+
+config ROW_LEN_MODE_EXP_CORR
+    bool "exp_corr: out = exp(corr(y))"
+
+config ROW_LEN_MODE_CORR_BINARY
+    bool "corr_binary: out = corr(y)"
+
+endchoice
+
+config ROW_LEN_VALUE_MODE
+    string
+    default "length_gap" if ROW_LEN_MODE_LENGTH_GAP
+    default "tcorr_plus_lambda_length_gap" if ROW_LEN_MODE_TCORR_PLUS_LAMBDA_LENGTH_GAP
+    default "t_over_length" if ROW_LEN_MODE_T_OVER_LENGTH
+    default "exp_corr" if ROW_LEN_MODE_EXP_CORR
+    default "corr_binary" if ROW_LEN_MODE_CORR_BINARY
+    help
+      Auto-derived from the single-choice row-length mode selection above.
+      corr(y) is parsed from confirmatory row correctness (0/1).
+
+config ROW_LEN_LAMBDA
+    string "Lambda in Tcorr + lambda*(T - LenInTokens(y))"
+    default "1.0"
+
+config ROW_LEN_MAX_ROWS
+    int "Optional row cap before filtering (0 = all)"
+    default 0
+
+endmenu
+
 menu "calculate_log_zhat_from_confirmatory_dataset target config"
     depends on DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET
 
@@ -893,6 +1027,79 @@ config CD_TRANSFORM_FLOOR_FOR_UNSEEN_TOKENS
 
 config CD_TRANSFORM_OUTPUT_PT_PATH
     string "Output transformed tensor path (.pt)"
+    default ""
+
+endmenu
+
+menu "transform_laplacian_smoothing target config"
+    depends on DESIGNATION_TRANSFORM_LAPLACIAN_SMOOTHING
+
+config LAPLACE_VECTOR_PT_PATH
+    string "Input vector path (.pt)"
+    default ""
+
+config LAPLACE_MATRIX_PT_PATH
+    string "Input matrix path (.pt)"
+    default ""
+
+config LAPLACE_TAU
+    string "Tau (must be > 0)"
+    default "1.0"
+
+config LAPLACE_LAMBDA
+    string "Laplacian smoothing lambda (must be >= 0)"
+    default "0.1"
+
+choice
+    prompt "Confidence mode for c[y]"
+    default LAPLACE_CONFIDENCE_MODE_ALL_ONES
+
+config LAPLACE_CONFIDENCE_MODE_ALL_ONES
+    bool "all_ones: c[y] = 1 for all tokens"
+
+config LAPLACE_CONFIDENCE_MODE_SQRT_TOKEN_COUNT
+    bool "sqrt_token_count: c[y] = sqrt(N(y)) from non-zero column incidence in M"
+
+endchoice
+
+config LAPLACE_CONFIDENCE_MODE
+    string "Derived confidence mode string"
+    default "all_ones" if LAPLACE_CONFIDENCE_MODE_ALL_ONES
+    default "sqrt_token_count" if LAPLACE_CONFIDENCE_MODE_SQRT_TOKEN_COUNT
+
+config LAPLACE_TOP_R
+    int "Optional top-r neighbors per token in W (0 = keep all)"
+    default 0
+
+config LAPLACE_EPS
+    string "Log/safety epsilon (must be > 0)"
+    default "1e-8"
+
+config LAPLACE_MAX_ITERS
+    int "Conjugate-gradient max iterations"
+    default 500
+
+config LAPLACE_RTOL
+    string "Conjugate-gradient relative tolerance"
+    default "1e-6"
+
+config LAPLACE_ATOL
+    string "Conjugate-gradient absolute tolerance"
+    default "1e-8"
+
+config LAPLACE_DTYPE
+    string "Compute dtype (float32|float64)"
+    default "float64"
+
+config LAPLACE_DEVICES
+    string "Optional device list override"
+    default ""
+    help
+      Comma-separated list (e.g., "cuda:0,cuda:1" or "cpu").
+      Current implementation uses the first parsed device.
+
+config LAPLACE_OUTPUT_PT_PATH
+    string "Output smoothed bias path (.pt)"
     default ""
 
 endmenu
@@ -1561,6 +1768,21 @@ config EVAL_CF_CHECKPOINT_PATH
 config EVAL_CF_SPLIT
     string "Validation split"
     default "valid"
+
+config EVAL_CF_BATCH_SIZE
+    int "Validation generation batch size"
+    default 8
+    help
+      Per-device batch size used for closed-form validation generation.
+      Increase this to improve GPU utilization until you approach memory limits.
+
+config EVAL_CF_WORKER_CHUNK_SIZE
+    int "Worker chunk size (problems per task, 0 = auto)"
+    default 0
+    help
+      Number of validation problems packaged into each worker task in
+      multi-GPU mode. Smaller values improve load balancing for uneven
+      generation lengths, while larger values reduce dispatch overhead.
 
 config EVAL_CF_EVAL_CHECKPOINT_ZERO
     bool "Evaluate checkpoint-0 baseline (delta=0)"

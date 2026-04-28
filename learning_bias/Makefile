@@ -15,7 +15,7 @@ export LB_GPU := $(GPU)
         baseline \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_log_zhat_from_confirmatory_dataset transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_A_B_multi_k_with_tau tune-c-k-tau tune-tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau tune-c-k-tau tune-tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -73,6 +73,15 @@ help:
 	@echo "        Calculate per-token C(y), D(y) from confirmatory JSONL (supports multi-GPU)"
 	@echo "        Requires CD_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
 	@echo ""
+	@echo "    make calculate_row_token_mass_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/gsm8k_calculate_row_token_mass_from_confirmatory_dataset.cfg:"
+	@echo "        Calculate per-row token-mass sparse CSR matrix M[i,y] from confirmatory JSONL (supports multi-GPU)"
+	@echo "        Requires ROW_MASS_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo ""
+	@echo "    make calculate_row_length_vector_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/math_calculate_row_length_vector_from_confirmatory_dataset.cfg:"
+	@echo "        Calculate per-row vector from confirmatory JSONL"
+	@echo "        Modes: v[i]=T-LenInTokens(y_i) OR v[i]=corr(y_i)+LAMBDA*(T-LenInTokens(y_i)) OR v[i]=T/LenInTokens(y_i) OR v[i]=exp(corr(y_i)) OR v[i]=corr(y_i)"
+	@echo "        Requires ROW_LEN_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo ""
 	@echo "    make calculate_log_zhat_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/calculate_log_zhat_from_confirmatory_dataset.cfg:"
 	@echo "        Calculate per-token ln(Z_hat(y)) from confirmatory JSONL (supports multi-GPU)"
 	@echo "        Requires LOG_ZHAT_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
@@ -90,6 +99,12 @@ help:
 	@echo ""
 	@echo "    make transform_c_d INPUT=... TAU=... EPSILON=... FLOOR_FOR_UNSEEN_TOKENS=... [OUTPUT_PT=...]"
 	@echo "        Transform C/D tensor: unseen floor then out=ln((epsilon^(1/tau))*C + D)"
+	@echo ""
+	@echo "    make transform_vector_matrix_with_tau VECTOR_PT=... MATRIX_PT=... TAU=... [K=0.0] [OUTPUT_PT=...] [DEVICES=cuda:0,cuda:1] [DTYPE=float32] [CHUNK_COLS=0] [EPS=1e-12]"
+	@echo "        Multi-GPU ln(K + (vector^(1/tau)) @ matrix) for dense or sparse CSR matrices"
+	@echo ""
+	@echo "    make transform_laplacian_smoothing VECTOR_PT=... MATRIX_PT=... TAU=... LAMBDA=... [C_MODE=all_ones|sqrt_token_count] [TOP_R=0] [EPS=1e-8] [MAX_ITERS=500] [RTOL=1e-6] [ATOL=1e-8] [DEVICES=cuda:0,cuda:1] [DTYPE=float64] [OUTPUT_PT=...]"
+	@echo "        Laplacian-smooth bias with row-sharded multi-GPU CG when multiple CUDA devices are provided"
 	@echo ""
 	@echo "    make transform_A_B_multi_k_with_tau INPUT=... C=... K=... TAU=... [OUTPUT_PT=...]"
 	@echo "        Select (c,k) from ab_multi_k.pt then apply A/B tau transform"
@@ -113,7 +128,7 @@ help:
 	@echo ""
 	@echo ""
 	@echo "  Checkpoint evaluation:"
-	@echo "    make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp [CHECKPOINT=/path/to/checkpoint_or_vector.pt] [SPLIT=valid]:"
+	@echo "    make eval-closed-form-cp LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg  [CHECKPOINT=/path/to/checkpoint_or_vector.pt] [SPLIT=valid] [BATCH_SIZE=8] [WORKER_CHUNK_SIZE=0]:"
 	@echo "        One checkpoint (Q/log(z), raw/cluster/ffn)"
 	@echo ""
 
@@ -337,6 +352,49 @@ calculate_c_d:
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
 	eval $$CMD
 
+calculate_row_token_mass_from_confirmatory_dataset:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'ROW_MASS_INPUT_JSONL_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'ROW_MASS_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'ROW_MASS_OUTPUT_PT_PATH',''))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set ROW_MASS_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
+		echo "S is required and must be > 0 (or set ROW_MASS_NUM_SAMPLED_POSITIONS in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set ROW_MASS_OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/compute_row_token_mass_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
+	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
+	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
+	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
+	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
+	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
+	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	eval $$CMD
+
+calculate_row_length_vector_from_confirmatory_dataset:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'ROW_LEN_INPUT_JSONL_PATH',''))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'ROW_LEN_OUTPUT_PT_PATH',''))" )}"; \
+	T_ARG="$${ROW_LEN_T:-$${T:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'ROW_LEN_T',0))" )}}"; \
+	MODE_ARG="$${ROW_LEN_MODE:-$${MODE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'ROW_LEN_VALUE_MODE','length_gap'))" )}}"; \
+	LAMBDA_ARG="$${ROW_LEN_LAMBDA:-$${LAMBDA:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_float; cfg=load_config(); print(get_float(cfg,'ROW_LEN_LAMBDA',1.0))" )}}"; \
+	MAX_ROWS_ARG="$${MAX_ROWS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'ROW_LEN_MAX_ROWS',0))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set ROW_LEN_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set ROW_LEN_OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/compute_row_length_vector_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --output-pt \"$$OUTPUT_ARG\" --t-constant \"$$T_ARG\" --value-mode \"$$MODE_ARG\" --length-lambda \"$$LAMBDA_ARG\" --max-rows \"$$MAX_ROWS_ARG\""; \
+	eval $$CMD
+
 calculate_log_zhat_from_confirmatory_dataset:
 	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOG_ZHAT_INPUT_JSONL_PATH',''))" )}"; \
 	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'LOG_ZHAT_NUM_SAMPLED_POSITIONS',0))" )}"; \
@@ -474,6 +532,109 @@ transform_c_d:
 		OUTPUT_ARG="$$INPUT_DIR/$$INPUT_STEM"_tau_"$$TAU_ARG"_eps_"$$EPSILON_ARG"_cd_transformed.pt; \
 	fi; \
 	$(PYTHON) delta/transform_c_d.py --input-pt "$$INPUT_ARG" --tau "$$TAU_ARG" --epsilon "$$EPSILON_ARG" --floor-for-unseen-tokens "$$FLOOR_ARG" --output-pt "$$OUTPUT_ARG"
+
+transform_vector_matrix_with_tau:
+	@VECTOR_ARG="$${VECTOR_PT:-}"; \
+	MATRIX_ARG="$${MATRIX_PT:-}"; \
+	TAU_ARG="$${TAU:-}"; \
+	K_ARG="$${K:-$${k:-}}"; \
+	DEVICES_ARG="$${DEVICES:-}"; \
+	DTYPE_ARG="$${DTYPE:-}"; \
+	CHUNK_COLS_ARG="$${CHUNK_COLS:-}"; \
+	EPS_ARG="$${EPS:-}"; \
+	if [ -z "$$(echo "$$VECTOR_ARG" | tr -d '[:space:]')" ]; then \
+		echo "VECTOR_PT is required. Example: make transform_vector_matrix_with_tau VECTOR_PT=/path/vector.pt MATRIX_PT=/path/matrix.pt TAU=0.7 [OUTPUT_PT=/path/out.pt]"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$MATRIX_ARG" | tr -d '[:space:]')" ]; then \
+		echo "MATRIX_PT is required. Example: make transform_vector_matrix_with_tau VECTOR_PT=/path/vector.pt MATRIX_PT=/path/matrix.pt TAU=0.7 [OUTPUT_PT=/path/out.pt]"; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$TAU_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TAU is required and must be > 0."; \
+		exit 1; \
+	fi; \
+	$(PYTHON) -c "tau=float('$$TAU_ARG'); import sys; sys.exit(0 if tau > 0 else 1)" || { \
+		echo "TAU must be > 0, got '$$TAU_ARG'."; \
+		exit 1; \
+	}; \
+	if [ -n "$${OUTPUT_PT:-}" ]; then \
+		OUTPUT_ARG="$$OUTPUT_PT"; \
+	else \
+		VECTOR_DIR="$${VECTOR_ARG%/*}"; \
+		VECTOR_FILE="$${VECTOR_ARG##*/}"; \
+		VECTOR_STEM="$${VECTOR_FILE%.pt}"; \
+		MATRIX_FILE="$${MATRIX_ARG##*/}"; \
+		MATRIX_STEM="$${MATRIX_FILE%.pt}"; \
+		if [ "$$VECTOR_DIR" = "$$VECTOR_ARG" ]; then VECTOR_DIR="."; fi; \
+		OUTPUT_ARG="$$VECTOR_DIR/$$VECTOR_STEM"_tau_"$$TAU_ARG"_x_"$$MATRIX_STEM"_log_matmul.pt; \
+	fi; \
+	CMD="$(PYTHON) delta/transform_vector_matrix_with_tau.py --vector-pt \"$$VECTOR_ARG\" --matrix-pt \"$$MATRIX_ARG\" --tau \"$$TAU_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
+	if [ -n "$$(echo "$$K_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k \"$$K_ARG\""; fi; \
+	if [ -n "$$(echo "$$DEVICES_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --devices \"$$DEVICES_ARG\""; fi; \
+	if [ -n "$$(echo "$$DTYPE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --dtype \"$$DTYPE_ARG\""; fi; \
+	if [ -n "$$(echo "$$CHUNK_COLS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --chunk-cols \"$$CHUNK_COLS_ARG\""; fi; \
+	if [ -n "$$(echo "$$EPS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --eps \"$$EPS_ARG\""; fi; \
+	eval $$CMD
+
+transform_laplacian_smoothing:
+	@VECTOR_ARG="$${VECTOR_PT:-$${V_PT:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_str(cfg,'LAPLACE_VECTOR_PT_PATH',''))" )}}"; \
+	MATRIX_ARG="$${MATRIX_PT:-$${M_PT:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_str(cfg,'LAPLACE_MATRIX_PT_PATH',''))" )}}"; \
+	TAU_ARG="$${TAU:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_float; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_float(cfg,'LAPLACE_TAU',0.0))" )}"; \
+	LAMBDA_ARG="$${LAPLACE_LAMBDA:-$${LAMBDA:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_float; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_float(cfg,'LAPLACE_LAMBDA',0.0))" )}}"; \
+	C_MODE_ARG="$${C_MODE:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_str(cfg,'LAPLACE_CONFIDENCE_MODE','all_ones'))" )}"; \
+	TOP_R_ARG="$${TOP_R:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_int(cfg,'LAPLACE_TOP_R',0))" )}"; \
+	EPS_ARG="$${EPS:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_float; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_float(cfg,'LAPLACE_EPS',1e-8))" )}"; \
+	MAX_ITERS_ARG="$${MAX_ITERS:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_int(cfg,'LAPLACE_MAX_ITERS',500))" )}"; \
+	RTOL_ARG="$${RTOL:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_float; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_float(cfg,'LAPLACE_RTOL',1e-6))" )}"; \
+	ATOL_ARG="$${ATOL:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_float; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_float(cfg,'LAPLACE_ATOL',1e-8))" )}"; \
+	DEVICES_ARG="$${DEVICES:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_str(cfg,'LAPLACE_DEVICES',''))" )}"; \
+	DTYPE_ARG="$${DTYPE:-$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_str(cfg,'LAPLACE_DTYPE','float64'))" )}"; \
+	if [ -n "$${OUTPUT_PT:-}" ]; then \
+		OUTPUT_ARG="$$OUTPUT_PT"; \
+	else \
+		OUTPUT_ARG="$$( $(PYTHON) -c "import os,sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config() if os.path.isfile(os.environ.get('LB_CONFIG_FILE','.config')) else {}; print(get_str(cfg,'LAPLACE_OUTPUT_PT_PATH',''))" )"; \
+	fi; \
+	if [ -z "$$(echo "$$VECTOR_ARG" | tr -d '[:space:]')" ]; then \
+		echo "VECTOR_PT is required (or set LAPLACE_VECTOR_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$MATRIX_ARG" | tr -d '[:space:]')" ]; then \
+		echo "MATRIX_PT is required (or set LAPLACE_MATRIX_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$TAU_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TAU is required and must be > 0."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$LAMBDA_ARG" | tr -d '[:space:]')" ]; then \
+		echo "LAMBDA is required and must be >= 0."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		VECTOR_DIR="$${VECTOR_ARG%/*}"; \
+		VECTOR_FILE="$${VECTOR_ARG##*/}"; \
+		VECTOR_STEM="$${VECTOR_FILE%.pt}"; \
+		MATRIX_FILE="$${MATRIX_ARG##*/}"; \
+		MATRIX_STEM="$${MATRIX_FILE%.pt}"; \
+		if [ "$$VECTOR_DIR" = "$$VECTOR_ARG" ]; then VECTOR_DIR="."; fi; \
+		OUTPUT_ARG="$$VECTOR_DIR/$$VECTOR_STEM"_tau_"$$TAU_ARG"_lambda_"$$LAMBDA_ARG"_x_"$$MATRIX_STEM"_laplace.pt; \
+	fi; \
+	$(PYTHON) -c "tau=float('$$TAU_ARG'); import sys; sys.exit(0 if tau > 0 else 1)" || { \
+		echo "TAU must be > 0, got '$$TAU_ARG'."; \
+		exit 1; \
+	}; \
+	$(PYTHON) -c "lam=float('$$LAMBDA_ARG'); import sys; sys.exit(0 if lam >= 0 else 1)" || { \
+		echo "LAMBDA must be >= 0, got '$$LAMBDA_ARG'."; \
+		exit 1; \
+	}; \
+	$(PYTHON) -c "top_r=int('$$TOP_R_ARG'); import sys; sys.exit(0 if top_r >= 0 else 1)" || { \
+		echo "TOP_R must be >= 0, got '$$TOP_R_ARG'."; \
+		exit 1; \
+	}; \
+	CMD="$(PYTHON) delta/transform_laplacian_smoothing.py --vector-pt \"$$VECTOR_ARG\" --matrix-pt \"$$MATRIX_ARG\" --tau \"$$TAU_ARG\" --lambda-smooth \"$$LAMBDA_ARG\" --confidence-mode \"$$C_MODE_ARG\" --top-r \"$$TOP_R_ARG\" --eps \"$$EPS_ARG\" --max-iters \"$$MAX_ITERS_ARG\" --rtol \"$$RTOL_ARG\" --atol \"$$ATOL_ARG\" --dtype \"$$DTYPE_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
+	if [ -n "$$(echo "$$DEVICES_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --devices \"$$DEVICES_ARG\""; fi; \
+	eval $$CMD
 
 transform_A_B_multi_k_with_tau:
 	@INPUT_ARG="$${INPUT:-}"; \
@@ -636,6 +797,8 @@ eval-closed-form-cp:
 	@CMD="$(PYTHON) delta/eval_closed_form_cp.py"; \
 	if [ -n "$(strip $(CHECKPOINT))" ]; then CMD="$$CMD --checkpoint \"$(CHECKPOINT)\""; fi; \
 	if [ -n "$(strip $(SPLIT))" ]; then CMD="$$CMD --split \"$(SPLIT)\""; fi; \
+	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
+	if [ -n "$(strip $(WORKER_CHUNK_SIZE))" ]; then CMD="$$CMD --worker-chunk-size \"$(WORKER_CHUNK_SIZE)\""; fi; \
 	eval $$CMD
 
 eval-closed-form-cp-dym-ol-opt:

@@ -470,6 +470,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate one closed-form checkpoint")
     parser.add_argument("--checkpoint", default="", help="Optional checkpoint override")
     parser.add_argument("--split", default="", help="Optional split override")
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=0,
+        help="Validation generation batch size override (<=0 uses config/default)",
+    )
+    parser.add_argument(
+        "--worker-chunk-size",
+        type=int,
+        default=0,
+        help="Problems-per-worker task chunk size override (<=0 uses config/default)",
+    )
     args = parser.parse_args()
 
     cfg = load_config()
@@ -507,12 +519,28 @@ def main() -> None:
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     eval_cf_ffn_delta_l2_coef = get_float(cfg, "EVAL_CF_FFN_DELTA_L2_COEF", 0.0)
     eval_cf_ffn_batch_size = get_int(cfg, "EVAL_CF_FFN_BATCH_SIZE", 0)
+    eval_cf_batch_size = get_int(cfg, "EVAL_CF_BATCH_SIZE", 8)
+    eval_cf_worker_chunk_size = get_int(cfg, "EVAL_CF_WORKER_CHUNK_SIZE", 0)
     eval_cf_ffn_early_stop_enable = get_bool(cfg, "EVAL_CF_FFN_EARLY_STOP_ENABLE", False)
     eval_cf_ffn_early_stop_patience = get_int(cfg, "EVAL_CF_FFN_EARLY_STOP_PATIENCE", 10)
     force_mc_explanation_then_answer = get_mc_force_explanation_then_answer(cfg)
     strict_mc_final_answer_parsing = get_mc_strict_final_answer_parsing(cfg)
     if eval_cf_ffn_batch_size < 0:
         raise ValueError(f"EVAL_CF_FFN_BATCH_SIZE must be >= 0, got {eval_cf_ffn_batch_size}")
+    if eval_cf_batch_size <= 0:
+        raise ValueError(f"EVAL_CF_BATCH_SIZE must be > 0, got {eval_cf_batch_size}")
+    if eval_cf_worker_chunk_size < 0:
+        raise ValueError(f"EVAL_CF_WORKER_CHUNK_SIZE must be >= 0, got {eval_cf_worker_chunk_size}")
+    if args.batch_size > 0:
+        eval_cf_batch_size = int(args.batch_size)
+    elif args.batch_size < 0:
+        raise ValueError(f"--batch-size must be > 0 when provided, got {args.batch_size}")
+    if args.worker_chunk_size > 0:
+        eval_cf_worker_chunk_size = int(args.worker_chunk_size)
+    elif args.worker_chunk_size < 0:
+        raise ValueError(
+            f"--worker-chunk-size must be >= 0 when provided, got {args.worker_chunk_size}"
+        )
     if eval_cf_ffn_early_stop_enable and eval_cf_ffn_early_stop_patience <= 0:
         raise ValueError(
             f"EVAL_CF_FFN_EARLY_STOP_PATIENCE must be > 0 when early stopping is enabled, "
@@ -529,6 +557,11 @@ def main() -> None:
         mode_ffn,
     )
     log.info("Model=%s devices=%s trust_remote=%s", model_name, devices, trust_remote)
+    log.info(
+        "Validation dispatch settings: batch_size=%d worker_chunk_size=%d",
+        eval_cf_batch_size,
+        eval_cf_worker_chunk_size,
+    )
 
     log.info("Loading split from %s (subset=%s)", split_yaml, split)
     problems = load_problems_from_yaml(split_yaml, split)
@@ -689,6 +722,8 @@ def main() -> None:
             "model_name": model_name,
             "reward_mode": reward_mode,
             "ffn_delta_l2_coef": eval_cf_ffn_delta_l2_coef,
+            "eval_batch_size": eval_cf_batch_size,
+            "eval_worker_chunk_size": eval_cf_worker_chunk_size,
             "mc_force_explanation_then_answer": force_mc_explanation_then_answer,
             "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
             "save_generated_answers": save_generated_answers,
@@ -711,7 +746,7 @@ def main() -> None:
         eval_calls += 1
         t0 = time.perf_counter()
         log.info("Validation pass %d start: %s", eval_calls, label)
-        progress_every = max(1, (len(problems) + 79) // 80)  # About every 10% with batch_size=8.
+        progress_every = max(1, (len(problems) + 79) // 80)  # About every 10% of validation batches.
         if pool is not None:
             result = pool.evaluate_validation_distributed(
                 bias,
@@ -721,7 +756,8 @@ def main() -> None:
                 max_length=max_length,
                 lambda_correctness=lambda_c,
                 lambda_length=lambda_l,
-                batch_size=8,
+                batch_size=eval_cf_batch_size,
+                worker_chunk_size=eval_cf_worker_chunk_size,
                 collect_predictions=save_generated_answers,
                 progress_label=label,
                 progress_log_every_batches=progress_every,
@@ -741,6 +777,7 @@ def main() -> None:
                 max_length=max_length,
                 lambda_correctness=lambda_c,
                 lambda_length=lambda_l,
+                batch_size=eval_cf_batch_size,
                 collect_predictions=save_generated_answers,
                 progress_label=label,
                 progress_log_every_batches=progress_every,
@@ -1097,7 +1134,9 @@ def main() -> None:
         torch.cuda.empty_cache()
 
     print("\n=== eval-closed-form-cp summary ===")
-    print(df[["checkpoint", "val_correctness", "val_num_correct"]].to_string(index=False))
+    summary_cols = ["checkpoint", "val_correctness", "val_num_correct", "val_mean_gen_length"]
+    available_summary_cols = [c for c in summary_cols if c in df.columns]
+    print(df[available_summary_cols].to_string(index=False))
     print(f"Artifacts: {out_dir}")
 
 

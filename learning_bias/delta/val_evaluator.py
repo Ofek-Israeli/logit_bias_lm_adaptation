@@ -154,6 +154,7 @@ def evaluate_validation(
                 )
 
     tokenizer.padding_side = orig_padding_side
+    elapsed_s = time.perf_counter() - t_start
 
     result = {
         "val_correctness": correct / max(total, 1),
@@ -161,6 +162,8 @@ def evaluate_validation(
         "val_mean_gen_length": total_gen_length / max(total, 1),
         "val_num_correct": correct,
         "val_total": total,
+        "val_total_gen_tokens": int(total_gen_length),
+        "elapsed_s": elapsed_s,
     }
     if collect_predictions:
         result["predictions"] = predictions

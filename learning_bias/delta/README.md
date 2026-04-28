@@ -175,6 +175,100 @@ validation metrics are plotted on the same diagram.
 Evaluates exactly one checkpoint selected by `CONFIG_EVAL_CF_CHECKPOINT_PATH`.
 Supports Q/log(z) head selection plus raw/cluster/FFN modes.
 
+Performance knobs for multi-GPU evaluation:
+- `CONFIG_EVAL_CF_BATCH_SIZE` (default `8`): per-GPU generation batch size.
+- `CONFIG_EVAL_CF_WORKER_CHUNK_SIZE` (default `0`): number of problems per worker task (`0` = auto).
+
+Runtime overrides from Make:
+```bash
+make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg \
+  eval-closed-form-cp BATCH_SIZE=16 WORKER_CHUNK_SIZE=0
+```
+
+Recommended tuning order:
+1. Increase `BATCH_SIZE` until you approach VRAM limits.
+2. Keep `WORKER_CHUNK_SIZE=0` first (auto), then try `BATCH_SIZE*1`, `BATCH_SIZE*2`, `BATCH_SIZE*4`.
+
+Automated sweep:
+```bash
+python scripts/sweep_eval_closed_form_gpu.py \
+  --config-file configs/targets/eval_closed_form_cp.cfg \
+  --batch-sizes 8,12,16,24 \
+  --chunk-sizes 0,1,2,4
+```
+The script stores `examples/sec` and `tokens/sec` in a CSV and prints the best setting.
+
+### `make transform_vector_matrix_with_tau`
+
+Computes:
+- `scaled = vector ** (1 / tau)` (component-wise)
+- `product = scaled @ matrix` (left matmul)
+- `output = ln(k + product)` (component-wise, with `k` defaulting to `0.0`)
+
+Expected shapes:
+- `vector`: `[N]`
+- `matrix`: `[N, M]` (dense or sparse CSR)
+- `output`: `[M]`
+
+Example with GSM8K row-length vector and row-token-mass matrix:
+```bash
+make transform_vector_matrix_with_tau \
+  VECTOR_PT=/workspace/ofek-lm-evaluation-harness/learning_bias/outputs/row_lengths/gsm8k/gsm8k_row_length_vector_t512.pt \
+  MATRIX_PT=/workspace/ofek-lm-evaluation-harness/learning_bias/outputs/row_token_mass/gsm8k/gsm8k_row_token_mass_256_sampled.pt \
+  TAU=0.7 \
+  K=0.0 \
+  DEVICES=cuda:0,cuda:1,cuda:2,cuda:3,cuda:4,cuda:5,cuda:6,cuda:7 \
+  DTYPE=float32 \
+  CHUNK_COLS=0
+```
+
+Notes:
+- If `DEVICES` is omitted, the script defaults to all visible CUDA devices.
+- For dense matrices, `CHUNK_COLS` can reduce peak memory by processing output columns in blocks.
+- A sibling metadata file is written next to output (`*.metadata.json`).
+
+### `make transform_laplacian_smoothing`
+
+Computes Laplacian-smoothed bias from a vector `v` and token-incidence matrix `M`:
+
+- `scaled = v ** (1 / tau)`
+- `z = scaled @ M`
+- `delta_raw = ln(eps + z)`, then center: `delta_raw -= mean(delta_raw)`
+- `W = M^T M`, symmetrized as `(W + W^T)/2`
+- Solve `(C + lambda * L) delta = C * delta_raw` where `L = D - W`
+- Center final output: `delta -= mean(delta)`
+
+Confidence modes (`C = diag(c)`):
+- `all_ones`: `c[y] = 1`
+- `sqrt_token_count`: `c[y] = sqrt(N(y))` using non-zero column incidence count from `M`
+
+Optional graph sparsification:
+- `TOP_R=0` keeps all neighbors.
+- `TOP_R>0` keeps top-`r` neighbors per token row in `W` by absolute weight.
+
+Example:
+```bash
+make transform_laplacian_smoothing \
+  VECTOR_PT=/workspace/ofek-lm-evaluation-harness/learning_bias/outputs/row_lengths/gsm8k/gsm8k_row_length_vector_t512.pt \
+  MATRIX_PT=/workspace/ofek-lm-evaluation-harness/learning_bias/outputs/row_token_mass/gsm8k/gsm8k_row_token_mass_256_sampled.pt \
+  TAU=0.7 \
+  LAMBDA=0.1 \
+  C_MODE=sqrt_token_count \
+  TOP_R=128 \
+  EPS=1e-8 \
+  MAX_ITERS=500 \
+  RTOL=1e-6 \
+  ATOL=1e-8 \
+  DEVICES=cuda:0,cuda:1,cuda:2,cuda:3,cuda:4,cuda:5,cuda:6,cuda:7 \
+  DTYPE=float64
+```
+
+Notes:
+- Dense or sparse CSR `M` is supported.
+- Solver is conjugate gradient; when `DEVICES` lists multiple CUDA devices, CG matvec is row-sharded across devices.
+- Metadata includes convergence stats plus per-device participation/timing for multi-GPU runs.
+- A sibling metadata file is written next to output (`*.metadata.json`).
+
 ### `make eval-reinforce-cp`
 
 Evaluates a comma-separated list of checkpoints from

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import sys
+import time
 from typing import Any
 
 import torch
@@ -122,7 +124,14 @@ def _worker_fn(
                         "strict_mc_final_answer_parsing", True
                     ),
                 )
-                result_queue.put({"status": "ok", "metrics": metrics})
+                result_queue.put(
+                    {
+                        "status": "ok",
+                        "metrics": metrics,
+                        "task_id": int(task.get("task_id", -1)),
+                        "device": device,
+                    }
+                )
 
         except Exception as e:
             log_w.error(f"Worker error on {device}: {e}", exc_info=True)
@@ -229,32 +238,67 @@ class GPUWorkerPool:
         progress_log_every_batches: int = 0,
         force_mc_explanation_then_answer: bool = True,
         strict_mc_final_answer_parsing: bool = True,
+        worker_chunk_size: int = 0,
     ) -> dict:
         """Distribute validation across workers and aggregate metrics."""
         bias_cpu = bias.detach().cpu()
-        chunks = self._split(val_problems)
-        active_workers = 0
         label = progress_label or "validation"
         total_items = len(val_problems)
+        if total_items == 0:
+            result = {
+                "val_correctness": 0.0,
+                "val_mean_reward": 0.0,
+                "val_mean_gen_length": 0.0,
+                "val_num_correct": 0,
+                "val_total": 0,
+                "val_total_gen_tokens": 0,
+                "elapsed_s": 0.0,
+            }
+            if collect_predictions:
+                result["predictions"] = []
+            return result
+        if worker_chunk_size < 0:
+            raise ValueError(f"worker_chunk_size must be >= 0, got {worker_chunk_size}")
+
+        effective_chunk_size = (
+            int(worker_chunk_size)
+            if worker_chunk_size > 0
+            else max(1, int(batch_size) * 2)
+        )
+        chunks = [
+            val_problems[i : i + effective_chunk_size]
+            for i in range(0, total_items, effective_chunk_size)
+        ]
+        total_chunks = len(chunks)
+        active_workers = min(self.num_workers, total_chunks)
+        t_start = time.perf_counter()
         log.info(
-            "%s distributed start: workers=%d total_problems=%d batch_size=%d",
+            "%s distributed start: workers=%d active_workers=%d total_problems=%d "
+            "batch_size=%d chunk_size=%d total_chunks=%d",
             label,
             self.num_workers,
+            active_workers,
             total_items,
             batch_size,
+            effective_chunk_size,
+            total_chunks,
         )
+        next_chunk_idx = 0
+        in_flight_by_worker = [-1 for _ in range(self.num_workers)]
 
-        for i, chunk in enumerate(chunks):
-            if chunk:
-                worker_batches = (len(chunk) + max(batch_size, 1) - 1) // max(batch_size, 1)
-                worker_auto_every = max(1, worker_batches // 10)
-                worker_progress_every = (
-                    worker_auto_every
-                    if progress_log_every_batches <= 0
-                    else max(1, min(progress_log_every_batches, worker_auto_every))
-                )
-                self.task_queues[i].put({
+        def _dispatch(worker_idx: int, chunk_idx: int) -> None:
+            chunk = chunks[chunk_idx]
+            worker_batches = (len(chunk) + max(batch_size, 1) - 1) // max(batch_size, 1)
+            worker_auto_every = max(1, worker_batches // 10)
+            worker_progress_every = (
+                worker_auto_every
+                if progress_log_every_batches <= 0
+                else max(1, min(progress_log_every_batches, worker_auto_every))
+            )
+            self.task_queues[worker_idx].put(
+                {
                     "type": "evaluate",
+                    "task_id": chunk_idx,
                     "problems": chunk,
                     "bias": bias_cpu,
                     "max_gen_tokens": max_gen_tokens,
@@ -264,42 +308,76 @@ class GPUWorkerPool:
                     "lambda_length": lambda_length,
                     "batch_size": batch_size,
                     "collect_predictions": collect_predictions,
-                    "progress_label": f"{label} worker={self.devices[i]}",
+                    "progress_label": f"{label} worker={self.devices[worker_idx]} chunk={chunk_idx + 1}/{total_chunks}",
                     "progress_log_every_batches": worker_progress_every,
                     "force_mc_explanation_then_answer": force_mc_explanation_then_answer,
                     "strict_mc_final_answer_parsing": strict_mc_final_answer_parsing,
-                })
-                active_workers += 1
+                }
+            )
+            in_flight_by_worker[worker_idx] = chunk_idx
+
+        for worker_idx in range(active_workers):
+            _dispatch(worker_idx, next_chunk_idx)
+            next_chunk_idx += 1
 
         total_correct = 0
         total_reward = 0.0
         total_gen_length = 0
         total_problems = 0
         all_predictions: list[dict] = []
-        completed_workers = 0
+        completed_chunks = 0
+        per_worker_stats = {
+            dev: {"problems": 0, "tokens": 0.0, "elapsed_s": 0.0}
+            for dev in self.devices
+        }
 
-        for i, chunk in enumerate(chunks):
-            if chunk:
-                resp = self.result_queues[i].get()
+        while completed_chunks < total_chunks:
+            had_result = False
+            for worker_idx in range(active_workers):
+                inflight_chunk = in_flight_by_worker[worker_idx]
+                if inflight_chunk < 0:
+                    continue
+                try:
+                    resp = self.result_queues[worker_idx].get_nowait()
+                except queue.Empty:
+                    continue
+                had_result = True
+                in_flight_by_worker[worker_idx] = -1
                 if resp["status"] == "error":
-                    raise RuntimeError(f"Worker {i} ({self.devices[i]}) failed: {resp['error']}")
+                    raise RuntimeError(
+                        f"Worker {worker_idx} ({self.devices[worker_idx]}) failed: {resp['error']}"
+                    )
                 m = resp["metrics"]
-                n = m["val_total"]
-                total_correct += m["val_num_correct"]
-                total_reward += m["val_mean_reward"] * n
-                total_gen_length += m["val_mean_gen_length"] * n
+                n = int(m["val_total"])
+                tokens = float(m.get("val_total_gen_tokens", m["val_mean_gen_length"] * n))
+                elapsed_s = float(m.get("elapsed_s", 0.0))
+                total_correct += int(m["val_num_correct"])
+                total_reward += float(m["val_mean_reward"]) * n
+                total_gen_length += tokens
                 total_problems += n
                 if collect_predictions and "predictions" in m:
                     all_predictions.extend(m["predictions"])
-                completed_workers += 1
+                device = str(resp.get("device") or self.devices[worker_idx])
+                stats = per_worker_stats.setdefault(device, {"problems": 0, "tokens": 0.0, "elapsed_s": 0.0})
+                stats["problems"] += n
+                stats["tokens"] += tokens
+                stats["elapsed_s"] += elapsed_s
+                completed_chunks += 1
                 log.info(
-                    "%s distributed progress: workers_done=%d/%d gathered=%d/%d",
+                    "%s distributed progress: chunks=%d/%d gathered=%d/%d",
                     label,
-                    completed_workers,
-                    active_workers,
+                    completed_chunks,
+                    total_chunks,
                     total_problems,
                     total_items,
                 )
+                if next_chunk_idx < total_chunks:
+                    _dispatch(worker_idx, next_chunk_idx)
+                    next_chunk_idx += 1
+            if not had_result:
+                time.sleep(0.01)
+
+        elapsed_wall = max(time.perf_counter() - t_start, 1e-9)
 
         total = max(total_problems, 1)
         result = {
@@ -308,12 +386,31 @@ class GPUWorkerPool:
             "val_mean_gen_length": total_gen_length / total,
             "val_num_correct": total_correct,
             "val_total": total_problems,
+            "val_total_gen_tokens": int(total_gen_length),
+            "elapsed_s": elapsed_wall,
         }
+        examples_per_sec = total_problems / elapsed_wall
+        tokens_per_sec = total_gen_length / elapsed_wall
+        for device, stats in per_worker_stats.items():
+            worker_elapsed = max(float(stats["elapsed_s"]), 1e-9)
+            log.info(
+                "%s worker stats: device=%s problems=%d tokens=%.0f active_time=%.1fs ex/s=%.2f tok/s=%.1f",
+                label,
+                device,
+                int(stats["problems"]),
+                float(stats["tokens"]),
+                float(stats["elapsed_s"]),
+                float(stats["problems"]) / worker_elapsed,
+                float(stats["tokens"]) / worker_elapsed,
+            )
         log.info(
-            "%s distributed done: workers=%d total_problems=%d",
+            "%s distributed done: workers=%d total_problems=%d elapsed=%.1fs ex/s=%.2f tok/s=%.1f",
             label,
             active_workers,
             total_problems,
+            elapsed_wall,
+            examples_per_sec,
+            tokens_per_sec,
         )
         if collect_predictions:
             result["predictions"] = all_predictions

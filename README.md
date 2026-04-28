@@ -49,6 +49,20 @@ Single closed-form checkpoint:
 make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp
 ```
 
+Throughput tuning on multi-GPU:
+```bash
+make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg eval-closed-form-cp BATCH_SIZE=16 WORKER_CHUNK_SIZE=0
+```
+- `BATCH_SIZE` controls per-GPU generation batch size during validation.
+- `WORKER_CHUNK_SIZE` controls problems per dispatched worker task (`0` means auto, currently `2 * BATCH_SIZE`).
+- Recommended escalation order on 8xH200: raise `BATCH_SIZE` first (8 -> 12 -> 16 -> 24), then tune `WORKER_CHUNK_SIZE`.
+
+Automated sweep helper:
+```bash
+python learning_bias/scripts/sweep_eval_closed_form_gpu.py --config-file configs/targets/eval_closed_form_cp.cfg
+```
+This runs a two-phase sweep (batch-size first, then chunk-size multipliers for the best batch) and writes a CSV summary.
+
 REINFORCE checkpoints:
 ```bash
 make LB_CONFIG_FILE=configs/targets/eval_reinforce_cp.cfg eval-reinforce-cp
