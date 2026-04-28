@@ -156,7 +156,7 @@ config SPLIT_YAML_PATH
 config DELTA_MAX_LENGTH
     int "Max generation length"
     default 512
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_TRAIN_LORA_SPLIT && !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
 
 choice
     prompt "Reward mode"
@@ -291,10 +291,6 @@ endmenu
 menu "train-lora-split target config"
     depends on DESIGNATION_TRAIN_LORA_SPLIT
 
-config LORA_MAX_SEQ_LENGTH
-    int "Maximum sequence length for training"
-    default 1024
-
 config LORA_MAX_NEW_TOKENS
     int "Max generated tokens for valid/test evaluation"
     default 256
@@ -370,6 +366,15 @@ config LORA_USE_FP16
 config LORA_LOGGING_STEPS
     int "Trainer logging interval (steps)"
     default 10
+
+config LORA_EVAL_CF_CONFIG_PATH
+    string "Optional eval-closed-form-cp config path for valid/test scoring"
+    default ""
+    help
+      When set, train-lora-split runs validation and final test scoring through
+      eval_closed_form_cp.py using this config as a base. Runtime overrides from
+      train-lora are applied for checkpoint path, split, device list, output
+      token cap, and checkpoint-zero evaluation toggle.
 
 endmenu
 

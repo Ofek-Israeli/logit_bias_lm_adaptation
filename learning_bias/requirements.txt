@@ -1,13 +1,24 @@
 # lm_eval is required (provides minerva_math task utils).
 # Install from the parent repo:  cd .. && pip install -e ".[math]"
 #
-transformers>=4.1
-torch>=1.8
-accelerate>=0.26.0
+# Core ML stack: TRL GRPOTrainer imports torch.distributed.fsdp.FSDPModule, which is
+# only exported from torch.distributed.fsdp starting in PyTorch 2.6 (see torch 2.6
+# fsdp/__init__.py). Older torch (e.g. 2.4.x) fails at import with:
+#   ImportError: cannot import name 'FSDPModule' from 'torch.distributed.fsdp'
+# Use matching torch/torchvision/torchaudio CUDA wheels from:
+#   https://download.pytorch.org/whl/cu128
+# If torch is upgraded but torchvision is left behind, imports can fail with:
+#   RuntimeError: operator torchvision::nms does not exist
+# (torchvision C++ ops must match the installed torch version.)
+transformers>=4.56.2
+torch==2.7.1+cu128
+torchvision==0.22.1+cu128
+torchaudio==2.7.1+cu128
+accelerate>=1.4.0
 # train-lora-split: LoRA adapters (PEFT) + TRL GRPOTrainer
-peft>=0.2.0
+peft>=0.8.0
 trl>=0.24.0
-datasets>=2.16.0
+datasets>=4.7.0
 kconfiglib
 pyyaml
 matplotlib

@@ -43,6 +43,7 @@ from config_loader import (
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml, parse_split_yaml
+from eval_closed_form_cp import run_eval_closed_form_cp
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reward import compute_correctness
@@ -188,13 +189,11 @@ def _resolve_num_generations(effective_batch: int, preferred: int = GRPO_PREFERR
 def _build_grpo_train_rows(
     tokenizer,
     problems: list[dict],
-    max_seq_length: int,
     force_mc_explanation_then_answer: bool,
 ) -> list[dict]:
     """One row per problem: prompt + columns forwarded to the GRPO reward."""
     rows: list[dict] = []
     skipped_empty = 0
-    truncated_prompts = 0
     for problem in problems:
         solution = str(problem.get("solution", "")).strip()
         if not solution:
@@ -205,15 +204,8 @@ def _build_grpo_train_rows(
             problem,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
         )
-        prompt_ids = tokenizer(
-            prompt_raw,
-            truncation=True,
-            max_length=max_seq_length,
-            add_special_tokens=False,
-        )["input_ids"]
+        prompt_ids = tokenizer(prompt_raw, truncation=False, add_special_tokens=False)["input_ids"]
         prompt = tokenizer.decode(prompt_ids, skip_special_tokens=True)
-        if prompt != prompt_raw:
-            truncated_prompts += 1
         rows.append(
             {
                 "prompt": prompt,
@@ -223,13 +215,6 @@ def _build_grpo_train_rows(
         )
     if skipped_empty > 0:
         log.warning("Skipped %d train rows with empty gold solution.", skipped_empty)
-    if truncated_prompts > 0:
-        log.warning(
-            "Truncated %d/%d training prompts to LORA_MAX_SEQ_LENGTH=%d tokens.",
-            truncated_prompts,
-            len(rows),
-            max_seq_length,
-        )
     if not rows:
         raise ValueError("No GRPO train rows were built from the train split.")
     return rows
@@ -614,7 +599,6 @@ def main() -> None:
     resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "").strip()
 
     train_split, valid_split, test_split = _resolve_split_subsets(split_yaml)
-    max_seq_length = get_int(cfg, "LORA_MAX_SEQ_LENGTH", 1024)
     max_new_tokens = get_int(cfg, "LORA_MAX_NEW_TOKENS", 256)
     train_bs = get_int(cfg, "LORA_PER_DEVICE_TRAIN_BATCH_SIZE", 1)
     eval_bs = get_int(cfg, "LORA_PER_DEVICE_EVAL_BATCH_SIZE", 4)
@@ -631,6 +615,7 @@ def main() -> None:
     logging_steps = get_int(cfg, "LORA_LOGGING_STEPS", 10)
     force_mc_explanation_then_answer = get_bool(cfg, "MC_FORCE_EXPLANATION_THEN_ANSWER", True)
     strict_mc_final_answer_parsing = get_bool(cfg, "MC_STRICT_FINAL_ANSWER_PARSING", True)
+    lora_eval_cf_config_path = get_str(cfg, "LORA_EVAL_CF_CONFIG_PATH", "").strip()
 
     lora_r = get_int(cfg, "LORA_R", 16)
     lora_alpha = get_int(cfg, "LORA_ALPHA", 32)
@@ -639,7 +624,37 @@ def main() -> None:
 
     rank, world_size = _get_rank_world()
     is_main = rank == 0
-    device_list = get_devices(cfg)
+    configured_device_list = get_devices(cfg)
+    device_list = list(configured_device_list)
+    requested_cuda_devices = [d for d in device_list if str(d).startswith("cuda:")]
+    # In torchrun/DDP, device ordinals are process-local (0..N-1) after applying
+    # CUDA_VISIBLE_DEVICES. Normalize sparse config ordinals (e.g. cuda:0,cuda:2,cuda:3)
+    # to local contiguous ordinals so downstream eval/device selection stays valid.
+    if world_size > 1 and requested_cuda_devices:
+        remapped_device_list = [f"cuda:{i}" for i in range(len(requested_cuda_devices))]
+        if remapped_device_list != device_list and is_main:
+            log.info(
+                "DDP remapping DEVICE from configured=%s to process-local=%s "
+                "(CUDA_VISIBLE_DEVICES=%s)",
+                ",".join(device_list),
+                ",".join(remapped_device_list),
+                os.environ.get("CUDA_VISIBLE_DEVICES", "(unset)"),
+            )
+        device_list = remapped_device_list
+        requested_cuda_devices = [d for d in device_list if str(d).startswith("cuda:")]
+    if requested_cuda_devices and not torch.cuda.is_available():
+        raise RuntimeError(
+            "DEVICE is configured for CUDA GPUs "
+            f"({','.join(configured_device_list)}), but torch.cuda.is_available() is False. "
+            "Fix CUDA/driver compatibility or force a CPU-only DEVICE."
+        )
+    if world_size > 1 and requested_cuda_devices:
+        expected_world = len(requested_cuda_devices)
+        if world_size != expected_world:
+            raise RuntimeError(
+                f"DDP world_size={world_size} does not match configured DEVICE count={expected_world} "
+                f"({','.join(configured_device_list)}). Align torchrun --nproc_per_node with DEVICE."
+            )
     eval_devices_all = _normalize_available_cuda_devices(device_list)
     if not eval_devices_all and torch.cuda.is_available() and torch.cuda.device_count() > 0:
         eval_devices_all = [f"cuda:{i}" for i in range(torch.cuda.device_count())]
@@ -660,6 +675,16 @@ def main() -> None:
 
     checkpoints_dir = run_dir / "checkpoints"
     checkpoints_dir.mkdir(parents=True, exist_ok=True)
+
+    eval_cf_cfg: dict[str, str] | None = None
+    if lora_eval_cf_config_path:
+        eval_cf_cfg = load_config(config_path=lora_eval_cf_config_path)
+        require_designation(eval_cf_cfg, "eval-closed-form-cp")
+        if is_main:
+            log.info(
+                "Using eval-closed-form-cp config for valid/test scoring: %s",
+                lora_eval_cf_config_path,
+            )
 
     if is_main:
         write_config_snapshot(run_dir)
@@ -692,18 +717,17 @@ def main() -> None:
     train_rows = _build_grpo_train_rows(
         tokenizer=tokenizer,
         problems=train_problems,
-        max_seq_length=max_seq_length,
         force_mc_explanation_then_answer=force_mc_explanation_then_answer,
     )
     train_dataset = Dataset.from_list(train_rows)
 
     effective_batch = max(1, train_bs * max(world_size, 1) * max(grad_accum, 1))
     num_generations = _resolve_num_generations(effective_batch, GRPO_PREFERRED_NUM_GENERATIONS)
-    # TRL requires generation_batch_size to be divisible by the global micro-batch
-    # size (per_device_train_batch_size * world_size). Keep it as small as possible
-    # while honoring that constraint.
+    # Keep generation_batch_size compatible with both older and newer TRL checks:
+    # - divisible by global micro-batch (legacy expectation)
+    # - divisible by num_generations (current expectation in TRL 1.3.x)
     global_micro_batch = max(train_bs * max(world_size, 1), 1)
-    generation_batch_size = global_micro_batch
+    generation_batch_size = math.lcm(global_micro_batch, max(num_generations, 1))
     if num_generations < GRPO_PREFERRED_NUM_GENERATIONS and is_main:
         log.warning(
             "Using num_generations=%d (preferred %d): effective_batch=%d must be divisible by G.",
@@ -825,18 +849,39 @@ def main() -> None:
             training_args._n_gpu = 1
         except Exception:
             pass
-        if is_main and torch.cuda.device_count() > 1:
+        if is_main and torch.cuda.device_count() > 1 and len(device_list) > 1:
             log.info(
                 "Non-DDP run with %d visible GPUs: forcing single-GPU training (no DataParallel). "
-                "For multi-GPU GRPO use: torchrun --standalone --nproc_per_node=%d ... "
-                "or set TORCHRUN_NPROC in make train-lora-split.",
-                torch.cuda.device_count(),
+                "Default make behavior auto-uses torchrun for multi-GPU DEVICE configs; "
+                "single-process mode is intended only for debug overrides (NO_TORCHRUN=1).",
                 torch.cuda.device_count(),
             )
 
     def _eval_checkpoint(checkpoint_path: str, step: int) -> dict[str, float]:
         model.eval()
-        if _dist_enabled():
+        if eval_cf_cfg is not None:
+            if is_main:
+                eval_result = run_eval_closed_form_cp(
+                    cfg=eval_cf_cfg,
+                    config_overrides={
+                        "EVAL_CF_CHECKPOINT_PATH": checkpoint_path,
+                        "EVAL_CF_SPLIT": valid_split,
+                        "DEVICE": ",".join(device_list),
+                        "DELTA_MAX_LENGTH": max_new_tokens,
+                        "EVAL_CF_EVAL_CHECKPOINT_ZERO": False,
+                        "OUTPUT_DIR": str(run_dir / "eval_closed_form_cp_from_lora"),
+                    },
+                )
+                summary = eval_result["summary"]
+                metrics = {
+                    "correct": float(summary.get("val_num_correct", 0.0)),
+                    "total": float(summary.get("val_total", 0.0)),
+                    "correctness": float(summary.get("val_correctness", 0.0)),
+                }
+            else:
+                metrics = {"correct": 0.0, "total": 0.0, "correctness": 0.0}
+            _barrier()
+        elif _dist_enabled():
             metrics = _evaluate_correctness(
                 model=model,
                 tokenizer=tokenizer,
@@ -950,7 +995,29 @@ def main() -> None:
             )
 
     model.eval()
-    if _dist_enabled():
+    if eval_cf_cfg is not None:
+        if is_main:
+            eval_result = run_eval_closed_form_cp(
+                cfg=eval_cf_cfg,
+                config_overrides={
+                    "EVAL_CF_CHECKPOINT_PATH": best_checkpoint,
+                    "EVAL_CF_SPLIT": test_split,
+                    "DEVICE": ",".join(device_list),
+                    "DELTA_MAX_LENGTH": max_new_tokens,
+                    "EVAL_CF_EVAL_CHECKPOINT_ZERO": False,
+                    "OUTPUT_DIR": str(run_dir / "eval_closed_form_cp_from_lora"),
+                },
+            )
+            summary = eval_result["summary"]
+            test_metrics = {
+                "correct": float(summary.get("val_num_correct", 0.0)),
+                "total": float(summary.get("val_total", 0.0)),
+                "correctness": float(summary.get("val_correctness", 0.0)),
+            }
+        else:
+            test_metrics = {"correct": 0.0, "total": 0.0, "correctness": 0.0}
+        _barrier()
+    elif _dist_enabled():
         test_metrics = _evaluate_correctness(
             model=model,
             tokenizer=tokenizer,
@@ -1022,7 +1089,6 @@ def main() -> None:
                 "train_examples": len(train_dataset),
                 "valid_examples": len(valid_problems),
                 "test_examples": len(test_problems),
-                "lora_max_seq_length": max_seq_length,
                 "num_epochs": num_epochs,
                 "per_device_train_batch_size": train_bs,
                 "per_device_eval_batch_size": eval_bs,

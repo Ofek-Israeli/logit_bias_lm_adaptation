@@ -11,6 +11,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import jsonlines
 import numpy as np
@@ -57,6 +58,79 @@ def _label_to_filename(label: str) -> str:
 
 def _state_dict_to_cpu(state_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     return {k: v.detach().cpu() for k, v in state_dict.items()}
+
+
+def _normalize_config_override_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "y" if value else "n"
+    return str(value)
+
+
+def _is_lora_adapter_checkpoint(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    if not (path / "adapter_config.json").is_file():
+        return False
+    return (path / "adapter_model.safetensors").exists() or (path / "adapter_model.bin").exists()
+
+
+def _evaluate_lora_adapter_validation(
+    *,
+    adapter_path: Path,
+    model_name: str,
+    devices: list[str],
+    trust_remote: bool,
+    problems: list[dict],
+    max_length: int,
+    reward_mode: str,
+    lambda_c: float,
+    lambda_l: float,
+    eval_cf_batch_size: int,
+    force_mc_explanation_then_answer: bool,
+    strict_mc_final_answer_parsing: bool,
+) -> dict[str, Any]:
+    from peft import PeftModel
+
+    device = devices[0] if devices else ("cuda:0" if torch.cuda.is_available() else "cpu")
+    if str(device).startswith("cuda:") and not torch.cuda.is_available():
+        device = "cpu"
+    torch_dtype = torch.float16 if str(device).startswith("cuda:") else torch.float32
+
+    tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
+
+    model = AutoModelForCausalLM.from_pretrained(
+        model_name,
+        trust_remote_code=trust_remote,
+        torch_dtype=torch_dtype,
+        device_map=device,
+    )
+    model = PeftModel.from_pretrained(model, str(adapter_path), is_trainable=False)
+    model.eval()
+    vocab_size = int(model.get_input_embeddings().weight.shape[0])
+    bias = torch.zeros(vocab_size, dtype=torch.float32)
+    try:
+        return evaluate_validation(
+            model,
+            tokenizer,
+            bias,
+            problems,
+            max_gen_tokens=max_length,
+            reward_mode=reward_mode,
+            max_length=max_length,
+            lambda_correctness=lambda_c,
+            lambda_length=lambda_l,
+            batch_size=eval_cf_batch_size,
+            collect_predictions=False,
+            progress_label="lora_adapter_eval",
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+        )
+    finally:
+        del model
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
 def _cluster_aggregate(values: np.ndarray, cluster_map: np.ndarray, k: int) -> np.ndarray:
@@ -466,28 +540,27 @@ def _fit_ffn_with_intervals(
     return snapshots
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Evaluate one closed-form checkpoint")
-    parser.add_argument("--checkpoint", default="", help="Optional checkpoint override")
-    parser.add_argument("--split", default="", help="Optional split override")
-    parser.add_argument(
-        "--batch-size",
-        type=int,
-        default=0,
-        help="Validation generation batch size override (<=0 uses config/default)",
-    )
-    parser.add_argument(
-        "--worker-chunk-size",
-        type=int,
-        default=0,
-        help="Problems-per-worker task chunk size override (<=0 uses config/default)",
-    )
-    args = parser.parse_args()
+def run_eval_closed_form_cp(
+    *,
+    cfg: dict[str, str] | None = None,
+    checkpoint_override: str = "",
+    split_override: str = "",
+    batch_size_override: int = 0,
+    worker_chunk_size_override: int = 0,
+    config_overrides: dict[str, Any] | None = None,
+    require_designation_check: bool = True,
+) -> dict[str, Any]:
+    if cfg is None:
+        cfg = load_config()
+    else:
+        cfg = dict(cfg)
+    if config_overrides:
+        for key, value in config_overrides.items():
+            cfg[str(key)] = _normalize_config_override_value(value)
+    if require_designation_check:
+        require_designation(cfg, "eval-closed-form-cp")
 
-    cfg = load_config()
-    require_designation(cfg, "eval-closed-form-cp")
-
-    checkpoint_path = args.checkpoint or get_str(cfg, "EVAL_CF_CHECKPOINT_PATH", "")
+    checkpoint_path = checkpoint_override or get_str(cfg, "EVAL_CF_CHECKPOINT_PATH", "")
     if not checkpoint_path:
         raise ValueError("EVAL_CF_CHECKPOINT_PATH is required")
     cp = Path(checkpoint_path)
@@ -511,7 +584,7 @@ def main() -> None:
     device = devices[0] if devices else "cuda:0"
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
-    split = args.split or get_str(cfg, "EVAL_CF_SPLIT", "valid")
+    split = split_override or get_str(cfg, "EVAL_CF_SPLIT", "valid")
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
     mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
@@ -531,15 +604,15 @@ def main() -> None:
         raise ValueError(f"EVAL_CF_BATCH_SIZE must be > 0, got {eval_cf_batch_size}")
     if eval_cf_worker_chunk_size < 0:
         raise ValueError(f"EVAL_CF_WORKER_CHUNK_SIZE must be >= 0, got {eval_cf_worker_chunk_size}")
-    if args.batch_size > 0:
-        eval_cf_batch_size = int(args.batch_size)
-    elif args.batch_size < 0:
-        raise ValueError(f"--batch-size must be > 0 when provided, got {args.batch_size}")
-    if args.worker_chunk_size > 0:
-        eval_cf_worker_chunk_size = int(args.worker_chunk_size)
-    elif args.worker_chunk_size < 0:
+    if batch_size_override > 0:
+        eval_cf_batch_size = int(batch_size_override)
+    elif batch_size_override < 0:
+        raise ValueError(f"batch_size_override must be > 0 when provided, got {batch_size_override}")
+    if worker_chunk_size_override > 0:
+        eval_cf_worker_chunk_size = int(worker_chunk_size_override)
+    elif worker_chunk_size_override < 0:
         raise ValueError(
-            f"--worker-chunk-size must be >= 0 when provided, got {args.worker_chunk_size}"
+            f"worker_chunk_size_override must be >= 0 when provided, got {worker_chunk_size_override}"
         )
     if eval_cf_ffn_early_stop_enable and eval_cf_ffn_early_stop_patience <= 0:
         raise ValueError(
@@ -566,6 +639,67 @@ def main() -> None:
     log.info("Loading split from %s (subset=%s)", split_yaml, split)
     problems = load_problems_from_yaml(split_yaml, split)
     log.info("Loaded %d validation problems", len(problems))
+
+    if _is_lora_adapter_checkpoint(cp):
+        log.info("Detected LoRA adapter checkpoint directory: %s", cp)
+        reward_mode = get_reward_mode(cfg)
+        timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+        out_dir = Path(output_dir) / "eval_closed_form_cp" / timestamp
+        out_dir.mkdir(parents=True, exist_ok=True)
+        write_config_snapshot(out_dir)
+        write_split_yaml_snapshot(out_dir, split_yaml)
+        metrics = _evaluate_lora_adapter_validation(
+            adapter_path=cp,
+            model_name=model_name,
+            devices=devices,
+            trust_remote=trust_remote,
+            problems=problems,
+            max_length=max_length,
+            reward_mode=reward_mode,
+            lambda_c=lambda_c,
+            lambda_l=lambda_l,
+            eval_cf_batch_size=eval_cf_batch_size,
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+        )
+        entry: dict[str, Any] = {
+            "checkpoint": str(cp),
+            "step": 0,
+            "cumulative_reward_evals": 0,
+            "val_correctness": float(metrics["val_correctness"]),
+            "val_mean_reward": float(metrics["val_mean_reward"]),
+            "val_mean_gen_length": float(metrics["val_mean_gen_length"]),
+            "val_num_correct": int(metrics["val_num_correct"]),
+            "val_total": int(metrics["val_total"]),
+            "eval_backend": "lora_adapter",
+        }
+        with jsonlines.open(str(out_dir / "train_log.jsonl"), mode="w") as metrics_writer:
+            metrics_writer.write(entry)
+        df = pd.DataFrame([entry])
+        df.to_csv(out_dir / "summary.csv", index=False)
+        df.to_json(out_dir / "summary.json", orient="records", indent=2)
+        with open(out_dir / "best_checkpoint.txt", "w") as f:
+            f.write(str(cp))
+        save_metadata(
+            out_dir / "metadata.json",
+            {
+                "designation": "eval-closed-form-cp",
+                "checkpoint": str(cp),
+                "split_yaml": split_yaml,
+                "split": split,
+                "model_name": model_name,
+                "devices": devices,
+                "max_length": int(max_length),
+                "reward_mode": reward_mode,
+                "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
+                "eval_backend": "lora_adapter",
+                "timestamp": timestamp,
+            },
+        )
+        print("\n=== eval-closed-form-cp summary ===")
+        print(df[["checkpoint", "val_correctness", "val_num_correct", "val_mean_gen_length"]].to_string(index=False))
+        print(f"Artifacts: {out_dir}")
+        return {"out_dir": str(out_dir), "summary": entry}
 
     ckpt = torch.load(str(cp), map_location="cpu", weights_only=False)
     is_triplet_series_ckpt = False
@@ -1138,6 +1272,32 @@ def main() -> None:
     available_summary_cols = [c for c in summary_cols if c in df.columns]
     print(df[available_summary_cols].to_string(index=False))
     print(f"Artifacts: {out_dir}")
+    return {"out_dir": str(out_dir), "summary": entry}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate one closed-form checkpoint")
+    parser.add_argument("--checkpoint", default="", help="Optional checkpoint override")
+    parser.add_argument("--split", default="", help="Optional split override")
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=0,
+        help="Validation generation batch size override (<=0 uses config/default)",
+    )
+    parser.add_argument(
+        "--worker-chunk-size",
+        type=int,
+        default=0,
+        help="Problems-per-worker task chunk size override (<=0 uses config/default)",
+    )
+    args = parser.parse_args()
+    run_eval_closed_form_cp(
+        checkpoint_override=args.checkpoint,
+        split_override=args.split,
+        batch_size_override=args.batch_size,
+        worker_chunk_size_override=args.worker_chunk_size,
+    )
 
 
 if __name__ == "__main__":

@@ -37,10 +37,14 @@ help:
 	@echo "        Unmodified model on configured split"
 	@echo ""
 	@echo "    make train-lora-split LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
-	@echo "        GRPO LoRA train/eval on train/valid/test YAML splits"
+	@echo "        GRPO LoRA train/eval on train/valid/test YAML splits."
+	@echo "        If DEVICE has multiple GPUs, defaults to torchrun DDP across them."
 	@echo ""
 	@echo "    make train-lora-split TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
-	@echo "        Same via torchrun (DDP on N GPUs; align DEVICE with each rank)"
+	@echo "        Explicit DDP process count override."
+	@echo ""
+	@echo "    make train-lora-split NO_TORCHRUN=1 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
+	@echo "        Force single-process debug run (disables auto-torchrun)."
 	@echo ""
 	@echo "    make build_counterfactual_dataset LB_CONFIG_FILE=configs/targets/build_counterfactual_dataset.cfg:"
 	@echo "        Generate counterfactual dataset"
@@ -202,9 +206,25 @@ baseline:
 	$(PYTHON) delta/run_baseline.py
 
 train-lora-split:
-	@if [ -n "$(TORCHRUN_NPROC)" ]; then \
-		torchrun --standalone --nproc_per_node=$(TORCHRUN_NPROC) delta/train_lora_split.py; \
+	@AUTO_NPROC="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config, get_devices; cfg=load_config(); print(len(get_devices(cfg)))" )"; \
+	CUDA_VISIBLE_LIST="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config, get_devices; cfg=load_config(); devs=[str(d).strip() for d in get_devices(cfg)]; ok=bool(devs) and all(d.startswith('cuda:') and d.split(':',1)[1].isdigit() for d in devs); print(','.join(d.split(':',1)[1] for d in devs) if ok else '')" )"; \
+	NPROC="$(TORCHRUN_NPROC)"; \
+	if [ -z "$$NPROC" ]; then NPROC="$$AUTO_NPROC"; fi; \
+	if ! [[ "$$NPROC" =~ ^[0-9]+$$ ]]; then \
+		echo "ERROR: resolved TORCHRUN_NPROC '$$NPROC' is not a positive integer." >&2; \
+		exit 1; \
+	fi; \
+	if [ "$$NPROC" -gt 1 ] && [ "$(NO_TORCHRUN)" != "1" ]; then \
+		echo "train-lora-split: auto-launching torchrun with nproc=$$NPROC"; \
+		echo "train-lora-split: setting NCCL_NVLS_ENABLE=0 (workaround for nvls.cc invalid-argument init failure)"; \
+		if [ -n "$$CUDA_VISIBLE_LIST" ]; then \
+			echo "train-lora-split: honoring DEVICE via CUDA_VISIBLE_DEVICES=$$CUDA_VISIBLE_LIST"; \
+			CUDA_VISIBLE_DEVICES="$$CUDA_VISIBLE_LIST" NCCL_NVLS_ENABLE=0 torchrun --standalone --nproc_per_node=$$NPROC delta/train_lora_split.py; \
+		else \
+			NCCL_NVLS_ENABLE=0 torchrun --standalone --nproc_per_node=$$NPROC delta/train_lora_split.py; \
+		fi; \
 	else \
+		echo "train-lora-split: single-process launch (NO_TORCHRUN=$(NO_TORCHRUN), nproc=$$NPROC)"; \
 		$(PYTHON) delta/train_lora_split.py; \
 	fi
 
