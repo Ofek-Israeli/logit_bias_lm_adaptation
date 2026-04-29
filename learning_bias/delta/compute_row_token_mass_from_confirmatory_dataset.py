@@ -5,7 +5,7 @@ For each retained row i and token y:
   M[i, y] = sum_{p in sampled_positions(i)} 1{tok_p = y} / pi0(y | prefix_p)
 
 Rows mapped to the YAML valid split are always excluded.
-Output is a float32 sparse CSR tensor with shape [N, VOCAB_SIZE], where N is
+Output is a float32 sparse CSR tensor with shape [N, vocab_size], where N is
 the number of retained rows after filtering.
 """
 
@@ -33,7 +33,6 @@ sys.path.insert(0, os.path.dirname(__file__))
 from compute_iwre_from_confirmatory_dataset import (  # noqa: E402
     EPS,
     ROW_PAYLOAD_KEY,
-    VOCAB_SIZE,
     _extract_gen_ids,
     _load_valid_problem_keys,
     _problem_key_from_row,
@@ -48,6 +47,7 @@ from config_loader import (  # noqa: E402
     require_split_yaml_path,
 )
 from model_load_utils import load_causal_lm  # noqa: E402
+from vocab_size_utils import infer_vocab_size_from_model  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -74,7 +74,7 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help="Sampled positions per trajectory (P).",
     )
-    parser.add_argument("--output-pt", default=None, help="Output .pt path for sparse [N, VOCAB_SIZE] tensor.")
+    parser.add_argument("--output-pt", default=None, help="Output .pt path for sparse [N, vocab_size] tensor.")
     parser.add_argument("--model-name", default=None, help="HF model/tokenizer id.")
     parser.add_argument("--seed", type=int, default=None, help="Sampling seed.")
     parser.add_argument(
@@ -126,11 +126,13 @@ def _sample_positions_ordered(num_tokens: int, *, s: int, seed: int, row_index: 
     return [int(x) for x in rng.sample(range(num_tokens), take)]
 
 
-def _build_work_item(obj: dict[str, Any], *, compact_row_index: int, seed: int, sampled_positions: int) -> RowMassWorkItem | None:
+def _build_work_item(
+    obj: dict[str, Any], *, compact_row_index: int, seed: int, sampled_positions: int, vocab_size: int | None = None
+) -> RowMassWorkItem | None:
     prompt_text = str(obj.get("prompt_text", ""))
     if not prompt_text:
         raise ValueError(f"Missing prompt_text at compact_row_index={compact_row_index}.")
-    gen_ids = _extract_gen_ids(obj, row_index=compact_row_index)
+    gen_ids = _extract_gen_ids(obj, row_index=compact_row_index, vocab_size=vocab_size)
     sampled = _sample_positions_ordered(
         len(gen_ids),
         s=sampled_positions,
@@ -345,6 +347,7 @@ def _score_batch_row_mass(
     clamped_positions = 0
     for i, item in enumerate(items):
         prompt_len = prompt_lens[i]
+        batch_vocab_size = int(log_probs.shape[-1])
         for pos0 in item.sampled_positions:
             predictor_pos = prompt_len + pos0 - 1
             if predictor_pos < 0:
@@ -352,6 +355,11 @@ def _score_batch_row_mass(
                     f"Invalid predictor position at compact_row_index={item.compact_row_index}, sampled_pos={pos0}"
                 )
             tok_id = int(item.gen_ids[pos0])
+            if tok_id < 0 or tok_id >= batch_vocab_size:
+                raise ValueError(
+                    f"Token id out of range at compact_row_index={item.compact_row_index}: "
+                    f"{tok_id} not in [0, {batch_vocab_size})"
+                )
             token_logp = float(log_probs[i, predictor_pos, tok_id].item())
             p0 = math.exp(token_logp)
             if p0 < EPS:
@@ -394,6 +402,7 @@ def _worker_score_row_mass(
             device_map=device,
         )
         model.eval()
+        runtime_vocab_size = infer_vocab_size_from_model(model)
 
         rows_processed = 0
         rows_skipped_empty = 0
@@ -426,6 +435,7 @@ def _worker_score_row_mass(
                     compact_row_index=compact_row_index,
                     seed=seed,
                     sampled_positions=sampled_positions,
+                    vocab_size=runtime_vocab_size,
                 )
                 rows_processed += 1
                 if next_progress_log > 0 and rows_processed >= next_progress_log:
@@ -500,6 +510,7 @@ def _worker_score_row_mass(
                 "used_positions": int(used_positions),
                 "clamped_positions": int(clamped_positions),
                 "worker_output_npz": str(worker_output_npz),
+                "vocab_size": int(runtime_vocab_size),
             }
         )
     except Exception as exc:  # pragma: no cover
@@ -550,6 +561,7 @@ def _run_score_row_mass(
     rows_skipped_empty = 0
     used_positions = 0
     clamped_positions = 0
+    runtime_vocab_size: int | None = None
     completed_output_files: list[Path] = []
     for i in range(len(procs)):
         msg = result_queue.get()
@@ -559,6 +571,15 @@ def _run_score_row_mass(
         rows_skipped_empty += int(msg["rows_skipped_empty"])
         used_positions += int(msg["used_positions"])
         clamped_positions += int(msg["clamped_positions"])
+        worker_vocab_size = int(msg.get("vocab_size", 0))
+        if worker_vocab_size <= 0:
+            raise RuntimeError(f"Row-mass worker returned invalid vocab_size: {msg}")
+        if runtime_vocab_size is None:
+            runtime_vocab_size = worker_vocab_size
+        elif worker_vocab_size != runtime_vocab_size:
+            raise RuntimeError(
+                f"Inconsistent row-mass worker vocab sizes: expected {runtime_vocab_size}, got {worker_vocab_size}"
+            )
         completed_output_files.append(Path(str(msg["worker_output_npz"])))
         log.info(
             "Row-mass aggregation: completed_workers=%d/%d rows=%d used_positions=%d clamped=%d",
@@ -580,6 +601,7 @@ def _run_score_row_mass(
         "used_positions": int(used_positions),
         "clamped_positions": int(clamped_positions),
         "worker_output_files": completed_output_files,
+        "vocab_size": int(runtime_vocab_size or 0),
     }
 
 
@@ -738,6 +760,9 @@ def main() -> None:
     sum_sampled_positions = int(scored["used_positions"])
     if sum_sampled_positions <= 0:
         raise ValueError("No sampled positions were processed (sum_n |S_n| = 0).")
+    runtime_vocab_size = int(scored.get("vocab_size", 0))
+    if runtime_vocab_size <= 0:
+        raise RuntimeError(f"Invalid runtime vocab size from workers: {runtime_vocab_size}")
 
     nnz = int(values_np.shape[0])
     if nnz <= 0:
@@ -749,7 +774,7 @@ def main() -> None:
         torch.from_numpy(crow_np),
         torch.from_numpy(col_np),
         torch.from_numpy(values_np),
-        size=(rows_seen, VOCAB_SIZE),
+        size=(rows_seen, runtime_vocab_size),
         dtype=torch.float32,
     )
     torch.save(output_tensor, output_pt)
@@ -768,7 +793,7 @@ def main() -> None:
         "max_rows": int(resolved["max_rows"]),
         "batch_size_per_worker": int(resolved["batch_size"]),
         "progress_log_every_rows": int(resolved["progress_log_every"]),
-        "vocab_size": int(VOCAB_SIZE),
+        "vocab_size": int(runtime_vocab_size),
         "num_rows_matrix_n": int(rows_seen),
         "rows_seen_before_filter": int(shard_meta["rows_seen_before_filter"]),
         "rows_seen_after_filter": int(shard_meta["rows_seen_after_filter"]),
@@ -780,7 +805,7 @@ def main() -> None:
         "clamped_probabilities": int(scored["clamped_positions"]),
         "sparse_layout": "sparse_csr",
         "nnz": int(nnz),
-        "density": float(nnz / float(rows_seen * VOCAB_SIZE)),
+        "density": float(nnz / float(rows_seen * runtime_vocab_size)),
         "index_dtype_crow": str(crow_np.dtype),
         "index_dtype_col": str(col_np.dtype),
         "value_dtype": str(values_np.dtype),

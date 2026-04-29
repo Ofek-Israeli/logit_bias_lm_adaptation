@@ -956,7 +956,7 @@ def run_eval_closed_form_cp(
     baseline_metrics: dict[str, float] | None = None
     baseline_row: dict[str, object] | None = None
     if eval_checkpoint_zero:
-        zero_bias = torch.zeros(tokenizer.vocab_size, dtype=torch.float32)
+        zero_bias = torch.zeros(runtime_vocab_size, dtype=torch.float32)
         baseline_metrics = _eval_bias(zero_bias, label="baseline/checkpoint_0")
         baseline_row = {
             "step": 0,
@@ -975,10 +975,10 @@ def run_eval_closed_form_cp(
         if not cluster_map_path or not Path(cluster_map_path).exists():
             raise FileNotFoundError(f"EVAL_CF_MODE_CLUSTER enabled but cluster map missing: {cluster_map_path!r}")
         cluster_map = np.load(cluster_map_path).astype(np.int64)
-        if cluster_map.shape[0] < tokenizer.vocab_size:
+        if cluster_map.shape[0] < runtime_vocab_size:
             raise ValueError("Cluster map smaller than tokenizer vocab")
-        if cluster_map.shape[0] > tokenizer.vocab_size:
-            cluster_map = cluster_map[: tokenizer.vocab_size]
+        if cluster_map.shape[0] > runtime_vocab_size:
+            cluster_map = cluster_map[:runtime_vocab_size]
         k_clusters = int(cluster_map.max()) + 1
         log.info("Cluster mode enabled with K=%d clusters from %s", k_clusters, cluster_map_path)
 
@@ -1066,7 +1066,7 @@ def run_eval_closed_form_cp(
             device="cpu",
             trust_remote_code=trust_remote,
         )
-        reduced = reduced[: tokenizer.vocab_size]
+        reduced = reduced[:runtime_vocab_size]
         ffn_device = next(model.parameters()).device if model is not None else device
         reduced_t = torch.from_numpy(reduced).float().to(ffn_device)
         log.info("FFN features ready: dim=%d device=%s", reduced_t.shape[1], ffn_device)

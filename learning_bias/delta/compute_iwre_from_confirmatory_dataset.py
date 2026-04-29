@@ -46,12 +46,12 @@ from config_loader import (
     require_split_yaml_path,
 )
 from model_load_utils import load_causal_lm
+from vocab_size_utils import infer_vocab_size_from_model
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
 EXPECTED_DESIGNATION = "calculate_iwre_from_confirmatory_dataset"
-VOCAB_SIZE = 128256
 DEFAULT_MODEL = "meta-llama/Meta-Llama-3.1-8B-Instruct"
 ROW_INDEX_KEY = "__row_index__"
 ROW_PAYLOAD_KEY = "__row_payload__"
@@ -141,7 +141,7 @@ def _parse_reward(obj: dict[str, Any], row_index: int) -> float:
     return 1.0 if (val_a if has_correct else val_b) else 0.0
 
 
-def _extract_gen_ids(obj: dict[str, Any], row_index: int) -> list[int]:
+def _extract_gen_ids(obj: dict[str, Any], row_index: int, vocab_size: int | None = None) -> list[int]:
     gen = obj.get("generated_token_ids")
     out = obj.get("output_token_ids")
     if gen is None and out is None:
@@ -159,9 +159,11 @@ def _extract_gen_ids(obj: dict[str, Any], row_index: int) -> list[int]:
             tok_id = int(tok)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Non-integer token id at row_index={row_index}: {tok!r}") from exc
-        if tok_id < 0 or tok_id >= VOCAB_SIZE:
+        if tok_id < 0:
+            raise ValueError(f"Token id must be non-negative at row_index={row_index}: {tok_id}")
+        if vocab_size is not None and tok_id >= int(vocab_size):
             raise ValueError(
-                f"Token id out of range at row_index={row_index}: {tok_id} not in [0, {VOCAB_SIZE})"
+                f"Token id out of range at row_index={row_index}: {tok_id} not in [0, {int(vocab_size)})"
             )
         ids.append(tok_id)
 
@@ -378,11 +380,13 @@ def _shard_dataset(
     }
 
 
-def _build_work_item(obj: dict[str, Any], seed: int, s: int, row_index: int) -> RowWorkItem | None:
+def _build_work_item(
+    obj: dict[str, Any], seed: int, s: int, row_index: int, vocab_size: int | None = None
+) -> RowWorkItem | None:
     prompt_text = str(obj.get("prompt_text", ""))
     if not prompt_text:
         raise ValueError(f"Missing prompt_text at row_index={row_index}.")
-    gen_ids = _extract_gen_ids(obj, row_index=row_index)
+    gen_ids = _extract_gen_ids(obj, row_index=row_index, vocab_size=vocab_size)
     sampled_positions = _sample_positions(len(gen_ids), s=s, seed=seed, row_index=row_index)
     if not sampled_positions:
         return None
@@ -502,9 +506,10 @@ def _worker_main(
             device_map=device,
         )
         model.eval()
+        runtime_vocab_size = infer_vocab_size_from_model(model)
 
-        iwre_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
-        sampled_token_seen = np.zeros(VOCAB_SIZE, dtype=np.bool_)
+        iwre_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
+        sampled_token_seen = np.zeros(runtime_vocab_size, dtype=np.bool_)
         rows_processed = 0
         rows_skipped_empty = 0
         used_positions = 0
@@ -528,7 +533,13 @@ def _worker_main(
                 if not isinstance(payload, dict):
                     raise ValueError(f"Expected object payload at row_index={row_index}")
 
-                item = _build_work_item(payload, seed=seed, s=sampled_positions, row_index=row_index)
+                item = _build_work_item(
+                    payload,
+                    seed=seed,
+                    s=sampled_positions,
+                    row_index=row_index,
+                    vocab_size=runtime_vocab_size,
+                )
                 rows_processed += 1
                 if next_progress_log > 0 and rows_processed >= next_progress_log:
                     elapsed = max(time.time() - worker_started, 1e-9)
@@ -559,7 +570,7 @@ def _worker_main(
                         model=model,
                         pad_token_id=pad_token_id,
                         device=device,
-                        vocab_size=VOCAB_SIZE,
+                        vocab_size=runtime_vocab_size,
                         iwre_sum=iwre_sum,
                         sampled_token_seen=sampled_token_seen,
                     )
@@ -575,7 +586,7 @@ def _worker_main(
                 model=model,
                 pad_token_id=pad_token_id,
                 device=device,
-                vocab_size=VOCAB_SIZE,
+                vocab_size=runtime_vocab_size,
                 iwre_sum=iwre_sum,
                 sampled_token_seen=sampled_token_seen,
             )
@@ -606,6 +617,7 @@ def _worker_main(
                 "clamped_positions": int(clamped_positions),
                 "positive_reward_positions": int(positive_reward_positions),
                 "device": device,
+                "vocab_size": int(runtime_vocab_size),
             }
         )
     except Exception as exc:  # pragma: no cover - exercised in integration
@@ -702,8 +714,9 @@ def main() -> None:
             p.start()
             procs.append(p)
 
-        global_iwre_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
-        global_sampled_seen = np.zeros(VOCAB_SIZE, dtype=np.bool_)
+        global_iwre_sum: np.ndarray | None = None
+        global_sampled_seen: np.ndarray | None = None
+        runtime_vocab_size: int | None = None
         rows_processed = 0
         rows_skipped_empty = 0
         used_positions = 0
@@ -714,6 +727,19 @@ def main() -> None:
             msg = result_queue.get()
             if msg.get("status") != "ok":
                 raise RuntimeError(f"Worker failed: {msg}")
+            worker_vocab_size = int(msg.get("vocab_size", 0))
+            if worker_vocab_size <= 0:
+                raise RuntimeError(f"Worker returned invalid vocab_size: {msg}")
+            if runtime_vocab_size is None:
+                runtime_vocab_size = worker_vocab_size
+                global_iwre_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
+                global_sampled_seen = np.zeros(runtime_vocab_size, dtype=np.bool_)
+            elif worker_vocab_size != runtime_vocab_size:
+                raise RuntimeError(
+                    f"Inconsistent worker vocab sizes: expected {runtime_vocab_size}, got {worker_vocab_size}"
+                )
+            if global_iwre_sum is None or global_sampled_seen is None:
+                raise RuntimeError("Internal error: global accumulators were not initialized.")
             global_iwre_sum += msg["iwre_sum"]
             global_sampled_seen |= msg["sampled_token_seen"]
             rows_processed += int(msg["rows_processed"])
@@ -729,10 +755,12 @@ def main() -> None:
 
     if used_positions <= 0:
         raise ValueError("No sampled positions were processed (N=0).")
+    if runtime_vocab_size is None or global_iwre_sum is None or global_sampled_seen is None:
+        raise RuntimeError("No successful worker outputs were collected.")
 
     iwre = (global_iwre_sum / float(used_positions)).astype(np.float32)
-    if iwre.shape != (VOCAB_SIZE,):
-        raise RuntimeError(f"IWRE shape mismatch: expected ({VOCAB_SIZE},), got {iwre.shape}")
+    if iwre.shape != (runtime_vocab_size,):
+        raise RuntimeError(f"IWRE shape mismatch: expected ({runtime_vocab_size},), got {iwre.shape}")
     if not np.isfinite(iwre).all():
         raise RuntimeError("IWRE contains non-finite values.")
 
@@ -754,7 +782,7 @@ def main() -> None:
         "max_rows": int(resolved["max_rows"]),
         "batch_size_per_worker": int(resolved["batch_size"]),
         "progress_log_every_rows": int(resolved["progress_log_every"]),
-        "vocab_size": int(VOCAB_SIZE),
+        "vocab_size": int(runtime_vocab_size),
         "rows_seen": int(rows_seen),
         "rows_seen_before_filter": int(shard_meta["rows_seen_before_filter"]),
         "rows_seen_after_filter": int(shard_meta["rows_seen_after_filter"]),
@@ -766,9 +794,9 @@ def main() -> None:
         "positive_reward_sampled_positions": int(positive_reward_positions),
         "clamped_probability_count": int(clamped_positions),
         "unique_sampled_token_ids": int(global_sampled_seen.sum()),
-        "fraction_vocab_sampled": float(global_sampled_seen.sum() / VOCAB_SIZE),
+        "fraction_vocab_sampled": float(global_sampled_seen.sum() / runtime_vocab_size),
         "num_zero_entries_in_iwre": int(zero_entries),
-        "fraction_zero_entries_in_iwre": float(zero_entries / VOCAB_SIZE),
+        "fraction_zero_entries_in_iwre": float(zero_entries / runtime_vocab_size),
         "iwre_min": float(np.min(iwre)),
         "iwre_max": float(np.max(iwre)),
         "iwre_mean": float(np.mean(iwre)),

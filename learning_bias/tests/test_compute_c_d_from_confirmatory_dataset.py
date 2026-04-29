@@ -11,7 +11,6 @@ import torch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "delta"))
-from compute_iwre_from_confirmatory_dataset import VOCAB_SIZE  # noqa: E402
 from compute_c_d_from_confirmatory_dataset import (  # noqa: E402
     EXPECTED_DESIGNATION,
     CdWorkItem,
@@ -20,6 +19,8 @@ from compute_c_d_from_confirmatory_dataset import (  # noqa: E402
     _score_batch_cd,
     main as cd_main,
 )
+
+TEST_VOCAB_SIZE = 64
 
 
 def test_resolve_run_args_reads_cd_config(tmp_path: Path) -> None:
@@ -73,7 +74,7 @@ def test_sample_positions_ordered_is_deterministic() -> None:
 
 def test_score_batch_cd_routes_by_correctness(monkeypatch: pytest.MonkeyPatch) -> None:
     def _fake_prepare_log_probs(**_kwargs):
-        log_probs = torch.full((2, 2, VOCAB_SIZE), -100.0, dtype=torch.float32)
+        log_probs = torch.full((2, 2, TEST_VOCAB_SIZE), -100.0, dtype=torch.float32)
         log_probs[0, 0, 7] = float(np.log(0.5))
         log_probs[0, 1, 9] = float(np.log(0.25))
         log_probs[1, 1, 7] = float(np.log(0.125))
@@ -88,8 +89,8 @@ def test_score_batch_cd_routes_by_correctness(monkeypatch: pytest.MonkeyPatch) -
         CdWorkItem(row_index=0, prompt_text="a", gen_ids=[7, 9], sampled_positions=[0, 1], reward=1.0),
         CdWorkItem(row_index=1, prompt_text="b", gen_ids=[5, 7], sampled_positions=[1], reward=0.0),
     ]
-    c_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
-    d_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
+    c_sum = np.zeros(TEST_VOCAB_SIZE, dtype=np.float64)
+    d_sum = np.zeros(TEST_VOCAB_SIZE, dtype=np.float64)
 
     used_positions, clamped_positions = _score_batch_cd(
         items=items,
@@ -131,8 +132,8 @@ def test_main_writes_cd_tensor_and_metadata_sum_sampled_positions(
     monkeypatch.setattr("compute_c_d_from_confirmatory_dataset._shard_dataset", _fake_shard_dataset)
 
     def _fake_run_score_cd(**_kwargs):
-        c_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
-        d_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
+        c_sum = np.zeros(TEST_VOCAB_SIZE, dtype=np.float64)
+        d_sum = np.zeros(TEST_VOCAB_SIZE, dtype=np.float64)
         c_sum[0] = 3.0
         d_sum[1] = 5.0
         return {
@@ -142,6 +143,7 @@ def test_main_writes_cd_tensor_and_metadata_sum_sampled_positions(
             "rows_skipped_empty": 0,
             "used_positions": 2,
             "clamped_positions": 0,
+            "vocab_size": TEST_VOCAB_SIZE,
         }
 
     monkeypatch.setattr("compute_c_d_from_confirmatory_dataset._run_score_cd", _fake_run_score_cd)
@@ -179,7 +181,7 @@ def test_main_writes_cd_tensor_and_metadata_sum_sampled_positions(
     cd_main()
 
     tensor = torch.load(output_pt, map_location="cpu")
-    assert tensor.shape == (VOCAB_SIZE, 2)
+    assert tensor.shape == (TEST_VOCAB_SIZE, 2)
     assert tensor.dtype == torch.float32
     assert torch.isfinite(tensor).all()
     assert tensor[0, 0].item() == pytest.approx(3.0)

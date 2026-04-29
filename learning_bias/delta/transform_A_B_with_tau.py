@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Transform A/B tensor with tau: out(y) = ln(A(y) + exp(1/tau) * B(y)).
 
-Input tensor shape must be [128256, 2], with columns [A, B].
-Output tensor shape is [128256].
+Input tensor shape must be [vocab_size, 2], with columns [A, B].
+Output tensor shape is [vocab_size].
 """
 
 from __future__ import annotations
@@ -13,9 +13,6 @@ from pathlib import Path
 from typing import Any
 
 import torch
-
-VOCAB_SIZE = 128256
-
 
 def _load_tensor(path: Path) -> torch.Tensor:
     obj: Any = torch.load(path, map_location="cpu")
@@ -41,8 +38,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--expected-size",
         type=int,
-        default=VOCAB_SIZE,
-        help=f"Expected first dimension size (default: {VOCAB_SIZE}).",
+        default=0,
+        help="Expected first dimension size (0 infers from input tensor).",
     )
     return parser.parse_args()
 
@@ -60,7 +57,9 @@ def main() -> None:
     tensor = _load_tensor(input_path).detach().to(torch.float64)
     if tensor.ndim != 2:
         raise ValueError(f"Expected rank-2 tensor [vocab,2], got shape {tuple(tensor.shape)}.")
-    if tensor.shape[0] != expected_size or tensor.shape[1] != 2:
+    if tensor.shape[1] != 2:
+        raise ValueError(f"Input tensor second dimension must be 2, got shape {tuple(tensor.shape)}.")
+    if expected_size > 0 and tensor.shape[0] != expected_size:
         raise ValueError(
             f"Input tensor shape mismatch: expected ({expected_size}, 2), got {tuple(tensor.shape)} "
             f"(from {input_path})."

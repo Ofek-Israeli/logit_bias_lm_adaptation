@@ -21,9 +21,6 @@ from typing import Any
 
 import torch
 
-VOCAB_SIZE = 128256
-
-
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Select (c,k) from ab_multi_k .pt and apply A/B tau transform."
@@ -75,8 +72,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--expected-size",
         type=int,
-        default=VOCAB_SIZE,
-        help=f"Expected first dimension size (default: {VOCAB_SIZE}).",
+        default=0,
+        help="Expected first dimension size (0 infers from selected tensor).",
     )
     parser.add_argument(
         "--skip-ln",
@@ -189,7 +186,11 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _validate_ck_tensor(tensor: torch.Tensor, expected_size: int, *, c_key: str, k_key: str) -> None:
-    if tensor.ndim != 2 or tensor.shape != (expected_size, 2):
+    if tensor.ndim != 2 or int(tensor.shape[1]) != 2:
+        raise ValueError(
+            f"Invalid tensor shape for {c_key}/{k_key}: expected [vocab_size, 2], got {tuple(tensor.shape)}"
+        )
+    if expected_size > 0 and int(tensor.shape[0]) != expected_size:
         raise ValueError(
             f"Invalid tensor shape for {c_key}/{k_key}: expected ({expected_size}, 2), got {tuple(tensor.shape)}"
         )
@@ -382,7 +383,9 @@ def _transform_ab_tensor(
     tensor = tensor.detach().to(torch.float64)
     if tensor.ndim != 2:
         raise ValueError(f"Expected rank-2 tensor [vocab,2], got shape {tuple(tensor.shape)}.")
-    if tensor.shape[0] != expected_size or tensor.shape[1] != 2:
+    if int(tensor.shape[1]) != 2:
+        raise ValueError(f"Expected tensor second dimension to be 2, got shape {tuple(tensor.shape)}.")
+    if expected_size > 0 and int(tensor.shape[0]) != expected_size:
         raise ValueError(
             f"Input tensor shape mismatch: expected ({expected_size}, 2), got {tuple(tensor.shape)}."
         )

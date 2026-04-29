@@ -10,7 +10,7 @@ Then:
 
 where M is the total number of sampled positions after valid-split exclusion.
 
-Output is a float32 tensor with shape [VOCAB_SIZE, 2], columns [A, B].
+Output is a float32 tensor with shape [vocab_size, 2], columns [A, B].
 """
 
 from __future__ import annotations
@@ -38,7 +38,6 @@ from compute_iwre_from_confirmatory_dataset import (  # noqa: E402
     EPS,
     ROW_INDEX_KEY,
     ROW_PAYLOAD_KEY,
-    VOCAB_SIZE,
     _extract_gen_ids,
     _parse_reward,
     _load_valid_problem_keys,
@@ -54,6 +53,7 @@ from config_loader import (  # noqa: E402
     require_split_yaml_path,
 )
 from model_load_utils import load_causal_lm  # noqa: E402
+from vocab_size_utils import infer_vocab_size_from_model  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -189,11 +189,13 @@ def _sample_positions_ordered(num_tokens: int, *, s: int, seed: int, row_index: 
     return [int(x) for x in rng.sample(range(num_tokens), take)]
 
 
-def _build_ab_work_item(obj: dict[str, Any], *, seed: int, s: int, row_index: int) -> AbWorkItem | None:
+def _build_ab_work_item(
+    obj: dict[str, Any], *, seed: int, s: int, row_index: int, vocab_size: int | None = None
+) -> AbWorkItem | None:
     prompt_text = str(obj.get("prompt_text", ""))
     if not prompt_text:
         raise ValueError(f"Missing prompt_text at row_index={row_index}.")
-    gen_ids = _extract_gen_ids(obj, row_index=row_index)
+    gen_ids = _extract_gen_ids(obj, row_index=row_index, vocab_size=vocab_size)
     sampled_positions = _sample_positions_ordered(len(gen_ids), s=s, seed=seed, row_index=row_index)
     if not sampled_positions:
         return None
@@ -316,10 +318,14 @@ def _worker_count_tokens(
     seed: int,
     expected_rows: int,
     progress_log_every: int,
+    model_name: str,
+    trust_remote_code: bool,
     result_queue,
 ) -> None:
     try:
-        token_counts = np.zeros(VOCAB_SIZE, dtype=np.int64)
+        tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote_code, use_fast=True)
+        runtime_vocab_size = int(max(len(tokenizer), int(tokenizer.vocab_size or 0)))
+        token_counts = np.zeros(runtime_vocab_size, dtype=np.int64)
         rows_processed = 0
         rows_skipped_empty = 0
         used_positions = 0
@@ -340,7 +346,13 @@ def _worker_count_tokens(
                 if not isinstance(payload, dict):
                     raise ValueError(f"Expected object payload at row_index={row_index}")
 
-                item = _build_ab_work_item(payload, seed=seed, s=sampled_positions, row_index=row_index)
+                item = _build_ab_work_item(
+                    payload,
+                    seed=seed,
+                    s=sampled_positions,
+                    row_index=row_index,
+                    vocab_size=runtime_vocab_size,
+                )
                 rows_processed += 1
                 if next_progress_log > 0 and rows_processed >= next_progress_log:
                     elapsed = max(time.time() - started, 1e-9)
@@ -382,6 +394,7 @@ def _worker_count_tokens(
                 "rows_processed": int(rows_processed),
                 "rows_skipped_empty": int(rows_skipped_empty),
                 "used_positions": int(used_positions),
+                "vocab_size": int(runtime_vocab_size),
             }
         )
     except Exception as exc:  # pragma: no cover
@@ -523,9 +536,16 @@ def _worker_score_ab(
             device_map=device,
         )
         model.eval()
+        runtime_vocab_size = infer_vocab_size_from_model(model)
+        if int(denom_add.shape[0]) != runtime_vocab_size:
+            aligned = np.zeros((runtime_vocab_size,), dtype=np.float64)
+            copy_n = min(runtime_vocab_size, int(denom_add.shape[0]))
+            if copy_n > 0:
+                aligned[:copy_n] = denom_add[:copy_n]
+            denom_add = aligned
 
-        a_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
-        b_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
+        a_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
+        b_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
         rows_processed = 0
         rows_skipped_empty = 0
         used_positions = 0
@@ -549,7 +569,13 @@ def _worker_score_ab(
                 if not isinstance(payload, dict):
                     raise ValueError(f"Expected object payload at row_index={row_index}")
 
-                item = _build_ab_work_item(payload, seed=seed, s=sampled_positions, row_index=row_index)
+                item = _build_ab_work_item(
+                    payload,
+                    seed=seed,
+                    s=sampled_positions,
+                    row_index=row_index,
+                    vocab_size=runtime_vocab_size,
+                )
                 rows_processed += 1
                 if next_progress_log > 0 and rows_processed >= next_progress_log:
                     elapsed = max(time.time() - started, 1e-9)
@@ -621,6 +647,7 @@ def _worker_score_ab(
                 "used_positions": int(used_positions),
                 "clamped_positions": int(clamped_positions),
                 "invalid_denom_count": int(invalid_denom_count),
+                "vocab_size": int(runtime_vocab_size),
             }
         )
     except Exception as exc:  # pragma: no cover
@@ -653,13 +680,16 @@ def _run_pass1_counts(
                 "seed": int(resolved["seed"]),
                 "expected_rows": int(per_worker_rows[i]),
                 "progress_log_every": int(resolved["progress_log_every"]),
+                "model_name": str(resolved["model_name"]),
+                "trust_remote_code": bool(resolved["trust_remote_code"]),
                 "result_queue": result_queue,
             },
         )
         p.start()
         procs.append(p)
 
-    token_counts = np.zeros(VOCAB_SIZE, dtype=np.int64)
+    token_counts: np.ndarray | None = None
+    runtime_vocab_size: int | None = None
     rows_processed = 0
     rows_skipped_empty = 0
     used_positions = 0
@@ -667,6 +697,18 @@ def _run_pass1_counts(
         msg = result_queue.get()
         if msg.get("status") != "ok":
             raise RuntimeError(f"Pass1 worker failed: {msg}")
+        worker_vocab_size = int(msg.get("vocab_size", 0))
+        if worker_vocab_size <= 0:
+            raise RuntimeError(f"Pass1 worker returned invalid vocab_size: {msg}")
+        if runtime_vocab_size is None:
+            runtime_vocab_size = worker_vocab_size
+            token_counts = np.zeros(runtime_vocab_size, dtype=np.int64)
+        elif worker_vocab_size != runtime_vocab_size:
+            raise RuntimeError(
+                f"Inconsistent pass1 worker vocab sizes: expected {runtime_vocab_size}, got {worker_vocab_size}"
+            )
+        if token_counts is None:
+            raise RuntimeError("Internal error: pass1 token_counts not initialized.")
         token_counts += msg["token_counts"]
         rows_processed += int(msg["rows_processed"])
         rows_skipped_empty += int(msg["rows_skipped_empty"])
@@ -685,10 +727,11 @@ def _run_pass1_counts(
             p.terminate()
 
     return {
-        "token_counts": token_counts,
+        "token_counts": token_counts if token_counts is not None else np.zeros((0,), dtype=np.int64),
         "rows_processed": int(rows_processed),
         "rows_skipped_empty": int(rows_skipped_empty),
         "used_positions": int(used_positions),
+        "vocab_size": int(runtime_vocab_size or 0),
     }
 
 
@@ -725,8 +768,9 @@ def _run_pass2_scores(
         p.start()
         procs.append(p)
 
-    a_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
-    b_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
+    a_sum: np.ndarray | None = None
+    b_sum: np.ndarray | None = None
+    runtime_vocab_size: int | None = None
     rows_processed = 0
     rows_skipped_empty = 0
     used_positions = 0
@@ -736,6 +780,19 @@ def _run_pass2_scores(
         msg = result_queue.get()
         if msg.get("status") != "ok":
             raise RuntimeError(f"Pass2 worker failed: {msg}")
+        worker_vocab_size = int(msg.get("vocab_size", 0))
+        if worker_vocab_size <= 0:
+            raise RuntimeError(f"Pass2 worker returned invalid vocab_size: {msg}")
+        if runtime_vocab_size is None:
+            runtime_vocab_size = worker_vocab_size
+            a_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
+            b_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
+        elif worker_vocab_size != runtime_vocab_size:
+            raise RuntimeError(
+                f"Inconsistent pass2 worker vocab sizes: expected {runtime_vocab_size}, got {worker_vocab_size}"
+            )
+        if a_sum is None or b_sum is None:
+            raise RuntimeError("Internal error: pass2 accumulators not initialized.")
         a_sum += msg["a_sum"]
         b_sum += msg["b_sum"]
         rows_processed += int(msg["rows_processed"])
@@ -758,13 +815,14 @@ def _run_pass2_scores(
             p.terminate()
 
     return {
-        "a_sum": a_sum,
-        "b_sum": b_sum,
+        "a_sum": a_sum if a_sum is not None else np.zeros((0,), dtype=np.float64),
+        "b_sum": b_sum if b_sum is not None else np.zeros((0,), dtype=np.float64),
         "rows_processed": int(rows_processed),
         "rows_skipped_empty": int(rows_skipped_empty),
         "used_positions": int(used_positions),
         "clamped_positions": int(clamped_positions),
         "invalid_denom_count": int(invalid_denom_count),
+        "vocab_size": int(runtime_vocab_size or 0),
     }
 
 
@@ -786,10 +844,14 @@ def _worker_count_tokens_multi(
     seed: int,
     expected_rows: int,
     progress_log_every: int,
+    model_name: str,
+    trust_remote_code: bool,
     result_queue,
 ) -> None:
     try:
-        counts_per_k = [np.zeros(VOCAB_SIZE, dtype=np.int64) for _ in k_list]
+        tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote_code, use_fast=True)
+        runtime_vocab_size = int(max(len(tokenizer), int(tokenizer.vocab_size or 0)))
+        counts_per_k = [np.zeros(runtime_vocab_size, dtype=np.int64) for _ in k_list]
         rows_processed = 0
         rows_skipped_empty = 0
         used_positions_per_k = [0 for _ in k_list]
@@ -810,7 +872,13 @@ def _worker_count_tokens_multi(
                 if not isinstance(payload, dict):
                     raise ValueError(f"Expected object payload at row_index={row_index}")
 
-                item = _build_ab_work_item(payload, seed=seed, s=max_k, row_index=row_index)
+                item = _build_ab_work_item(
+                    payload,
+                    seed=seed,
+                    s=max_k,
+                    row_index=row_index,
+                    vocab_size=runtime_vocab_size,
+                )
                 rows_processed += 1
                 if next_progress_log > 0 and rows_processed >= next_progress_log:
                     elapsed = max(time.time() - started, 1e-9)
@@ -854,6 +922,7 @@ def _worker_count_tokens_multi(
                 "rows_processed": int(rows_processed),
                 "rows_skipped_empty": int(rows_skipped_empty),
                 "used_positions_per_k": [int(x) for x in used_positions_per_k],
+                "vocab_size": int(runtime_vocab_size),
             }
         )
     except Exception as exc:  # pragma: no cover
@@ -883,13 +952,16 @@ def _run_pass1_counts_multi(
                 "seed": int(resolved["seed"]),
                 "expected_rows": int(per_worker_rows[i]),
                 "progress_log_every": int(resolved["progress_log_every"]),
+                "model_name": str(resolved["model_name"]),
+                "trust_remote_code": bool(resolved["trust_remote_code"]),
                 "result_queue": result_queue,
             },
         )
         p.start()
         procs.append(p)
 
-    counts_per_k = [np.zeros(VOCAB_SIZE, dtype=np.int64) for _ in k_list]
+    counts_per_k: list[np.ndarray] | None = None
+    runtime_vocab_size: int | None = None
     rows_processed = 0
     rows_skipped_empty = 0
     used_positions_per_k = [0 for _ in k_list]
@@ -897,6 +969,18 @@ def _run_pass1_counts_multi(
         msg = result_queue.get()
         if msg.get("status") != "ok":
             raise RuntimeError(f"Pass1 multi-k worker failed: {msg}")
+        worker_vocab_size = int(msg.get("vocab_size", 0))
+        if worker_vocab_size <= 0:
+            raise RuntimeError(f"Pass1 multi-k worker returned invalid vocab_size: {msg}")
+        if runtime_vocab_size is None:
+            runtime_vocab_size = worker_vocab_size
+            counts_per_k = [np.zeros(runtime_vocab_size, dtype=np.int64) for _ in k_list]
+        elif worker_vocab_size != runtime_vocab_size:
+            raise RuntimeError(
+                f"Inconsistent pass1 multi-k vocab sizes: expected {runtime_vocab_size}, got {worker_vocab_size}"
+            )
+        if counts_per_k is None:
+            raise RuntimeError("Internal error: pass1 multi-k accumulators not initialized.")
         worker_counts = msg["counts_per_k"]
         for k_idx in range(len(k_list)):
             counts_per_k[k_idx] += worker_counts[k_idx]
@@ -916,10 +1000,11 @@ def _run_pass1_counts_multi(
             p.terminate()
 
     return {
-        "counts_per_k": counts_per_k,
+        "counts_per_k": counts_per_k if counts_per_k is not None else [np.zeros((0,), dtype=np.int64) for _ in k_list],
         "rows_processed": int(rows_processed),
         "rows_skipped_empty": int(rows_skipped_empty),
         "used_positions_per_k": [int(x) for x in used_positions_per_k],
+        "vocab_size": int(runtime_vocab_size or 0),
     }
 
 
@@ -1012,12 +1097,23 @@ def _worker_score_ab_multi(
             device_map=device,
         )
         model.eval()
+        runtime_vocab_size = infer_vocab_size_from_model(model)
+        for c_idx in range(len(c_list)):
+            for k_idx in range(len(k_list)):
+                raw = denom_add_per_c_per_k[c_idx][k_idx]
+                if int(raw.shape[0]) == runtime_vocab_size:
+                    continue
+                aligned = np.zeros((runtime_vocab_size,), dtype=np.float64)
+                copy_n = min(runtime_vocab_size, int(raw.shape[0]))
+                if copy_n > 0:
+                    aligned[:copy_n] = raw[:copy_n]
+                denom_add_per_c_per_k[c_idx][k_idx] = aligned
 
         a_sum_per_c_per_k = [
-            [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list] for _ in c_list
+            [np.zeros(runtime_vocab_size, dtype=np.float64) for _ in k_list] for _ in c_list
         ]
         b_sum_per_c_per_k = [
-            [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list] for _ in c_list
+            [np.zeros(runtime_vocab_size, dtype=np.float64) for _ in k_list] for _ in c_list
         ]
         rows_processed = 0
         rows_skipped_empty = 0
@@ -1042,7 +1138,13 @@ def _worker_score_ab_multi(
                 if not isinstance(payload, dict):
                     raise ValueError(f"Expected object payload at row_index={row_index}")
 
-                item = _build_ab_work_item(payload, seed=seed, s=max_k, row_index=row_index)
+                item = _build_ab_work_item(
+                    payload,
+                    seed=seed,
+                    s=max_k,
+                    row_index=row_index,
+                    vocab_size=runtime_vocab_size,
+                )
                 rows_processed += 1
                 if next_progress_log > 0 and rows_processed >= next_progress_log:
                     elapsed = max(time.time() - started, 1e-9)
@@ -1121,6 +1223,7 @@ def _worker_score_ab_multi(
                 ],
                 "clamped_positions": int(clamped_positions),
                 "invalid_denom_count": int(invalid_denom_count),
+                "vocab_size": int(runtime_vocab_size),
             }
         )
     except Exception as exc:  # pragma: no cover
@@ -1165,12 +1268,9 @@ def _run_pass2_scores_multi(
         p.start()
         procs.append(p)
 
-    a_sum_per_c_per_k = [
-        [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list] for _ in c_list
-    ]
-    b_sum_per_c_per_k = [
-        [np.zeros(VOCAB_SIZE, dtype=np.float64) for _ in k_list] for _ in c_list
-    ]
+    a_sum_per_c_per_k: list[list[np.ndarray]] | None = None
+    b_sum_per_c_per_k: list[list[np.ndarray]] | None = None
+    runtime_vocab_size: int | None = None
     rows_processed = 0
     rows_skipped_empty = 0
     used_positions_per_c_per_k = [[0 for _ in k_list] for _ in c_list]
@@ -1180,6 +1280,23 @@ def _run_pass2_scores_multi(
         msg = result_queue.get()
         if msg.get("status") != "ok":
             raise RuntimeError(f"Pass2 multi-k worker failed: {msg}")
+        worker_vocab_size = int(msg.get("vocab_size", 0))
+        if worker_vocab_size <= 0:
+            raise RuntimeError(f"Pass2 multi-k worker returned invalid vocab_size: {msg}")
+        if runtime_vocab_size is None:
+            runtime_vocab_size = worker_vocab_size
+            a_sum_per_c_per_k = [
+                [np.zeros(runtime_vocab_size, dtype=np.float64) for _ in k_list] for _ in c_list
+            ]
+            b_sum_per_c_per_k = [
+                [np.zeros(runtime_vocab_size, dtype=np.float64) for _ in k_list] for _ in c_list
+            ]
+        elif worker_vocab_size != runtime_vocab_size:
+            raise RuntimeError(
+                f"Inconsistent pass2 multi-k vocab sizes: expected {runtime_vocab_size}, got {worker_vocab_size}"
+            )
+        if a_sum_per_c_per_k is None or b_sum_per_c_per_k is None:
+            raise RuntimeError("Internal error: pass2 multi-k accumulators not initialized.")
         for c_idx in range(len(c_list)):
             for k_idx in range(len(k_list)):
                 a_sum_per_c_per_k[c_idx][k_idx] += msg["a_sum_per_c_per_k"][c_idx][k_idx]
@@ -1203,8 +1320,12 @@ def _run_pass2_scores_multi(
             p.terminate()
 
     return {
-        "a_sum_per_c_per_k": a_sum_per_c_per_k,
-        "b_sum_per_c_per_k": b_sum_per_c_per_k,
+        "a_sum_per_c_per_k": a_sum_per_c_per_k
+        if a_sum_per_c_per_k is not None
+        else [[np.zeros((0,), dtype=np.float64) for _ in k_list] for _ in c_list],
+        "b_sum_per_c_per_k": b_sum_per_c_per_k
+        if b_sum_per_c_per_k is not None
+        else [[np.zeros((0,), dtype=np.float64) for _ in k_list] for _ in c_list],
         "rows_processed": int(rows_processed),
         "rows_skipped_empty": int(rows_skipped_empty),
         "used_positions_per_c_per_k": [
@@ -1212,6 +1333,7 @@ def _run_pass2_scores_multi(
         ],
         "clamped_positions": int(clamped_positions),
         "invalid_denom_count": int(invalid_denom_count),
+        "vocab_size": int(runtime_vocab_size or 0),
     }
 
 
@@ -1260,6 +1382,7 @@ def main() -> None:
         k_list = [int(k) for k in resolved["k_list"]]
         c_list = [float(c) for c in resolved["c_list"]]
         per_worker_rows = [int(x) for x in shard_meta["per_worker_rows"]]
+        final_vocab_size = 0
         if len(k_list) == 1 and len(c_list) == 1:
             log.info("Pass1: counting N(y) over sampled positions.")
             pass1 = _run_pass1_counts(
@@ -1308,8 +1431,12 @@ def main() -> None:
             a = (pass2["a_sum"] / norm).astype(np.float32)
             b = (pass2["b_sum"] / norm).astype(np.float32)
             ab = np.stack([a, b], axis=1)
-            if ab.shape != (VOCAB_SIZE, 2):
-                raise RuntimeError(f"A/B shape mismatch: expected ({VOCAB_SIZE}, 2), got {ab.shape}")
+            runtime_vocab_size = int(pass2.get("vocab_size", 0))
+            if runtime_vocab_size <= 0:
+                raise RuntimeError("Invalid runtime vocab size reported by pass2.")
+            final_vocab_size = runtime_vocab_size
+            if ab.shape != (runtime_vocab_size, 2):
+                raise RuntimeError(f"A/B shape mismatch: expected ({runtime_vocab_size}, 2), got {ab.shape}")
             if not np.isfinite(ab).all():
                 raise RuntimeError("A/B tensor contains non-finite values.")
             output_obj: torch.Tensor | dict[str, torch.Tensor] = torch.from_numpy(ab)
@@ -1384,9 +1511,13 @@ def main() -> None:
                     a_k = (pass2m["a_sum_per_c_per_k"][c_idx][k_idx] / norm).astype(np.float32)
                     b_k = (pass2m["b_sum_per_c_per_k"][c_idx][k_idx] / norm).astype(np.float32)
                     ab_k = np.stack([a_k, b_k], axis=1)
-                    if ab_k.shape != (VOCAB_SIZE, 2):
+                    runtime_vocab_size = int(pass2m.get("vocab_size", 0))
+                    if runtime_vocab_size <= 0:
+                        raise RuntimeError("Invalid runtime vocab size reported by pass2 multi-k.")
+                    final_vocab_size = runtime_vocab_size
+                    if ab_k.shape != (runtime_vocab_size, 2):
                         raise RuntimeError(
-                            f"A/B shape mismatch for c={c_value}, k={k}: expected ({VOCAB_SIZE}, 2), got {ab_k.shape}"
+                            f"A/B shape mismatch for c={c_value}, k={k}: expected ({runtime_vocab_size}, 2), got {ab_k.shape}"
                         )
                     if not np.isfinite(ab_k).all():
                         raise RuntimeError(f"A/B tensor contains non-finite values for c={c_value}, k={k}.")
@@ -1405,6 +1536,8 @@ def main() -> None:
                 "unique_tokens_per_k": [int(np.count_nonzero(counts_per_k[i] > 0)) for i in range(len(k_list))],
             }
 
+    if final_vocab_size <= 0:
+        raise RuntimeError(f"Invalid final vocab size: {final_vocab_size}")
     torch.save(output_obj, output_pt)
 
     metadata = {
@@ -1424,7 +1557,7 @@ def main() -> None:
         "max_rows": int(resolved["max_rows"]),
         "batch_size_per_worker": int(resolved["batch_size"]),
         "progress_log_every_rows": int(resolved["progress_log_every"]),
-        "vocab_size": int(VOCAB_SIZE),
+        "vocab_size": int(final_vocab_size),
         "rows_seen": int(rows_seen),
         "rows_seen_before_filter": int(shard_meta["rows_seen_before_filter"]),
         "rows_seen_after_filter": int(shard_meta["rows_seen_after_filter"]),

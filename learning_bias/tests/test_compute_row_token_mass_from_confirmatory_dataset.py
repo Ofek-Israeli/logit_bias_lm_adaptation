@@ -11,7 +11,6 @@ import torch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "delta"))
-from compute_iwre_from_confirmatory_dataset import VOCAB_SIZE  # noqa: E402
 from compute_row_token_mass_from_confirmatory_dataset import (  # noqa: E402
     EXPECTED_DESIGNATION,
     _resolve_run_args,
@@ -20,12 +19,12 @@ from compute_row_token_mass_from_confirmatory_dataset import (  # noqa: E402
     main as row_mass_main,
 )
 
+TEST_VOCAB_SIZE = 32
+
 
 def test_resolve_run_args_reads_row_mass_config(tmp_path: Path) -> None:
     split_yaml = tmp_path / "split.yaml"
-    split_yaml.write_text("valid:
-  - train:0
-", encoding="utf-8")
+    split_yaml.write_text("valid:\n  - train:0\n", encoding="utf-8")
     args = argparse.Namespace(
         input_jsonl=None,
         split_yaml_path=None,
@@ -92,11 +91,9 @@ def test_left_multiply_vector_matches_dense_reference() -> None:
 
 def test_main_writes_sparse_csr_tensor_and_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     input_jsonl = tmp_path / "in.jsonl"
-    input_jsonl.write_text(json.dumps({"dummy": True}) + "
-", encoding="utf-8")
+    input_jsonl.write_text(json.dumps({"dummy": True}) + "\n", encoding="utf-8")
     split_yaml = tmp_path / "split.yaml"
-    split_yaml.write_text("valid: []
-", encoding="utf-8")
+    split_yaml.write_text("valid: []\n", encoding="utf-8")
     output_pt = tmp_path / "row_mass.pt"
 
     monkeypatch.setattr(
@@ -133,6 +130,7 @@ def test_main_writes_sparse_csr_tensor_and_metadata(tmp_path: Path, monkeypatch:
             "used_positions": 3,
             "clamped_positions": 0,
             "worker_output_files": [contribs_npz],
+            "vocab_size": TEST_VOCAB_SIZE,
         }
 
     monkeypatch.setattr("compute_row_token_mass_from_confirmatory_dataset._run_score_row_mass", _fake_run_score)
@@ -171,7 +169,7 @@ def test_main_writes_sparse_csr_tensor_and_metadata(tmp_path: Path, monkeypatch:
 
     tensor = torch.load(output_pt, map_location="cpu")
     assert tensor.layout == torch.sparse_csr
-    assert tuple(tensor.shape) == (2, VOCAB_SIZE)
+    assert tuple(tensor.shape) == (2, TEST_VOCAB_SIZE)
     assert tensor.dtype == torch.float32
     dense = tensor.to_dense()
     assert dense[0, 7].item() == pytest.approx(5.0)

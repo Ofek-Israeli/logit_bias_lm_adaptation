@@ -44,7 +44,7 @@ def test_extract_gen_ids_prefers_generated_and_checks_consistency() -> None:
 
 def test_extract_gen_ids_validates_range_and_length() -> None:
     with pytest.raises(ValueError, match="out of range"):
-        _extract_gen_ids({"generated_token_ids": [128256]}, row_index=4)
+        _extract_gen_ids({"generated_token_ids": [3]}, row_index=4, vocab_size=3)
 
     with pytest.raises(ValueError, match="generated_num_tokens mismatch"):
         _extract_gen_ids({"generated_token_ids": [1, 2], "generated_num_tokens": 3}, row_index=5)
