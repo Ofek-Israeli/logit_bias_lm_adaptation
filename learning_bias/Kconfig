@@ -272,6 +272,12 @@ config RESUME_RUN_DIR
     string "Resume into existing run directory"
     default ""
     depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_TAU
+    help
+      For train-lora-split, when this points to an existing run directory,
+      training resumes from the latest checkpoint in:
+        <RESUME_RUN_DIR>/checkpoints/checkpoint-<step>
+      and continues writing metrics/artifacts into the same run directory.
+      If no checkpoint directories are found, the run fails fast.
 
 endmenu
 
@@ -291,9 +297,18 @@ endmenu
 menu "train-lora-split target config"
     depends on DESIGNATION_TRAIN_LORA_SPLIT
 
-config LORA_MAX_NEW_TOKENS
+config LORA_GRPO_MAX_COMPLETION_LENGTH
+    int "Max completion tokens for GRPO training rollouts"
+    default 256
+    help
+      Upper bound on completion length generated during GRPO training steps.
+
+config LORA_EVAL_MAX_NEW_TOKENS
     int "Max generated tokens for valid/test evaluation"
     default 256
+    help
+      Upper bound on generated continuation length for validation and final
+      test evaluation.
 
 config LORA_R
     int "LoRA rank"
@@ -374,7 +389,8 @@ config LORA_EVAL_CF_CONFIG_PATH
       When set, train-lora-split runs validation and final test scoring through
       eval_closed_form_cp.py using this config as a base. Runtime overrides from
       train-lora are applied for checkpoint path, split, device list, output
-      token cap, and checkpoint-zero evaluation toggle.
+      token cap (from LORA_EVAL_MAX_NEW_TOKENS), and checkpoint-zero
+      evaluation toggle.
 
 endmenu
 

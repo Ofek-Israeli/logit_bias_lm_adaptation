@@ -86,20 +86,53 @@ def _evaluate_lora_adapter_validation(
     lambda_c: float,
     lambda_l: float,
     eval_cf_batch_size: int,
+    eval_cf_worker_chunk_size: int,
+    progress_log_every_batches: int,
     force_mc_explanation_then_answer: bool,
     strict_mc_final_answer_parsing: bool,
 ) -> dict[str, Any]:
-    from peft import PeftModel
-
     device = devices[0] if devices else ("cuda:0" if torch.cuda.is_available() else "cpu")
     if str(device).startswith("cuda:") and not torch.cuda.is_available():
         device = "cpu"
-    torch_dtype = torch.float16 if str(device).startswith("cuda:") else torch.float32
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
+    use_pool = len(devices) > 1 and all(str(d).startswith("cuda:") for d in devices)
+    if use_pool:
+        from gpu_worker_pool import GPUWorkerPool
+
+        pool = GPUWorkerPool(
+            devices,
+            model_name,
+            trust_remote,
+            adapter_path=str(adapter_path),
+        )
+        bias = torch.zeros(int(tokenizer.vocab_size), dtype=torch.float32)
+        try:
+            return pool.evaluate_validation_distributed(
+                bias,
+                problems,
+                max_gen_tokens=max_length,
+                reward_mode=reward_mode,
+                max_length=max_length,
+                lambda_correctness=lambda_c,
+                lambda_length=lambda_l,
+                batch_size=eval_cf_batch_size,
+                collect_predictions=False,
+                progress_label="lora_adapter_eval",
+                progress_log_every_batches=progress_log_every_batches,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                worker_chunk_size=eval_cf_worker_chunk_size,
+            )
+        finally:
+            pool.shutdown()
+
+    from peft import PeftModel
+
+    torch_dtype = torch.float16 if str(device).startswith("cuda:") else torch.float32
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
         trust_remote_code=trust_remote,
@@ -124,6 +157,7 @@ def _evaluate_lora_adapter_validation(
             batch_size=eval_cf_batch_size,
             collect_predictions=False,
             progress_label="lora_adapter_eval",
+            progress_log_every_batches=progress_log_every_batches,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
             strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
         )
@@ -643,6 +677,7 @@ def run_eval_closed_form_cp(
     if _is_lora_adapter_checkpoint(cp):
         log.info("Detected LoRA adapter checkpoint directory: %s", cp)
         reward_mode = get_reward_mode(cfg)
+        progress_every = max(1, (len(problems) + 79) // 80)  # About every 10% of validation batches.
         timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
         out_dir = Path(output_dir) / "eval_closed_form_cp" / timestamp
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -659,6 +694,8 @@ def run_eval_closed_form_cp(
             lambda_c=lambda_c,
             lambda_l=lambda_l,
             eval_cf_batch_size=eval_cf_batch_size,
+            eval_cf_worker_chunk_size=eval_cf_worker_chunk_size,
+            progress_log_every_batches=progress_every,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
             strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
         )
