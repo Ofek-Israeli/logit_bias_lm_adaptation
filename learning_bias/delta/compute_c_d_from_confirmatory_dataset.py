@@ -6,7 +6,7 @@ For sampled positions, define:
   D(y) = sum 1{tok=y, rollout correct}   / pi0(y | prefix)
 
 Rows mapped to the YAML valid split are always excluded.
-Output is a float32 tensor with shape [VOCAB_SIZE, 2], columns [C, D].
+Output is a float32 tensor with shape [vocab_size, 2], columns [C, D].
 """
 
 from __future__ import annotations
@@ -34,7 +34,6 @@ from compute_iwre_from_confirmatory_dataset import (  # noqa: E402
     EPS,
     ROW_INDEX_KEY,
     ROW_PAYLOAD_KEY,
-    VOCAB_SIZE,
     _extract_gen_ids,
     _load_valid_problem_keys,
     _parse_reward,
@@ -50,6 +49,7 @@ from config_loader import (  # noqa: E402
     require_split_yaml_path,
 )
 from model_load_utils import load_causal_lm  # noqa: E402
+from vocab_size_utils import infer_vocab_size_from_model  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 log = logging.getLogger(__name__)
@@ -128,11 +128,13 @@ def _sample_positions_ordered(num_tokens: int, *, s: int, seed: int, row_index: 
     return [int(x) for x in rng.sample(range(num_tokens), take)]
 
 
-def _build_cd_work_item(obj: dict[str, Any], *, seed: int, s: int, row_index: int) -> CdWorkItem | None:
+def _build_cd_work_item(
+    obj: dict[str, Any], *, seed: int, s: int, row_index: int, vocab_size: int | None = None
+) -> CdWorkItem | None:
     prompt_text = str(obj.get('prompt_text', ''))
     if not prompt_text:
         raise ValueError(f'Missing prompt_text at row_index={row_index}.')
-    gen_ids = _extract_gen_ids(obj, row_index=row_index)
+    gen_ids = _extract_gen_ids(obj, row_index=row_index, vocab_size=vocab_size)
     sampled_positions = _sample_positions_ordered(len(gen_ids), s=s, seed=seed, row_index=row_index)
     if not sampled_positions:
         return None
@@ -347,8 +349,9 @@ def _worker_score_cd(
         )
         model.eval()
 
-        c_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
-        d_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
+        runtime_vocab_size = infer_vocab_size_from_model(model)
+        c_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
+        d_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
         rows_processed = 0
         rows_skipped_empty = 0
         used_positions = 0
@@ -371,7 +374,13 @@ def _worker_score_cd(
                 if not isinstance(payload, dict):
                     raise ValueError(f'Expected object payload at row_index={row_index}')
 
-                item = _build_cd_work_item(payload, seed=seed, s=sampled_positions, row_index=row_index)
+                item = _build_cd_work_item(
+                    payload,
+                    seed=seed,
+                    s=sampled_positions,
+                    row_index=row_index,
+                    vocab_size=runtime_vocab_size,
+                )
                 rows_processed += 1
                 if next_progress_log > 0 and rows_processed >= next_progress_log:
                     elapsed = max(time.time() - started, 1e-9)
@@ -438,6 +447,7 @@ def _worker_score_cd(
                 'rows_skipped_empty': int(rows_skipped_empty),
                 'used_positions': int(used_positions),
                 'clamped_positions': int(clamped_positions),
+                'vocab_size': int(runtime_vocab_size),
             }
         )
     except Exception as exc:  # pragma: no cover
@@ -481,8 +491,9 @@ def _run_score_cd(
         p.start()
         procs.append(p)
 
-    c_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
-    d_sum = np.zeros(VOCAB_SIZE, dtype=np.float64)
+    c_sum: np.ndarray | None = None
+    d_sum: np.ndarray | None = None
+    runtime_vocab_size: int | None = None
     rows_processed = 0
     rows_skipped_empty = 0
     used_positions = 0
@@ -491,6 +502,19 @@ def _run_score_cd(
         msg = result_queue.get()
         if msg.get('status') != 'ok':
             raise RuntimeError(f'C/D worker failed: {msg}')
+        worker_vocab_size = int(msg.get("vocab_size", 0))
+        if worker_vocab_size <= 0:
+            raise RuntimeError(f"C/D worker returned invalid vocab_size: {msg}")
+        if runtime_vocab_size is None:
+            runtime_vocab_size = worker_vocab_size
+            c_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
+            d_sum = np.zeros(runtime_vocab_size, dtype=np.float64)
+        elif worker_vocab_size != runtime_vocab_size:
+            raise RuntimeError(
+                f"Inconsistent C/D worker vocab sizes: expected {runtime_vocab_size}, got {worker_vocab_size}"
+            )
+        if c_sum is None or d_sum is None:
+            raise RuntimeError("Internal error: C/D accumulators not initialized.")
         c_sum += msg['c_sum']
         d_sum += msg['d_sum']
         rows_processed += int(msg['rows_processed'])
@@ -512,12 +536,13 @@ def _run_score_cd(
             p.terminate()
 
     return {
-        'c_sum': c_sum,
-        'd_sum': d_sum,
+        'c_sum': c_sum if c_sum is not None else np.zeros((0,), dtype=np.float64),
+        'd_sum': d_sum if d_sum is not None else np.zeros((0,), dtype=np.float64),
         'rows_processed': int(rows_processed),
         'rows_skipped_empty': int(rows_skipped_empty),
         'used_positions': int(used_positions),
         'clamped_positions': int(clamped_positions),
+        'vocab_size': int(runtime_vocab_size or 0),
     }
 
 
@@ -578,8 +603,11 @@ def main() -> None:
     c = scored['c_sum'].astype(np.float32)
     d = scored['d_sum'].astype(np.float32)
     cd = np.stack([c, d], axis=1)
-    if cd.shape != (VOCAB_SIZE, 2):
-        raise RuntimeError(f'C/D shape mismatch: expected ({VOCAB_SIZE}, 2), got {cd.shape}')
+    runtime_vocab_size = int(scored.get("vocab_size", 0))
+    if runtime_vocab_size <= 0:
+        raise RuntimeError(f"Invalid runtime vocab size from C/D workers: {runtime_vocab_size}")
+    if cd.shape != (runtime_vocab_size, 2):
+        raise RuntimeError(f'C/D shape mismatch: expected ({runtime_vocab_size}, 2), got {cd.shape}')
     if not np.isfinite(cd).all():
         raise RuntimeError('C/D tensor contains non-finite values.')
 
@@ -600,7 +628,7 @@ def main() -> None:
         'max_rows': int(resolved['max_rows']),
         'batch_size_per_worker': int(resolved['batch_size']),
         'progress_log_every_rows': int(resolved['progress_log_every']),
-        'vocab_size': int(VOCAB_SIZE),
+        'vocab_size': int(runtime_vocab_size),
         'rows_seen': int(rows_seen),
         'rows_seen_before_filter': int(shard_meta['rows_seen_before_filter']),
         'rows_seen_after_filter': int(shard_meta['rows_seen_after_filter']),

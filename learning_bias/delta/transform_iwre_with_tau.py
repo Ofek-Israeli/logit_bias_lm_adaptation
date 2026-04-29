@@ -43,8 +43,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--expected-size",
         type=int,
-        default=128256,
-        help="Expected flattened vector length (default: 128256).",
+        default=0,
+        help="Expected flattened vector length (0 infers from input tensor).",
     )
     return parser.parse_args()
 
@@ -60,7 +60,7 @@ def main() -> None:
         raise ValueError(f"--tau must be > 0, got {tau}.")
 
     tensor = _load_tensor(input_path).detach().to(torch.float64).flatten()
-    if tensor.numel() != expected_size:
+    if expected_size > 0 and tensor.numel() != expected_size:
         raise ValueError(
             f"Input vector size mismatch: expected {expected_size}, got {tensor.numel()} "
             f"(from {input_path})."

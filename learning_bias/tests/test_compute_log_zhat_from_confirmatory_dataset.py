@@ -9,13 +9,14 @@ import torch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "delta"))
-from compute_iwre_from_confirmatory_dataset import VOCAB_SIZE  # noqa: E402
 from compute_log_zhat_from_confirmatory_dataset import (  # noqa: E402
     EXPECTED_DESIGNATION,
     _resolve_run_args,
     _transform_ab_obj_to_log_zhat,
     _transform_ab_tensor_to_log_zhat,
 )
+
+TEST_VOCAB_SIZE = 17
 
 
 def test_resolve_run_args_reads_log_zhat_config(tmp_path: Path) -> None:
@@ -69,27 +70,27 @@ def test_resolve_run_args_reads_log_zhat_config(tmp_path: Path) -> None:
 
 
 def test_transform_ab_tensor_to_log_zhat_clamps_non_positive() -> None:
-    ab = torch.zeros((VOCAB_SIZE, 2), dtype=torch.float32)
+    ab = torch.zeros((TEST_VOCAB_SIZE, 2), dtype=torch.float32)
     ab[0, 1] = 2.0
     ab[1, 1] = 0.0
     ab[2, 1] = -3.0
 
     out, num_clamped = _transform_ab_tensor_to_log_zhat(ab)
     tiny = torch.finfo(torch.float64).tiny
-    assert out.shape == (VOCAB_SIZE,)
+    assert out.shape == (TEST_VOCAB_SIZE,)
     assert out.dtype == torch.float32
-    assert num_clamped == VOCAB_SIZE - 1
+    assert num_clamped == TEST_VOCAB_SIZE - 1
     assert out[0].item() == pytest.approx(float(torch.log(torch.tensor(2.0, dtype=torch.float64)).item()))
     assert out[1].item() == pytest.approx(float(torch.log(torch.tensor(tiny, dtype=torch.float64)).item()))
     assert out[2].item() == pytest.approx(float(torch.log(torch.tensor(tiny, dtype=torch.float64)).item()))
 
 
 def test_transform_ab_obj_to_log_zhat_supports_nested_multi_ck() -> None:
-    ab = torch.ones((VOCAB_SIZE, 2), dtype=torch.float32)
+    ab = torch.ones((TEST_VOCAB_SIZE, 2), dtype=torch.float32)
     nested = {"c_0.1": {"k_1": ab}}
     out, num_clamped = _transform_ab_obj_to_log_zhat(nested)
     assert isinstance(out, dict)
     assert "c_0.1" in out
     assert "k_1" in out["c_0.1"]
-    assert out["c_0.1"]["k_1"].shape == (VOCAB_SIZE,)
+    assert out["c_0.1"]["k_1"].shape == (TEST_VOCAB_SIZE,)
     assert num_clamped == 0

@@ -7,6 +7,8 @@
 #   ImportError: cannot import name 'FSDPModule' from 'torch.distributed.fsdp'
 # Use matching torch/torchvision/torchaudio CUDA wheels from:
 #   https://download.pytorch.org/whl/cu128
+# +cu128 wheels are not on PyPI; the line below is required for pip -r installs.
+--extra-index-url https://download.pytorch.org/whl/cu128
 # If torch is upgraded but torchvision is left behind, imports can fail with:
 #   RuntimeError: operator torchvision::nms does not exist
 # (torchvision C++ ops must match the installed torch version.)

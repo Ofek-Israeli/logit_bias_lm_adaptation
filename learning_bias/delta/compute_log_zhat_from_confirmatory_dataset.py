@@ -23,7 +23,6 @@ from typing import Any
 import torch
 
 sys.path.insert(0, os.path.dirname(__file__))
-from compute_iwre_from_confirmatory_dataset import VOCAB_SIZE  # noqa: E402
 from config_loader import (  # noqa: E402
     get_designation,
     get_devices,
@@ -152,8 +151,8 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
 
 
 def _transform_ab_tensor_to_log_zhat(ab_tensor: torch.Tensor) -> tuple[torch.Tensor, int]:
-    if ab_tensor.ndim != 2 or ab_tensor.shape != (VOCAB_SIZE, 2):
-        raise ValueError(f"Expected [VOCAB_SIZE,2]=({VOCAB_SIZE},2), got {tuple(ab_tensor.shape)}")
+    if ab_tensor.ndim != 2 or int(ab_tensor.shape[1]) != 2:
+        raise ValueError(f"Expected [vocab_size,2], got {tuple(ab_tensor.shape)}")
     tiny = torch.finfo(torch.float64).tiny
     z_hat = ab_tensor[:, 1].to(torch.float64)
     clamped = z_hat <= 0.0
