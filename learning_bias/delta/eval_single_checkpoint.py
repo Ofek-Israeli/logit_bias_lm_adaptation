@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
@@ -32,10 +32,12 @@ from config_loader import (
     get_str,
     load_config,
     require_split_yaml_path,
+    validate_runtime_config,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
+from model_load_utils import load_causal_lm
 from reinforce_common import center_delta
 from val_evaluator import evaluate_validation
 
@@ -71,6 +73,7 @@ def main() -> None:
         raise FileNotFoundError(f"Checkpoint not found: {cp_path}")
 
     cfg = load_config()
+    validate_runtime_config(cfg)
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
     device = get_str(cfg, "DEVICE", "cuda:0")
@@ -106,9 +109,10 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
-    model = AutoModelForCausalLM.from_pretrained(
+    model = load_causal_lm(
         model_name, trust_remote_code=trust_remote,
         torch_dtype=torch.float16, device_map=device,
+        tokenizer=tokenizer,
     )
     model.eval()
 

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "delta"))
-from config_loader import get_str, load_config
+from config_loader import get_model_backend, get_str, load_config
 
 
 REQUIRED_BY_DESIGNATION: dict[str, list[str]] = {
@@ -42,8 +42,14 @@ def main() -> int:
             print(f"  - {k}")
         return 1
 
+    backend = get_model_backend(cfg)
+    if backend == "vllm" and not str(cfg.get("VLLM_BASE_URL", "")).strip():
+        print("ERROR: MODEL_BACKEND='vllm' requires VLLM_BASE_URL")
+        return 1
+
     print("OK: designation-scoped config is valid.")
     print(f"  designation: {designation}")
+    print(f"  model_backend: {backend}")
     print(f"  loaded keys: {len(cfg)}")
     return 0
 

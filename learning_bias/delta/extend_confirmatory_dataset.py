@@ -402,6 +402,7 @@ def _worker_main(
     seed: int,
     batch_size: int,
     confirmatory_store_explanation_only: bool,
+    model_backend: str,
     result_queue,
 ) -> None:
     started = time.time()
@@ -415,6 +416,8 @@ def _worker_main(
             trust_remote_code=trust_remote_code,
             torch_dtype=_resolve_dtype(dtype_name),
             device_map=device,
+            backend=model_backend,
+            tokenizer=tokenizer,
         )
         model.eval()
         max_ctx = getattr(model.config, "max_position_embeddings", None)
@@ -591,6 +594,7 @@ def _resolve_run_configuration(args: argparse.Namespace) -> dict[str, Any]:
     confirmatory_store_explanation_only = _parse_bool_from_cfg(
         cfg, "CONFIG_CONFIRMATORY_STORE_EXPLANATION_ONLY", False
     )
+    model_backend = str(cfg.get("CONFIG_MODEL_BACKEND", "transformers")).strip().lower() or "transformers"
 
     if args.output_run_dir:
         output_run_dir = Path(args.output_run_dir).expanduser().resolve()
@@ -613,6 +617,7 @@ def _resolve_run_configuration(args: argparse.Namespace) -> dict[str, Any]:
         "temperature": temperature,
         "dtype_name": dtype_name,
         "confirmatory_store_explanation_only": confirmatory_store_explanation_only,
+        "model_backend": model_backend,
         "output_run_dir": output_run_dir,
         "max_generated_tokens": int(args.max_generated_tokens),
         "max_rows": int(args.max_rows),
@@ -695,6 +700,7 @@ def main() -> None:
                     "confirmatory_store_explanation_only": bool(
                         resolved["confirmatory_store_explanation_only"]
                     ),
+                    "model_backend": str(resolved["model_backend"]),
                     "result_queue": result_queue,
                 },
             )

@@ -316,6 +316,24 @@ active and numerically correct. If verification fails, the run aborts.
 Changing the vLLM version (`CONFIG_VLLM_VERSION_PIN`) requires re-validating
 the processor adapter.
 
+## vLLM Backend (Generation)
+
+Model loading now supports a backend selector:
+
+- `CONFIG_MODEL_BACKEND="transformers"` (default)
+- `CONFIG_MODEL_BACKEND="vllm"`
+
+When `vllm` is selected, configure:
+
+- `CONFIG_VLLM_BASE_URL` (for example `http://127.0.0.1:8000/v1`)
+- `CONFIG_VLLM_SERVED_MODEL_NAME` (optional; defaults to `MODEL_NAME_OR_PATH`)
+- `CONFIG_VLLM_API_KEY` (optional)
+
+Generation runs will use the vLLM endpoint where supported, while forward-logits
+paths and unsupported generation options transparently fall back to transformers.
+For an example target config, see:
+`learning_bias/configs/targets/ministral3_3b_build_confirmatory_dataset.cfg`.
+
 ## Reproducibility
 
 - Save `.config` snapshots with every run (automatic)

@@ -21,6 +21,7 @@ from transformers import AutoTokenizer, GenerationConfig
 
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import (
+    get_model_backend,
     get_confirmatory_store_explanation_only,
     get_bool,
     get_designation,
@@ -33,6 +34,7 @@ from config_loader import (
     require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
+    validate_runtime_config,
 )
 from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
@@ -342,6 +344,7 @@ def _worker_loop(
     gen_config: GenerationConfig,
     force_mc_explanation_then_answer: bool,
     confirmatory_store_explanation_only: bool,
+    model_backend: str,
 ) -> None:
     try:
         tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
@@ -352,6 +355,8 @@ def _worker_loop(
             trust_remote_code=trust_remote,
             torch_dtype=torch.float16,
             device_map=device,
+            backend=model_backend,
+            tokenizer=tokenizer,
         )
         model.eval()
         while True:
@@ -380,6 +385,7 @@ def _worker_loop(
 
 def main() -> None:
     cfg = load_config()
+    validate_runtime_config(cfg)
     designation = get_designation(cfg)
     if designation not in {"build_confirmatory_dataset", "build-q-dataset", "build_q_dataset"}:
         raise ValueError(
@@ -409,6 +415,7 @@ def main() -> None:
     resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "")
     force_mc_explanation_then_answer = get_mc_force_explanation_then_answer(cfg)
     confirmatory_store_explanation_only = get_confirmatory_store_explanation_only(cfg)
+    model_backend = get_model_backend(cfg)
 
     if num_outputs_per_example <= 0:
         raise ValueError("DELTA_NUM_OUTPUTS_PER_EXAMPLE must be > 0")
@@ -491,6 +498,8 @@ def main() -> None:
                 trust_remote_code=trust_remote,
                 torch_dtype=torch.float16,
                 device_map=device,
+                backend=model_backend,
+                tokenizer=tokenizer,
             )
             model.eval()
             for completed_idx, (i, prob, sample_ids_to_generate) in enumerate(generation_tasks, start=1):
@@ -543,6 +552,7 @@ def main() -> None:
                         "gen_config": gen_config,
                         "force_mc_explanation_then_answer": force_mc_explanation_then_answer,
                         "confirmatory_store_explanation_only": confirmatory_store_explanation_only,
+                        "model_backend": model_backend,
                     },
                 )
                 p.start()

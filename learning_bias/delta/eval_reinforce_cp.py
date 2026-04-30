@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 import torch
 from tqdm import tqdm
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import extract_step, save_metadata
@@ -30,10 +30,12 @@ from config_loader import (
     load_config,
     require_designation,
     require_split_yaml_path,
+    validate_runtime_config,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
+from model_load_utils import load_causal_lm
 from reinforce_common import center_delta
 from val_evaluator import evaluate_validation
 
@@ -109,6 +111,7 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_config()
+    validate_runtime_config(cfg)
     require_designation(cfg, "eval-reinforce-cp")
 
     raw_paths = args.checkpoints or get_str(cfg, "EVAL_RF_CHECKPOINT_PATHS", "")
@@ -137,11 +140,12 @@ def main() -> None:
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
-    model = AutoModelForCausalLM.from_pretrained(
+    model = load_causal_lm(
         model_name,
         trust_remote_code=trust_remote,
         torch_dtype=torch.float16,
         device_map=device,
+        tokenizer=tokenizer,
     )
     model.eval()
 

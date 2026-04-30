@@ -25,7 +25,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from tqdm import tqdm
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import (
@@ -45,12 +45,14 @@ from config_loader import (
     load_config,
     require_designation,
     require_split_yaml_path,
+    validate_runtime_config,
     verify_resume_split_yaml_matches_from_checkpoint,
     verify_resume_split_yaml_matches,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
+from model_load_utils import load_causal_lm
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reinforce_common import center_delta, export_bias_vector, sample_trajectories
 
@@ -67,6 +69,7 @@ def _write_predictions(predictions: list[dict], path) -> None:
 
 def main() -> None:
     cfg = load_config()
+    validate_runtime_config(cfg)
     require_designation(cfg, "reinforce-deltas")
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
@@ -125,9 +128,10 @@ def main() -> None:
         pool = GPUWorkerPool(devices, model_name, trust_remote)
         log.info(f"Multi-GPU mode: {len(devices)} workers on {devices}")
     else:
-        model = AutoModelForCausalLM.from_pretrained(
+        model = load_causal_lm(
             model_name, trust_remote_code=trust_remote,
             torch_dtype=torch.float16, device_map=device,
+            tokenizer=tokenizer,
         )
         model.eval()
 

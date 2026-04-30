@@ -141,6 +141,48 @@ config TRUST_REMOTE_CODE
     bool "Trust remote code"
     default y
 
+choice
+    prompt "Model backend"
+    default MODEL_BACKEND_TRANSFORMERS
+
+config MODEL_BACKEND_TRANSFORMERS
+    bool "transformers (in-process)"
+    help
+      Default backend that loads and runs models in-process with transformers.
+
+config MODEL_BACKEND_VLLM
+    bool "vLLM server primary (transformers fallback)"
+    help
+      Use an OpenAI-compatible vLLM endpoint for generation where supported.
+      Forward-logits and unsupported generation features fall back to transformers.
+
+endchoice
+
+config MODEL_BACKEND
+    string "Model backend string"
+    default "transformers" if MODEL_BACKEND_TRANSFORMERS
+    default "vllm" if MODEL_BACKEND_VLLM
+
+config VLLM_BASE_URL
+    string "vLLM base URL"
+    default ""
+    help
+      OpenAI-compatible base URL, for example http://127.0.0.1:8000/v1.
+      Required when MODEL_BACKEND is set to vllm.
+
+config VLLM_API_KEY
+    string "vLLM API key"
+    default ""
+    help
+      Optional API key for the vLLM endpoint.
+
+config VLLM_SERVED_MODEL_NAME
+    string "vLLM served model alias"
+    default ""
+    help
+      Optional served model name for vLLM /v1/completions calls. If empty,
+      MODEL_NAME_OR_PATH is used.
+
 config OUTPUT_DIR
     string "Output directory"
     default "outputs"
