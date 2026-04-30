@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train LoRA with TRL GRPO on YAML train split; select best by valid correctness; test best."""
+"""Train LoRA with TRL GRPO on YAML train split; select best by valid objective; test best."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ from dataset_subset import load_problems_from_yaml, parse_split_yaml
 from eval_closed_form_cp import run_eval_closed_form_cp
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
-from reward import compute_correctness
+from reward import compute_correctness, compute_reward
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -232,9 +232,9 @@ def _load_existing_checkpoint_metrics(metrics_path: Path) -> tuple[set[int], str
     """Load seen eval steps and best checkpoint metrics from prior run state."""
     seen_steps: set[int] = set()
     best_checkpoint = ""
-    best_correctness = float("-inf")
+    best_objective = float("-inf")
     if not metrics_path.exists():
-        return seen_steps, best_checkpoint, best_correctness
+        return seen_steps, best_checkpoint, best_objective
     with jsonlines.open(str(metrics_path), mode="r") as reader:
         for row in reader:
             if not isinstance(row, dict):
@@ -243,14 +243,14 @@ def _load_existing_checkpoint_metrics(metrics_path: Path) -> tuple[set[int], str
             if isinstance(step, int):
                 seen_steps.add(step)
             try:
-                correctness = float(row.get("val_correctness", float("-inf")))
+                objective = float(row.get("val_objective", float("-inf")))
             except (TypeError, ValueError):
-                correctness = float("-inf")
+                objective = float("-inf")
             checkpoint = str(row.get("checkpoint", "")).strip()
-            if checkpoint and correctness > best_correctness:
-                best_correctness = correctness
+            if checkpoint and objective > best_objective:
+                best_objective = objective
                 best_checkpoint = checkpoint
-    return seen_steps, best_checkpoint, best_correctness
+    return seen_steps, best_checkpoint, best_objective
 
 
 def _build_grpo_train_rows(
@@ -287,8 +287,26 @@ def _build_grpo_train_rows(
     return rows
 
 
-def _make_grpo_correctness_reward(strict_mc_final_answer_parsing: bool):
-    """Reward callable for GRPOTrainer (standard prompt format, list[str] completions)."""
+def _objective_from_components(
+    *,
+    correctness: float,
+    num_tokens: int,
+    reward_t: int,
+    lambda_correctness: float,
+    lambda_length: float,
+) -> float:
+    return (lambda_correctness * float(correctness)) - (lambda_length * (float(num_tokens) / float(reward_t)))
+
+
+def _make_grpo_objective_reward(
+    strict_mc_final_answer_parsing: bool,
+    reward_t: int,
+    lambda_correctness: float,
+    lambda_length: float,
+):
+    """Reward callable for GRPOTrainer objective with length regularization."""
+    if reward_t <= 0:
+        raise ValueError(f"LORA_GRPO_REWARD_T must be > 0, got {reward_t}")
 
     def reward(
         prompts: list,
@@ -298,15 +316,21 @@ def _make_grpo_correctness_reward(strict_mc_final_answer_parsing: bool):
         problem_json: list[str],
         **kwargs: Any,
     ) -> list[float]:
-        _ = (prompts, completion_ids, kwargs)
+        _ = (prompts, kwargs)
         out: list[float] = []
-        for comp, sol, pj in zip(completions, solution, problem_json, strict=True):
+        for comp, comp_ids, sol, pj in zip(completions, completion_ids, solution, problem_json, strict=True):
             problem = json.loads(pj)
+            num_tokens = len(comp_ids)
             out.append(
                 float(
-                    compute_correctness(
+                    compute_reward(
                         comp,
                         sol,
+                        mode="correctness - length/max_length",
+                        max_length=reward_t,
+                        num_tokens=num_tokens,
+                        lambda_correctness=lambda_correctness,
+                        lambda_length=lambda_length,
                         problem=problem,
                         strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                     )
@@ -325,6 +349,9 @@ def _evaluate_correctness(
     max_new_tokens: int,
     force_mc_explanation_then_answer: bool,
     strict_mc_final_answer_parsing: bool,
+    reward_t: int,
+    lambda_correctness: float,
+    lambda_length: float,
 ) -> dict[str, float]:
     rank, world = _get_rank_world()
     shard = problems[rank::max(world, 1)]
@@ -337,6 +364,8 @@ def _evaluate_correctness(
 
     local_correct = 0
     local_total = 0
+    local_token_sum = 0.0
+    local_objective_sum = 0.0
     for i in range(0, len(shard), max(batch_size, 1)):
         batch = shard[i : i + max(batch_size, 1)]
         prompts = [
@@ -377,26 +406,45 @@ def _evaluate_correctness(
             gen_ids = out[row_idx, prompt_len:]
             gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
             gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+            num_tokens = int(gen_ids.shape[0])
             c = compute_correctness(
                 gen_text,
                 problem["solution"],
                 problem=problem,
                 strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
+            objective = _objective_from_components(
+                correctness=float(c),
+                num_tokens=num_tokens,
+                reward_t=reward_t,
+                lambda_correctness=lambda_correctness,
+                lambda_length=lambda_length,
+            )
             local_correct += int(c)
             local_total += 1
+            local_token_sum += float(num_tokens)
+            local_objective_sum += float(objective)
 
     tokenizer.padding_side = orig_padding_side
 
-    counts = torch.tensor([float(local_correct), float(local_total)], dtype=torch.float64, device=device)
+    counts = torch.tensor(
+        [float(local_correct), float(local_total), float(local_token_sum), float(local_objective_sum)],
+        dtype=torch.float64,
+        device=device,
+    )
     if _dist_enabled():
         dist.all_reduce(counts, op=dist.ReduceOp.SUM)
     correct = int(counts[0].item())
     total = int(counts[1].item())
+    token_sum = float(counts[2].item())
+    objective_sum = float(counts[3].item())
     return {
         "correct": float(correct),
         "total": float(total),
         "correctness": (correct / total) if total > 0 else 0.0,
+        "total_gen_tokens": token_sum,
+        "mean_gen_length": (token_sum / total) if total > 0 else 0.0,
+        "objective": (objective_sum / total) if total > 0 else 0.0,
     }
 
 
@@ -408,6 +456,9 @@ def _evaluate_correctness_local(
     max_new_tokens: int,
     force_mc_explanation_then_answer: bool,
     strict_mc_final_answer_parsing: bool,
+    reward_t: int,
+    lambda_correctness: float,
+    lambda_length: float,
 ) -> dict[str, float]:
     """Evaluate correctness on a local problem shard (no distributed collectives)."""
     device = next(model.parameters()).device
@@ -419,6 +470,8 @@ def _evaluate_correctness_local(
 
     local_correct = 0
     local_total = 0
+    local_token_sum = 0.0
+    local_objective_sum = 0.0
     for i in range(0, len(problems), max(batch_size, 1)):
         batch = problems[i : i + max(batch_size, 1)]
         prompts = [
@@ -459,20 +512,33 @@ def _evaluate_correctness_local(
             gen_ids = out[row_idx, prompt_len:]
             gen_ids = gen_ids[gen_ids != tokenizer.pad_token_id]
             gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
+            num_tokens = int(gen_ids.shape[0])
             c = compute_correctness(
                 gen_text,
                 problem["solution"],
                 problem=problem,
                 strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
+            objective = _objective_from_components(
+                correctness=float(c),
+                num_tokens=num_tokens,
+                reward_t=reward_t,
+                lambda_correctness=lambda_correctness,
+                lambda_length=lambda_length,
+            )
             local_correct += int(c)
             local_total += 1
+            local_token_sum += float(num_tokens)
+            local_objective_sum += float(objective)
 
     tokenizer.padding_side = orig_padding_side
     return {
         "correct": float(local_correct),
         "total": float(local_total),
         "correctness": (local_correct / local_total) if local_total > 0 else 0.0,
+        "total_gen_tokens": local_token_sum,
+        "mean_gen_length": (local_token_sum / local_total) if local_total > 0 else 0.0,
+        "objective": (local_objective_sum / local_total) if local_total > 0 else 0.0,
     }
 
 
@@ -486,6 +552,9 @@ def _lora_eval_worker(
     max_new_tokens: int,
     force_mc_explanation_then_answer: bool,
     strict_mc_final_answer_parsing: bool,
+    reward_t: int,
+    lambda_correctness: float,
+    lambda_length: float,
     dtype_name: str,
     result_queue: mp.Queue,
 ) -> None:
@@ -521,6 +590,9 @@ def _lora_eval_worker(
             max_new_tokens=max_new_tokens,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
             strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            reward_t=reward_t,
+            lambda_correctness=lambda_correctness,
+            lambda_length=lambda_length,
         )
         result_queue.put({"status": "ok", "metrics": metrics})
     except Exception as exc:  # pragma: no cover - surfaced to parent process
@@ -537,6 +609,9 @@ def _evaluate_correctness_all_gpus(
     max_new_tokens: int,
     force_mc_explanation_then_answer: bool,
     strict_mc_final_answer_parsing: bool,
+    reward_t: int,
+    lambda_correctness: float,
+    lambda_length: float,
     torch_dtype,
 ) -> dict[str, float]:
     """Evaluate adapter checkpoint by sharding examples across all configured GPUs."""
@@ -570,6 +645,9 @@ def _evaluate_correctness_all_gpus(
                 max_new_tokens,
                 force_mc_explanation_then_answer,
                 strict_mc_final_answer_parsing,
+                reward_t,
+                lambda_correctness,
+                lambda_length,
                 dtype_name,
                 queue,
             ),
@@ -579,6 +657,8 @@ def _evaluate_correctness_all_gpus(
 
     total_correct = 0.0
     total_count = 0.0
+    total_gen_tokens = 0.0
+    total_objective = 0.0
     try:
         for proc, queue, device in active:
             resp = queue.get()
@@ -588,6 +668,8 @@ def _evaluate_correctness_all_gpus(
             metrics = resp["metrics"]
             total_correct += float(metrics["correct"])
             total_count += float(metrics["total"])
+            total_gen_tokens += float(metrics.get("total_gen_tokens", 0.0))
+            total_objective += float(metrics.get("objective", 0.0)) * float(metrics["total"])
     finally:
         for proc, _queue, _device in active:
             if proc.is_alive():
@@ -598,11 +680,14 @@ def _evaluate_correctness_all_gpus(
         "correct": float(total_correct),
         "total": float(total_count),
         "correctness": (total_correct / total_count) if total_count > 0 else 0.0,
+        "total_gen_tokens": total_gen_tokens,
+        "mean_gen_length": (total_gen_tokens / total_count) if total_count > 0 else 0.0,
+        "objective": (total_objective / total_count) if total_count > 0 else 0.0,
     }
 
 
 class _CheckpointEvalCallback(TrainerCallback):
-    """Schedule checkpoint saves and evaluate valid correctness on each one."""
+    """Schedule checkpoint saves and evaluate valid objective on each one."""
 
     def __init__(
         self,
@@ -612,7 +697,7 @@ class _CheckpointEvalCallback(TrainerCallback):
         resume_step: int = 0,
         existing_steps: set[int] | None = None,
         best_checkpoint: str = "",
-        best_correctness: float = float("-inf"),
+        best_objective: float = float("-inf"),
     ) -> None:
         self.thresholds = sorted(int(t) for t in thresholds if int(t) > 0)
         self._next_idx = 0
@@ -623,7 +708,7 @@ class _CheckpointEvalCallback(TrainerCallback):
         self.run_dir = run_dir
         self.eval_fn = eval_fn
         self.best_checkpoint = str(best_checkpoint).strip()
-        self.best_correctness = float(best_correctness)
+        self.best_objective = float(best_objective)
         self.valid_metrics_path = run_dir / "valid_checkpoint_metrics.jsonl"
         self.train_log_path = run_dir / "train_log.jsonl"
 
@@ -670,13 +755,14 @@ class _CheckpointEvalCallback(TrainerCallback):
         with jsonlines.open(str(self.train_log_path), mode="a") as w:
             w.write(metrics)
 
-        if metrics["val_correctness"] > self.best_correctness:
-            self.best_correctness = metrics["val_correctness"]
+        if metrics["val_objective"] > self.best_objective:
+            self.best_objective = metrics["val_objective"]
             self.best_checkpoint = checkpoint_path
             log.info(
-                "New best checkpoint: %s (val_correctness=%.4f)",
+                "New best checkpoint: %s (val_objective=%.4f, val_correctness=%.4f)",
                 checkpoint_path,
-                self.best_correctness,
+                self.best_objective,
+                float(metrics.get("val_correctness", 0.0)),
             )
 
 
@@ -695,6 +781,9 @@ def main() -> None:
     train_split, valid_split, test_split = _resolve_split_subsets(split_yaml)
     grpo_max_completion_length = get_int(cfg, "LORA_GRPO_MAX_COMPLETION_LENGTH", 256)
     eval_max_new_tokens = get_int(cfg, "LORA_EVAL_MAX_NEW_TOKENS", 256)
+    reward_t = get_int(cfg, "LORA_GRPO_REWARD_T", grpo_max_completion_length)
+    reward_lambda_correctness = get_float(cfg, "LORA_GRPO_REWARD_LAMBDA_CORRECTNESS", 1.0)
+    reward_lambda_length = get_float(cfg, "LORA_GRPO_REWARD_LAMBDA_LENGTH", 1.0)
     train_bs = get_int(cfg, "LORA_PER_DEVICE_TRAIN_BATCH_SIZE", 1)
     eval_bs = get_int(cfg, "LORA_PER_DEVICE_EVAL_BATCH_SIZE", 4)
     grad_accum = get_int(cfg, "LORA_GRADIENT_ACCUMULATION_STEPS", 1)
@@ -775,10 +864,10 @@ def main() -> None:
     resume_step = 0
     existing_eval_steps: set[int] = set()
     existing_best_checkpoint = ""
-    existing_best_correctness = float("-inf")
+    existing_best_objective = float("-inf")
     if resume_run_dir:
         resume_checkpoint_path, resume_step = _discover_latest_trainer_checkpoint(checkpoints_dir)
-        existing_eval_steps, existing_best_checkpoint, existing_best_correctness = (
+        existing_eval_steps, existing_best_checkpoint, existing_best_objective = (
             _load_existing_checkpoint_metrics(run_dir / "valid_checkpoint_metrics.jsonl")
         )
         if is_main:
@@ -790,9 +879,9 @@ def main() -> None:
             )
             if existing_best_checkpoint:
                 log.info(
-                    "Restored prior best checkpoint=%s val_correctness=%.4f",
+                    "Restored prior best checkpoint=%s val_objective=%.4f",
                     existing_best_checkpoint,
-                    existing_best_correctness,
+                    existing_best_objective,
                 )
 
     eval_cf_cfg: dict[str, str] | None = None
@@ -978,6 +1067,8 @@ def main() -> None:
                         "EVAL_CF_CHECKPOINT_PATH": checkpoint_path,
                         "EVAL_CF_SPLIT": valid_split,
                         "SPLIT_YAML_PATH": split_yaml,
+                        "MODEL_NAME_OR_PATH": model_name,
+                        "TRUST_REMOTE_CODE": trust_remote,
                         "DEVICE": ",".join(device_list),
                         "DELTA_MAX_LENGTH": eval_max_new_tokens,
                         "EVAL_CF_EVAL_CHECKPOINT_ZERO": False,
@@ -985,13 +1076,28 @@ def main() -> None:
                     },
                 )
                 summary = eval_result["summary"]
+                total = float(summary.get("val_total", 0.0))
+                mean_gen_length = float(summary.get("val_mean_gen_length", 0.0))
                 metrics = {
                     "correct": float(summary.get("val_num_correct", 0.0)),
-                    "total": float(summary.get("val_total", 0.0)),
+                    "total": total,
                     "correctness": float(summary.get("val_correctness", 0.0)),
+                    "mean_gen_length": mean_gen_length,
+                    "total_gen_tokens": float(mean_gen_length * total),
+                    "objective": (
+                        reward_lambda_correctness * float(summary.get("val_correctness", 0.0))
+                        - reward_lambda_length * (mean_gen_length / float(reward_t))
+                    ),
                 }
             else:
-                metrics = {"correct": 0.0, "total": 0.0, "correctness": 0.0}
+                metrics = {
+                    "correct": 0.0,
+                    "total": 0.0,
+                    "correctness": 0.0,
+                    "mean_gen_length": 0.0,
+                    "total_gen_tokens": 0.0,
+                    "objective": 0.0,
+                }
             _barrier()
         elif _dist_enabled():
             metrics = _evaluate_correctness(
@@ -1002,6 +1108,9 @@ def main() -> None:
                 max_new_tokens=eval_max_new_tokens,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                 strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                reward_t=reward_t,
+                lambda_correctness=reward_lambda_correctness,
+                lambda_length=reward_lambda_length,
             )
         elif len(eval_devices) >= 1:
             if is_main:
@@ -1020,10 +1129,20 @@ def main() -> None:
                     max_new_tokens=eval_max_new_tokens,
                     force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                     strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                    reward_t=reward_t,
+                    lambda_correctness=reward_lambda_correctness,
+                    lambda_length=reward_lambda_length,
                     torch_dtype=dtype,
                 )
             else:
-                metrics = {"correct": 0.0, "total": 0.0, "correctness": 0.0}
+                metrics = {
+                    "correct": 0.0,
+                    "total": 0.0,
+                    "correctness": 0.0,
+                    "mean_gen_length": 0.0,
+                    "total_gen_tokens": 0.0,
+                    "objective": 0.0,
+                }
         else:
             metrics = _evaluate_correctness_local(
                 model=model,
@@ -1033,26 +1152,38 @@ def main() -> None:
                 max_new_tokens=eval_max_new_tokens,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                 strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                reward_t=reward_t,
+                lambda_correctness=reward_lambda_correctness,
+                lambda_length=reward_lambda_length,
             )
         model.train()
         result = {
             "step": step,
             "checkpoint": checkpoint_path,
             "val_correctness": float(metrics["correctness"]),
+            "val_objective": float(metrics.get("objective", 0.0)),
+            "val_mean_gen_length": float(metrics.get("mean_gen_length", 0.0)),
+            "val_total_gen_tokens": float(metrics.get("total_gen_tokens", 0.0)),
             "val_num_correct": int(metrics["correct"]),
             "val_total": int(metrics["total"]),
         }
         if is_main:
             log.info(
-                "Checkpoint step=%d val_correctness=%.4f (%d/%d)",
+                "Checkpoint step=%d val_objective=%.4f val_correctness=%.4f (%d/%d)",
                 step,
+                result["val_objective"],
                 result["val_correctness"],
                 result["val_num_correct"],
                 result["val_total"],
             )
         return result
 
-    reward_fn = _make_grpo_correctness_reward(strict_mc_final_answer_parsing)
+    reward_fn = _make_grpo_objective_reward(
+        strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+        reward_t=reward_t,
+        lambda_correctness=reward_lambda_correctness,
+        lambda_length=reward_lambda_length,
+    )
     trainer_kwargs = {
         "model": model,
         "args": training_args,
@@ -1082,7 +1213,8 @@ def main() -> None:
         log.info(
             "GRPO effective_batch=%d num_generations=%d generation_batch_size=%d "
             "estimated_total_update_steps=%d trainer_total_steps=%d checkpoint_thresholds=%s "
-            "grpo_max_completion_length=%d eval_max_new_tokens=%d",
+            "grpo_max_completion_length=%d eval_max_new_tokens=%d reward_t=%d "
+            "lambda_correctness=%.4f lambda_length=%.4f",
             effective_batch,
             num_generations,
             generation_batch_size,
@@ -1091,6 +1223,9 @@ def main() -> None:
             checkpoint_thresholds,
             grpo_max_completion_length,
             eval_max_new_tokens,
+            reward_t,
+            reward_lambda_correctness,
+            reward_lambda_length,
         )
 
     callback = _CheckpointEvalCallback(
@@ -1100,7 +1235,7 @@ def main() -> None:
         resume_step=resume_step,
         existing_steps=existing_eval_steps,
         best_checkpoint=existing_best_checkpoint,
-        best_correctness=existing_best_correctness,
+        best_objective=existing_best_objective,
     )
     trainer.add_callback(callback)
     try:
@@ -1140,7 +1275,7 @@ def main() -> None:
                 is_world_process_zero=is_main,
             )
             callback.best_checkpoint = final_ckpt
-            callback.best_correctness = float(final_metrics["val_correctness"])
+            callback.best_objective = float(final_metrics["val_objective"])
 
         best_checkpoint = callback.best_checkpoint
         _barrier()
@@ -1166,6 +1301,8 @@ def main() -> None:
                         "EVAL_CF_CHECKPOINT_PATH": best_checkpoint,
                         "EVAL_CF_SPLIT": test_split,
                         "SPLIT_YAML_PATH": split_yaml,
+                        "MODEL_NAME_OR_PATH": model_name,
+                        "TRUST_REMOTE_CODE": trust_remote,
                         "DEVICE": ",".join(device_list),
                         "DELTA_MAX_LENGTH": eval_max_new_tokens,
                         "EVAL_CF_EVAL_CHECKPOINT_ZERO": False,
@@ -1173,13 +1310,28 @@ def main() -> None:
                     },
                 )
                 summary = eval_result["summary"]
+                total = float(summary.get("val_total", 0.0))
+                mean_gen_length = float(summary.get("val_mean_gen_length", 0.0))
                 test_metrics = {
                     "correct": float(summary.get("val_num_correct", 0.0)),
-                    "total": float(summary.get("val_total", 0.0)),
+                    "total": total,
                     "correctness": float(summary.get("val_correctness", 0.0)),
+                    "mean_gen_length": mean_gen_length,
+                    "total_gen_tokens": float(mean_gen_length * total),
+                    "objective": (
+                        reward_lambda_correctness * float(summary.get("val_correctness", 0.0))
+                        - reward_lambda_length * (mean_gen_length / float(reward_t))
+                    ),
                 }
             else:
-                test_metrics = {"correct": 0.0, "total": 0.0, "correctness": 0.0}
+                test_metrics = {
+                    "correct": 0.0,
+                    "total": 0.0,
+                    "correctness": 0.0,
+                    "mean_gen_length": 0.0,
+                    "total_gen_tokens": 0.0,
+                    "objective": 0.0,
+                }
             _barrier()
         elif _dist_enabled():
             test_metrics = _evaluate_correctness(
@@ -1190,6 +1342,9 @@ def main() -> None:
                 max_new_tokens=eval_max_new_tokens,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                 strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                reward_t=reward_t,
+                lambda_correctness=reward_lambda_correctness,
+                lambda_length=reward_lambda_length,
             )
         elif len(eval_devices) >= 1:
             if is_main:
@@ -1204,10 +1359,20 @@ def main() -> None:
                     max_new_tokens=eval_max_new_tokens,
                     force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                     strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                    reward_t=reward_t,
+                    lambda_correctness=reward_lambda_correctness,
+                    lambda_length=reward_lambda_length,
                     torch_dtype=dtype,
                 )
             else:
-                test_metrics = {"correct": 0.0, "total": 0.0, "correctness": 0.0}
+                test_metrics = {
+                    "correct": 0.0,
+                    "total": 0.0,
+                    "correctness": 0.0,
+                    "mean_gen_length": 0.0,
+                    "total_gen_tokens": 0.0,
+                    "objective": 0.0,
+                }
         else:
             test_metrics = _evaluate_correctness_local(
                 model=model,
@@ -1217,6 +1382,9 @@ def main() -> None:
                 max_new_tokens=eval_max_new_tokens,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                 strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                reward_t=reward_t,
+                lambda_correctness=reward_lambda_correctness,
+                lambda_length=reward_lambda_length,
             )
 
         if is_main:
@@ -1225,8 +1393,10 @@ def main() -> None:
 
             out = {
                 "best_checkpoint": best_checkpoint,
-                "best_val_correctness": callback.best_correctness,
+                "best_val_objective": callback.best_objective,
                 "test_correctness": float(test_metrics["correctness"]),
+                "test_objective": float(test_metrics.get("objective", 0.0)),
+                "test_mean_gen_length": float(test_metrics.get("mean_gen_length", 0.0)),
                 "test_num_correct": int(test_metrics["correct"]),
                 "test_total": int(test_metrics["total"]),
             }
@@ -1242,6 +1412,9 @@ def main() -> None:
                     "grpo_generation_batch_size": generation_batch_size,
                     "grpo_max_completion_length": grpo_max_completion_length,
                     "eval_max_new_tokens": eval_max_new_tokens,
+                    "reward_t": reward_t,
+                    "reward_lambda_correctness": reward_lambda_correctness,
+                    "reward_lambda_length": reward_lambda_length,
                     "grpo_effective_batch": effective_batch,
                     "grpo_beta": GRPO_BETA,
                     "ddp_world_size": world_size,
@@ -1262,7 +1435,8 @@ def main() -> None:
                     "checkpoint_thresholds": checkpoint_thresholds,
                     "num_eval_checkpoints": num_eval_checkpoints,
                     "best_checkpoint": best_checkpoint,
-                    "best_val_correctness": callback.best_correctness,
+                    "best_val_objective": callback.best_objective,
+                    "test_objective": out["test_objective"],
                     "test_correctness": out["test_correctness"],
                 },
             )
@@ -1270,8 +1444,10 @@ def main() -> None:
             print("\n=== LoRA split (GRPO) training ===")
             print(f"Run dir: {run_dir}")
             print(f"Best checkpoint: {best_checkpoint}")
-            print(f"Best valid correctness: {callback.best_correctness:.4f}")
+            print(f"Best valid objective: {callback.best_objective:.4f}")
             print(
+                "Test objective: "
+                f"{out['test_objective']:.4f} | "
                 "Test correctness: "
                 f"{out['test_correctness']:.4f} ({out['test_num_correct']}/{out['test_total']})"
             )

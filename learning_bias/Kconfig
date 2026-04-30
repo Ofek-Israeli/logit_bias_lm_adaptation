@@ -303,6 +303,21 @@ config LORA_GRPO_MAX_COMPLETION_LENGTH
     help
       Upper bound on completion length generated during GRPO training steps.
 
+config LORA_GRPO_REWARD_T
+    int "Reward length normalization constant T"
+    default 256
+    help
+      Length penalty is computed as length / T in the train-lora objective.
+      Keep this positive.
+
+config LORA_GRPO_REWARD_LAMBDA_CORRECTNESS
+    string "Reward lambda for correctness term"
+    default "1.0"
+
+config LORA_GRPO_REWARD_LAMBDA_LENGTH
+    string "Reward lambda for length term"
+    default "1.0"
+
 config LORA_EVAL_MAX_NEW_TOKENS
     int "Max generated tokens for valid/test evaluation"
     default 256
