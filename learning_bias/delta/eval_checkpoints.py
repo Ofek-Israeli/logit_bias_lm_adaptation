@@ -25,7 +25,6 @@ import pandas as pd
 import torch
 from tqdm import tqdm
 from transformers import (
-    AutoModelForCausalLM,
     AutoTokenizer,
     GenerationConfig,
     LogitsProcessorList,
@@ -42,12 +41,14 @@ from config_loader import (
     get_str,
     load_config,
     require_split_yaml_path,
+    validate_runtime_config,
     write_split_yaml_snapshot,
     write_config_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from model_load_utils import load_causal_lm
 from reinforce_common import BiasLogitsProcessor, center_delta
 from reward import compute_correctness
 from val_evaluator import evaluate_validation
@@ -561,6 +562,7 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_config()
+    validate_runtime_config(cfg)
     run_dir = args.run_dir or os.environ.get("CP_EVAL_RUN_DIR", "") or get_str(cfg, "CP_EVAL_RUN_DIR", "")
     ckpt_root_cfg = get_str(cfg, "CP_EVAL_CHECKPOINT_ROOT", "delta/outputs")
     ckpt_root = _resolve_ckpt_root(run_dir, ckpt_root_cfg)
@@ -617,11 +619,12 @@ def main() -> None:
         json.dump(val_indices, f)
 
     log.info(f"Loading model: {model_name}")
-    model = AutoModelForCausalLM.from_pretrained(
+    model = load_causal_lm(
         model_name,
         trust_remote_code=trust_remote,
         torch_dtype=torch.float16,
         device_map=device,
+        tokenizer=tokenizer,
     )
     model.eval()
 

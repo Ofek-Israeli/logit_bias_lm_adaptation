@@ -142,6 +142,21 @@ def _parse_bool_from_cfg(cfg: dict[str, str], key: str, default: bool = False) -
     return str(raw).strip().lower() in {"y", "1", "true", "yes"}
 
 
+def _get_cfg_value(cfg: dict[str, str], key: str, default: Any = None) -> Any:
+    """Read config_used key, supporting both CONFIG_FOO and FOO forms."""
+    if key in cfg:
+        return cfg[key]
+    if key.startswith("CONFIG_"):
+        bare = key[len("CONFIG_") :]
+        if bare in cfg:
+            return cfg[bare]
+    else:
+        prefixed = f"CONFIG_{key}"
+        if prefixed in cfg:
+            return cfg[prefixed]
+    return default
+
+
 def _resolve_dtype(name: str) -> torch.dtype:
     if name == "float16":
         return torch.float16
@@ -402,6 +417,7 @@ def _worker_main(
     seed: int,
     batch_size: int,
     confirmatory_store_explanation_only: bool,
+    model_backend: str,
     result_queue,
 ) -> None:
     started = time.time()
@@ -415,6 +431,8 @@ def _worker_main(
             trust_remote_code=trust_remote_code,
             torch_dtype=_resolve_dtype(dtype_name),
             device_map=device,
+            backend=model_backend,
+            tokenizer=tokenizer,
         )
         model.eval()
         max_ctx = getattr(model.config, "max_position_embeddings", None)
@@ -548,7 +566,7 @@ def _resolve_run_configuration(args: argparse.Namespace) -> dict[str, Any]:
     _ = _read_json(dataset_info_path)
     cfg = _parse_cfg(config_used_path)
 
-    model_name = str(args.model_name or metadata.get("model_name") or cfg.get("CONFIG_MODEL_NAME_OR_PATH") or "")
+    model_name = str(args.model_name or metadata.get("model_name") or _get_cfg_value(cfg, "CONFIG_MODEL_NAME_OR_PATH", "") or "")
     if not model_name:
         raise ValueError("Could not resolve model_name from args/metadata/config_used.cfg")
 
@@ -559,7 +577,7 @@ def _resolve_run_configuration(args: argparse.Namespace) -> dict[str, Any]:
         if isinstance(md_devices, list) and md_devices:
             devices = [str(d).strip() for d in md_devices if str(d).strip()]
         else:
-            cfg_device = str(cfg.get("CONFIG_DEVICE", "cuda:0"))
+            cfg_device = str(_get_cfg_value(cfg, "CONFIG_DEVICE", "cuda:0"))
             devices = [d.strip() for d in cfg_device.split(",") if d.strip()]
     if not devices:
         raise ValueError("No devices resolved for extension run.")
@@ -580,17 +598,18 @@ def _resolve_run_configuration(args: argparse.Namespace) -> dict[str, Any]:
     if args.seed is not None:
         seed = int(args.seed)
     else:
-        seed = int(metadata.get("seed", cfg.get("CONFIG_DELTA_SEED", 42)))
+        seed = int(metadata.get("seed", _get_cfg_value(cfg, "CONFIG_DELTA_SEED", 42)))
 
     if args.temperature is not None:
         temperature = float(args.temperature)
     else:
-        temperature = float(metadata.get("temperature", cfg.get("CONFIG_TEMPERATURE", 1.0)))
+        temperature = float(metadata.get("temperature", _get_cfg_value(cfg, "CONFIG_TEMPERATURE", 1.0)))
 
     dtype_name = str(args.dtype or "float16")
     confirmatory_store_explanation_only = _parse_bool_from_cfg(
         cfg, "CONFIG_CONFIRMATORY_STORE_EXPLANATION_ONLY", False
     )
+    model_backend = str(_get_cfg_value(cfg, "CONFIG_MODEL_BACKEND", "transformers")).strip().lower() or "transformers"
 
     if args.output_run_dir:
         output_run_dir = Path(args.output_run_dir).expanduser().resolve()
@@ -613,6 +632,7 @@ def _resolve_run_configuration(args: argparse.Namespace) -> dict[str, Any]:
         "temperature": temperature,
         "dtype_name": dtype_name,
         "confirmatory_store_explanation_only": confirmatory_store_explanation_only,
+        "model_backend": model_backend,
         "output_run_dir": output_run_dir,
         "max_generated_tokens": int(args.max_generated_tokens),
         "max_rows": int(args.max_rows),
@@ -695,6 +715,7 @@ def main() -> None:
                     "confirmatory_store_explanation_only": bool(
                         resolved["confirmatory_store_explanation_only"]
                     ),
+                    "model_backend": str(resolved["model_backend"]),
                     "result_queue": result_queue,
                 },
             )

@@ -44,9 +44,11 @@ from config_loader import (  # noqa: E402
     get_designation,
     get_devices,
     get_int,
+    get_model_backend,
     get_str,
     load_config,
     require_split_yaml_path,
+    validate_runtime_config,
 )
 from model_load_utils import load_causal_lm  # noqa: E402
 from vocab_size_utils import infer_vocab_size_from_model  # noqa: E402
@@ -178,6 +180,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         if args.trust_remote_code is not None
         else get_str(cfg, 'TRUST_REMOTE_CODE', 'y') == 'y'
     )
+    model_backend = get_model_backend(cfg) if cfg else "transformers"
 
     cfg_devices_raw = get_str(cfg, 'CD_DEVICES', '').strip() if cfg else ''
     if args.devices:
@@ -219,6 +222,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         'dtype': _torch_dtype_from_name(dtype_name),
         'devices': devices,
         'trust_remote_code': bool(trust_remote_code),
+        'model_backend': str(model_backend),
     }
 
 
@@ -263,8 +267,11 @@ def _prepare_log_probs(
 
     input_ids = input_ids.to(device)
     attention_mask = attention_mask.to(device)
-    with torch.no_grad():
-        logits = model(input_ids=input_ids, attention_mask=attention_mask).logits
+    if hasattr(model, "forward_logits_batch"):
+        logits = model.forward_logits_batch(input_ids=input_ids, attention_mask=attention_mask)
+    else:
+        with torch.no_grad():
+            logits = model(input_ids=input_ids, attention_mask=attention_mask).logits
     logits = logits.float()
     log_probs = torch.log_softmax(logits, dim=-1)
     return log_probs, prompt_lens
@@ -331,6 +338,7 @@ def _worker_score_cd(
     sampled_positions: int,
     seed: int,
     dtype_name: str,
+    model_backend: str,
     expected_rows: int,
     progress_log_every: int,
     result_queue,
@@ -346,6 +354,8 @@ def _worker_score_cd(
             trust_remote_code=trust_remote_code,
             torch_dtype=torch_dtype,
             device_map=device,
+            backend=model_backend,
+            tokenizer=tokenizer,
         )
         model.eval()
 
@@ -483,6 +493,7 @@ def _run_score_cd(
                 'sampled_positions': int(resolved['num_sampled_positions']),
                 'seed': int(resolved['seed']),
                 'dtype_name': str(resolved['dtype_name']),
+                'model_backend': str(resolved['model_backend']),
                 'expected_rows': int(per_worker_rows[i]),
                 'progress_log_every': int(resolved['progress_log_every']),
                 'result_queue': result_queue,
@@ -553,6 +564,8 @@ def main() -> None:
         cfg = load_config()
     except FileNotFoundError:
         cfg = {}
+    if cfg:
+        validate_runtime_config(cfg)
 
     resolved = _resolve_run_args(args, cfg)
     input_jsonl = Path(resolved['input_jsonl'])

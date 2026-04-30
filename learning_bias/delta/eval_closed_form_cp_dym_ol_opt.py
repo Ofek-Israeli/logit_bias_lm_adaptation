@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from checkpoint_utils import discover_checkpoints, save_metadata
 from config_loader import (
@@ -20,11 +20,13 @@ from config_loader import (
     load_config,
     require_designation,
     require_split_yaml_path,
+    validate_runtime_config,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from eval_checkpoints import _run_logz_only_eval
+from model_load_utils import load_causal_lm
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -46,6 +48,7 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_config()
+    validate_runtime_config(cfg)
     require_designation(cfg, "eval-closed-form-cp-dym-ol-opt")
 
     ckpt_dir_raw = args.checkpoint_dir or get_str(cfg, "EVAL_CF_DYM_CHECKPOINT_DIR", "")
@@ -147,11 +150,12 @@ def main() -> None:
         pool = GPUWorkerPool(devices, model_name, trust_remote)
     else:
         log.info("Loading single-process model on device=%s", device)
-        model = AutoModelForCausalLM.from_pretrained(
+        model = load_causal_lm(
             model_name,
             trust_remote_code=trust_remote,
             torch_dtype=torch.float16,
             device_map=device,
+            tokenizer=tokenizer,
         )
         model.eval()
 

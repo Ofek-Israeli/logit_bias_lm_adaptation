@@ -32,8 +32,9 @@ def _worker_fn(
     """Worker loop: load model on *device*, then process tasks until shutdown."""
     import torch.nn.functional as F
 
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoTokenizer
 
+    from model_load_utils import load_causal_lm
     from minerva_prompt import build_prompt, get_stop_strings_for_prompt
     from reinforce_common import BiasLogitsProcessor, sample_trajectories
     from val_evaluator import evaluate_validation
@@ -44,9 +45,12 @@ def _worker_fn(
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote_code)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
-    model = AutoModelForCausalLM.from_pretrained(
-        model_name, trust_remote_code=trust_remote_code,
-        torch_dtype=torch.float16, device_map=device,
+    model = load_causal_lm(
+        model_name,
+        trust_remote_code=trust_remote_code,
+        torch_dtype=torch.float16,
+        device_map=device,
+        tokenizer=tokenizer,
     )
     if adapter_path:
         from peft import PeftModel

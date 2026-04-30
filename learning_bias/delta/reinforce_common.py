@@ -31,6 +31,13 @@ class BiasLogitsProcessor(LogitsProcessor):
         return scores + bias
 
 
+def _forward_logits(model, *, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> torch.Tensor:
+    if hasattr(model, "forward_logits_batch"):
+        return model.forward_logits_batch(input_ids=input_ids, attention_mask=attention_mask)
+    with torch.no_grad():
+        return model(input_ids=input_ids, attention_mask=attention_mask).logits
+
+
 @dataclass
 class TrajectoryResult:
     token_ids: torch.Tensor      # [T]
@@ -122,9 +129,8 @@ def sample_trajectories(
             continue
 
         score_input = all_outputs[i : i + 1, : prompt_len + num_tokens]
-        with torch.no_grad():
-            score_output = model(score_input)
-        all_logits = score_output.logits[0]  # [seq_len, full_vocab]
+        attn_mask = torch.ones_like(score_input)
+        all_logits = _forward_logits(model, input_ids=score_input, attention_mask=attn_mask)[0]
 
         if padded_bias is None:
             full_logit_dim = all_logits.shape[-1]

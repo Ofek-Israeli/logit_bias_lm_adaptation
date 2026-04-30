@@ -22,7 +22,6 @@ from datasets import Dataset
 from peft import LoraConfig, TaskType, get_peft_model
 from torch import distributed as dist
 from transformers import (
-    AutoModelForCausalLM,
     AutoTokenizer,
     TrainerCallback,
 )
@@ -46,6 +45,7 @@ from config_loader import (
 from dataset_subset import load_problems_from_yaml, parse_split_yaml
 from eval_closed_form_cp import run_eval_closed_form_cp
 from hendrycks_stop import build_hendrycks_generate_kwargs
+from model_load_utils import load_causal_lm
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from reward import compute_correctness
 
@@ -156,15 +156,14 @@ def _load_model_cached_first(
     torch_dtype,
     device_map=None,
 ):
-    kwargs = {
-        "trust_remote_code": trust_remote,
-        "torch_dtype": torch_dtype,
-    }
+    kwargs = {}
     if device_map is not None:
         kwargs["device_map"] = device_map
     try:
-        model = AutoModelForCausalLM.from_pretrained(
+        model = load_causal_lm(
             model_name,
+            trust_remote_code=trust_remote,
+            torch_dtype=torch_dtype,
             local_files_only=True,
             **kwargs,
         )
@@ -172,7 +171,12 @@ def _load_model_cached_first(
         return model
     except Exception:
         log.info("Model not fully cached for %s; falling back to HF Hub.", model_name)
-        return AutoModelForCausalLM.from_pretrained(model_name, **kwargs)
+        return load_causal_lm(
+            model_name,
+            trust_remote_code=trust_remote,
+            torch_dtype=torch_dtype,
+            **kwargs,
+        )
 
 
 def _normalize_available_cuda_devices(configured_devices: list[str]) -> list[str]:

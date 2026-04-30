@@ -24,7 +24,7 @@ import torch
 import torch.multiprocessing as mp
 from sklearn.cluster import KMeans
 from tqdm import tqdm
-from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig
+from transformers import AutoTokenizer, GenerationConfig
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
@@ -41,6 +41,7 @@ from config_loader import (
 )
 from dataset_subset import load_problems_from_yaml
 from hendrycks_stop import build_hendrycks_generate_kwargs
+from model_load_utils import load_causal_lm
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -105,9 +106,10 @@ def _generate_worker(
 ) -> None:
     """Worker that loads the model on an assigned device and generates answers for its shard."""
     tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
-    model = AutoModelForCausalLM.from_pretrained(
+    model = load_causal_lm(
         model_name, trust_remote_code=trust_remote,
         torch_dtype=torch.float16, device_map=device,
+        tokenizer=tokenizer,
     )
     model.eval()
     answers = _generate_answers(model, tokenizer, problems_shard, max_gen_tokens,
@@ -275,9 +277,10 @@ def main() -> None:
         )
     else:
         log.info(f"Loading LLM: {model_name}")
-        model = AutoModelForCausalLM.from_pretrained(
+        model = load_causal_lm(
             model_name, trust_remote_code=trust_remote,
             torch_dtype=torch.float16, device_map=device,
+            tokenizer=tokenizer,
         )
         model.eval()
         answers = _generate_answers(model, tokenizer, problems, max_gen_tokens,

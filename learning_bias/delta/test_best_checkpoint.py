@@ -17,7 +17,7 @@ from pathlib import Path
 
 import jsonlines
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig, LogitsProcessorList
+from transformers import AutoTokenizer, GenerationConfig, LogitsProcessorList
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
@@ -30,12 +30,14 @@ from config_loader import (
     load_config,
     require_designation,
     require_split_yaml_path,
+    validate_runtime_config,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from model_load_utils import load_causal_lm
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
 from verify_vllm_delta_processor import verify_processor
@@ -74,6 +76,7 @@ def resolve_checkpoint(cfg: dict) -> Path:
 
 def main() -> None:
     cfg = load_config()
+    validate_runtime_config(cfg)
     require_designation(cfg, "test")
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
@@ -134,9 +137,10 @@ def main() -> None:
     with open(out_dir / "checkpoint_used.txt", "w") as f:
         f.write(str(cp_path))
 
-    model = AutoModelForCausalLM.from_pretrained(
+    model = load_causal_lm(
         model_name, trust_remote_code=trust_remote,
         torch_dtype=torch.float16, device_map=device,
+        tokenizer=tokenizer,
     )
     model.eval()
 

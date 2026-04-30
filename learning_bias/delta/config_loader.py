@@ -200,6 +200,30 @@ def get_str(cfg: dict[str, str], key: str, default: str = "") -> str:
     return cfg.get(key, default)
 
 
+def get_model_backend(cfg: dict[str, str]) -> str:
+    backend = get_str(cfg, "MODEL_BACKEND", "transformers").strip().lower()
+    alias_map = {
+        "transformers": "transformers",
+        "hf": "transformers",
+        "huggingface": "transformers",
+        "vllm": "vllm",
+        "vllm_server": "vllm",
+    }
+    if backend in alias_map:
+        return alias_map[backend]
+    return "transformers"
+
+
+def validate_runtime_config(cfg: dict[str, str]) -> None:
+    backend = get_model_backend(cfg)
+    if backend == "vllm":
+        base_url = get_str(cfg, "VLLM_BASE_URL", "").strip()
+        if not base_url:
+            raise ValueError(
+                "MODEL_BACKEND='vllm' requires VLLM_BASE_URL in config (or LB_VLLM_BASE_URL env var)."
+            )
+
+
 def get_int_list(cfg: dict[str, str], key: str) -> list[int]:
     """Parse comma-separated integer list from config.
 

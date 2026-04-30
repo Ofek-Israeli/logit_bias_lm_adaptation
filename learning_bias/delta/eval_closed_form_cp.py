@@ -17,7 +17,7 @@ import jsonlines
 import numpy as np
 import pandas as pd
 import torch
-from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoConfig, AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
@@ -33,10 +33,12 @@ from config_loader import (
     load_config,
     require_designation,
     require_split_yaml_path,
+    validate_runtime_config,
     write_config_snapshot,
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
+from model_load_utils import load_causal_lm
 from reinforce_common import center_delta
 from val_evaluator import evaluate_validation
 
@@ -133,11 +135,13 @@ def _evaluate_lora_adapter_validation(
     from peft import PeftModel
 
     torch_dtype = torch.float16 if str(device).startswith("cuda:") else torch.float32
-    model = AutoModelForCausalLM.from_pretrained(
+    model = load_causal_lm(
         model_name,
         trust_remote_code=trust_remote,
         torch_dtype=torch_dtype,
         device_map=device,
+        backend="transformers",
+        tokenizer=tokenizer,
     )
     model = PeftModel.from_pretrained(model, str(adapter_path), is_trainable=False)
     model.eval()
@@ -588,6 +592,7 @@ def run_eval_closed_form_cp(
         cfg = load_config()
     else:
         cfg = dict(cfg)
+    validate_runtime_config(cfg)
     if config_overrides:
         for key, value in config_overrides.items():
             cfg[str(key)] = _normalize_config_override_value(value)
@@ -820,11 +825,12 @@ def run_eval_closed_form_cp(
         pool = GPUWorkerPool(devices, model_name, trust_remote)
     else:
         log.info("Loading single-process model on device=%s", device)
-        model = AutoModelForCausalLM.from_pretrained(
+        model = load_causal_lm(
             model_name,
             trust_remote_code=trust_remote,
             torch_dtype=torch.float16,
             device_map=device,
+            tokenizer=tokenizer,
         )
         model.eval()
         log.info("Model ready in single-process mode")

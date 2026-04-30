@@ -33,6 +33,7 @@ from transformers import AutoTokenizer, GenerationConfig
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import (
     get_build_logz_use_worker_pool,
+    get_model_backend,
     get_designation,
     get_bool,
     get_delta_logz_pipeline_mode,
@@ -45,6 +46,7 @@ from config_loader import (
     require_split_yaml_path,
     write_config_snapshot,
     write_split_yaml_snapshot,
+    validate_runtime_config,
 )
 from dataset_artifacts import (
     CounterfactualExample,
@@ -415,6 +417,7 @@ def _worker_materialize_loop(
     model_name: str,
     trust_remote: bool,
     kwargs: dict,
+    model_backend: str,
 ) -> None:
     """Worker process loop for distributed row materialization.
 
@@ -432,6 +435,8 @@ def _worker_materialize_loop(
             trust_remote_code=trust_remote,
             torch_dtype=torch.float16,
             device_map=device,
+            backend=model_backend,
+            tokenizer=tokenizer,
         )
         model.eval()
         while True:
@@ -511,6 +516,7 @@ def main() -> None:
     - write dataset metadata + config/split snapshots.
     """
     cfg = load_config()
+    validate_runtime_config(cfg)
     designation = get_designation(cfg)
     if designation not in {"build_counterfactual_dataset", "build-logz-dataset", "learn-deltas"}:
         raise ValueError(
@@ -521,6 +527,7 @@ def main() -> None:
         )
 
     model_name = get_str(cfg, "MODEL_NAME_OR_PATH")
+    model_backend = get_model_backend(cfg)
     trust_remote = get_bool(cfg, "TRUST_REMOTE_CODE", True)
     devices = get_devices(cfg)
     device = devices[0] if devices else "cuda:0"
@@ -619,6 +626,8 @@ def main() -> None:
                 trust_remote_code=trust_remote,
                 torch_dtype=torch.float16,
                 device_map=device,
+                backend=model_backend,
+                tokenizer=tokenizer,
             )
             model.eval()
             for i, prob in enumerate(problems):
@@ -659,6 +668,7 @@ def main() -> None:
                         "model_name": model_name,
                         "trust_remote": trust_remote,
                         "kwargs": mat_kwargs,
+                        "model_backend": model_backend,
                     },
                 )
                 p.start()
