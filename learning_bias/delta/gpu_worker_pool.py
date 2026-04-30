@@ -25,6 +25,7 @@ def _worker_fn(
     device: str,
     model_name: str,
     trust_remote_code: bool,
+    adapter_path: str,
     task_queue: mp.Queue,
     result_queue: mp.Queue,
 ) -> None:
@@ -51,6 +52,10 @@ def _worker_fn(
         device_map=device,
         tokenizer=tokenizer,
     )
+    if adapter_path:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, adapter_path, is_trainable=False)
     model.eval()
     vocab_size = tokenizer.vocab_size
     log_w.info(f"Model ready on {device}")
@@ -150,6 +155,7 @@ class GPUWorkerPool:
         devices: list[str],
         model_name: str,
         trust_remote_code: bool = True,
+        adapter_path: str = "",
     ):
         self.devices = devices
         self.num_workers = len(devices)
@@ -165,7 +171,7 @@ class GPUWorkerPool:
             rq: mp.Queue = mp.Queue()
             p = mp.Process(
                 target=_worker_fn,
-                args=(device, model_name, trust_remote_code, tq, rq),
+                args=(device, model_name, trust_remote_code, adapter_path, tq, rq),
                 daemon=True,
             )
             p.start()

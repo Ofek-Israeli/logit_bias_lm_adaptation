@@ -334,6 +334,26 @@ paths and unsupported generation options transparently fall back to transformers
 For an example target config, see:
 `learning_bias/configs/targets/ministral3_3b_build_confirmatory_dataset.cfg`.
 
+## Mistral-7B Runtime (Transformers Primary)
+
+Recommended default for `mistralai/Mistral-7B-Instruct-v0.3` is:
+
+- `CONFIG_MODEL_BACKEND="transformers"`
+- `CONFIG_TRUST_REMOTE_CODE=n` (enable only if your local stack requires it)
+
+Suggested Hendrycks-MATH closed-form flow:
+
+1. Build confirmatory dataset:
+   `make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/mistral7b_build_confirmatory_dataset.cfg`
+2. Build row token mass:
+   `make calculate_row_token_mass_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/mistral7b_calculate_row_token_mass_from_confirmatory_dataset.cfg`
+3. Build row length vector:
+   `make calculate_row_length_vector_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/mistral7b_calculate_row_length_vector_from_confirmatory_dataset.cfg`
+4. Transform with tau (vector+matrix):
+   `make transform_vector_matrix_with_tau VECTOR_PT=... MATRIX_PT=... TAU=0.35 OUTPUT_PT=...`
+5. Evaluate closed-form checkpoint:
+   `make eval_closed_form_cp LB_CONFIG_FILE=configs/targets/mistral7b_eval_closed_form_cp.cfg`
+
 ## Reproducibility
 
 - Save `.config` snapshots with every run (automatic)

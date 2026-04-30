@@ -38,6 +38,15 @@ Runs `lm-eval` with `--limit 10` for a quick sanity check.
 make lm-eval-smoke
 ```
 
+Example with Mistral-7B-Instruct-v0.3 config:
+
+```bash
+make lm-eval-smoke LB_CONFIG_FILE=configs/targets/mistral7b_build_confirmatory_dataset.cfg
+```
+
+For instruct models, ensure chat-template handling is configured in Kconfig when
+the selected task expects chat-style formatting.
+
 ### `make lm-eval-run`
 Full evaluation run with all configured settings.
 

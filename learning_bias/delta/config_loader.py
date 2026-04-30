@@ -202,8 +202,15 @@ def get_str(cfg: dict[str, str], key: str, default: str = "") -> str:
 
 def get_model_backend(cfg: dict[str, str]) -> str:
     backend = get_str(cfg, "MODEL_BACKEND", "transformers").strip().lower()
-    if backend in {"transformers", "vllm"}:
-        return backend
+    alias_map = {
+        "transformers": "transformers",
+        "hf": "transformers",
+        "huggingface": "transformers",
+        "vllm": "vllm",
+        "vllm_server": "vllm",
+    }
+    if backend in alias_map:
+        return alias_map[backend]
     return "transformers"
 
 

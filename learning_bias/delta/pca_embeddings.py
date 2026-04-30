@@ -9,6 +9,8 @@ import numpy as np
 import torch
 from sklearn.decomposition import PCA
 
+from model_load_utils import load_causal_lm
+
 
 def l2_normalize_rows(x: np.ndarray, eps: float = 1e-12) -> np.ndarray:
     """L2-normalize rows of a 2D array."""
@@ -27,10 +29,8 @@ def extract_embeddings(
 
     Returns shape [vocab_size, embedding_dim] as float32 numpy.
     """
-    from transformers import AutoModelForCausalLM
-
     device_map = model_device_map if model_device_map else device
-    model = AutoModelForCausalLM.from_pretrained(
+    model = load_causal_lm(
         model_name,
         trust_remote_code=trust_remote_code,
         torch_dtype=torch.float32,
