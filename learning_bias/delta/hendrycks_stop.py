@@ -68,6 +68,23 @@ def build_hendrycks_generate_kwargs(
     stop_strings: list[str],
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
+    benchmark = str((problem or {}).get("benchmark", "")).lower()
+    if benchmark == "hendrycks_math":
+        # Do not pass generic "Problem:" stop strings to generate() for
+        # Hendrycks simple prompts, because some models treat it as already
+        # satisfied from the prompt context and terminate immediately.
+        # For Hendrycks, we rely on post-hoc scoring truncation and an explicit
+        # final-answer stopping criterion in contract mode.
+        criteria = build_hendrycks_stopping_criteria(
+            tokenizer=tokenizer,
+            problem=problem,
+            input_ids=input_ids,
+            stop_strings=stop_strings,
+        )
+        if criteria is not None:
+            kwargs["stopping_criteria"] = criteria
+        return kwargs
+
     filtered_stop_strings = strip_hendrycks_sentinel_stop_strings(list(stop_strings))
     if filtered_stop_strings:
         kwargs["stop_strings"] = filtered_stop_strings

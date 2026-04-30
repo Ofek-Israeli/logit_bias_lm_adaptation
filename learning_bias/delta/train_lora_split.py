@@ -47,7 +47,7 @@ from dataset_subset import load_problems_from_yaml, parse_split_yaml
 from eval_closed_form_cp import run_eval_closed_form_cp
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
-from reward import compute_correctness, compute_reward
+from reward import compute_correctness
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -60,6 +60,24 @@ GRPO_BETA = 0.0
 # the default 30-minute process-group timeout while non-main ranks wait.
 DEFAULT_DDP_TIMEOUT_SECONDS = 4 * 60 * 60
 _TRAINER_CHECKPOINT_RE = re.compile(r"^checkpoint-(\d+)$")
+LORA_OBJECTIVE_MODE_CORRECTNESS_MINUS_LENGTH = "correctness - length/max_length"
+LORA_OBJECTIVE_MODE_CORR_T_OVER_LENGTH = "corr*T/length"
+SUPPORTED_LORA_OBJECTIVE_MODES = {
+    LORA_OBJECTIVE_MODE_CORRECTNESS_MINUS_LENGTH,
+    LORA_OBJECTIVE_MODE_CORR_T_OVER_LENGTH,
+}
+
+
+def _normalize_lora_objective_mode(raw_mode: str) -> str:
+    mode = str(raw_mode).strip()
+    if mode in SUPPORTED_LORA_OBJECTIVE_MODES:
+        return mode
+    if mode.lower().replace(" ", "") == "corr*t/length":
+        return LORA_OBJECTIVE_MODE_CORR_T_OVER_LENGTH
+    raise ValueError(
+        "Unknown LORA_GRPO_OBJECTIVE_MODE=%r. Supported: %s"
+        % (mode, sorted(SUPPORTED_LORA_OBJECTIVE_MODES))
+    )
 
 
 def _dist_enabled() -> bool:
@@ -91,6 +109,20 @@ def _shutdown_process_group(is_main: bool) -> None:
     except Exception as exc:
         if is_main:
             log.warning("destroy_process_group() failed: %s", exc)
+
+
+def _sync_best_checkpoint_state(best_checkpoint: str, best_objective: float) -> tuple[str, float]:
+    """Broadcast best-checkpoint state from rank 0 so all ranks branch identically."""
+    if not _dist_enabled():
+        return str(best_checkpoint), float(best_objective)
+    payload: list[Any] = [str(best_checkpoint), float(best_objective)]
+    dist.broadcast_object_list(payload, src=0)
+    synced_checkpoint = str(payload[0] or "")
+    try:
+        synced_objective = float(payload[1])
+    except (TypeError, ValueError):
+        synced_objective = float("-inf")
+    return synced_checkpoint, synced_objective
 
 
 def _set_all_seeds(seed: int) -> None:
@@ -294,8 +326,31 @@ def _objective_from_components(
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
+    objective_mode: str,
 ) -> float:
+    if objective_mode == LORA_OBJECTIVE_MODE_CORR_T_OVER_LENGTH:
+        if int(num_tokens) <= 0:
+            return 0.0
+        return float(correctness) * (float(reward_t) / float(num_tokens))
     return (lambda_correctness * float(correctness)) - (lambda_length * (float(num_tokens) / float(reward_t)))
+
+
+def _objective_from_eval_summary(
+    *,
+    correctness: float,
+    mean_gen_length: float,
+    reward_t: int,
+    lambda_correctness: float,
+    lambda_length: float,
+    objective_mode: str,
+) -> float:
+    if objective_mode == LORA_OBJECTIVE_MODE_CORR_T_OVER_LENGTH:
+        if float(mean_gen_length) <= 0.0:
+            return 0.0
+        return float(correctness) * (float(reward_t) / float(mean_gen_length))
+    return (lambda_correctness * float(correctness)) - (
+        lambda_length * (float(mean_gen_length) / float(reward_t))
+    )
 
 
 def _make_grpo_objective_reward(
@@ -303,8 +358,9 @@ def _make_grpo_objective_reward(
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
+    objective_mode: str,
 ):
-    """Reward callable for GRPOTrainer objective with length regularization."""
+    """Reward callable for GRPOTrainer objective modes."""
     if reward_t <= 0:
         raise ValueError(f"LORA_GRPO_REWARD_T must be > 0, got {reward_t}")
 
@@ -321,19 +377,20 @@ def _make_grpo_objective_reward(
         for comp, comp_ids, sol, pj in zip(completions, completion_ids, solution, problem_json, strict=True):
             problem = json.loads(pj)
             num_tokens = len(comp_ids)
+            correctness = compute_correctness(
+                comp,
+                sol,
+                problem=problem,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            )
             out.append(
-                float(
-                    compute_reward(
-                        comp,
-                        sol,
-                        mode="correctness - length/max_length",
-                        max_length=reward_t,
-                        num_tokens=num_tokens,
-                        lambda_correctness=lambda_correctness,
-                        lambda_length=lambda_length,
-                        problem=problem,
-                        strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
-                    )
+                _objective_from_components(
+                    correctness=float(correctness),
+                    num_tokens=num_tokens,
+                    reward_t=reward_t,
+                    lambda_correctness=lambda_correctness,
+                    lambda_length=lambda_length,
+                    objective_mode=objective_mode,
                 )
             )
         return out
@@ -352,6 +409,7 @@ def _evaluate_correctness(
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
+    objective_mode: str,
 ) -> dict[str, float]:
     rank, world = _get_rank_world()
     shard = problems[rank::max(world, 1)]
@@ -419,6 +477,7 @@ def _evaluate_correctness(
                 reward_t=reward_t,
                 lambda_correctness=lambda_correctness,
                 lambda_length=lambda_length,
+                objective_mode=objective_mode,
             )
             local_correct += int(c)
             local_total += 1
@@ -459,6 +518,7 @@ def _evaluate_correctness_local(
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
+    objective_mode: str,
 ) -> dict[str, float]:
     """Evaluate correctness on a local problem shard (no distributed collectives)."""
     device = next(model.parameters()).device
@@ -525,6 +585,7 @@ def _evaluate_correctness_local(
                 reward_t=reward_t,
                 lambda_correctness=lambda_correctness,
                 lambda_length=lambda_length,
+                objective_mode=objective_mode,
             )
             local_correct += int(c)
             local_total += 1
@@ -555,6 +616,7 @@ def _lora_eval_worker(
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
+    objective_mode: str,
     dtype_name: str,
     result_queue: mp.Queue,
 ) -> None:
@@ -593,6 +655,7 @@ def _lora_eval_worker(
             reward_t=reward_t,
             lambda_correctness=lambda_correctness,
             lambda_length=lambda_length,
+            objective_mode=objective_mode,
         )
         result_queue.put({"status": "ok", "metrics": metrics})
     except Exception as exc:  # pragma: no cover - surfaced to parent process
@@ -612,6 +675,7 @@ def _evaluate_correctness_all_gpus(
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
+    objective_mode: str,
     torch_dtype,
 ) -> dict[str, float]:
     """Evaluate adapter checkpoint by sharding examples across all configured GPUs."""
@@ -648,6 +712,7 @@ def _evaluate_correctness_all_gpus(
                 reward_t,
                 lambda_correctness,
                 lambda_length,
+                objective_mode,
                 dtype_name,
                 queue,
             ),
@@ -784,6 +849,9 @@ def main() -> None:
     reward_t = get_int(cfg, "LORA_GRPO_REWARD_T", grpo_max_completion_length)
     reward_lambda_correctness = get_float(cfg, "LORA_GRPO_REWARD_LAMBDA_CORRECTNESS", 1.0)
     reward_lambda_length = get_float(cfg, "LORA_GRPO_REWARD_LAMBDA_LENGTH", 1.0)
+    objective_mode = _normalize_lora_objective_mode(
+        get_str(cfg, "LORA_GRPO_OBJECTIVE_MODE", LORA_OBJECTIVE_MODE_CORRECTNESS_MINUS_LENGTH)
+    )
     train_bs = get_int(cfg, "LORA_PER_DEVICE_TRAIN_BATCH_SIZE", 1)
     eval_bs = get_int(cfg, "LORA_PER_DEVICE_EVAL_BATCH_SIZE", 4)
     grad_accum = get_int(cfg, "LORA_GRADIENT_ACCUMULATION_STEPS", 1)
@@ -1085,8 +1153,14 @@ def main() -> None:
                     "mean_gen_length": mean_gen_length,
                     "total_gen_tokens": float(mean_gen_length * total),
                     "objective": (
-                        reward_lambda_correctness * float(summary.get("val_correctness", 0.0))
-                        - reward_lambda_length * (mean_gen_length / float(reward_t))
+                        _objective_from_eval_summary(
+                            correctness=float(summary.get("val_correctness", 0.0)),
+                            mean_gen_length=mean_gen_length,
+                            reward_t=reward_t,
+                            lambda_correctness=reward_lambda_correctness,
+                            lambda_length=reward_lambda_length,
+                            objective_mode=objective_mode,
+                        )
                     ),
                 }
             else:
@@ -1111,6 +1185,7 @@ def main() -> None:
                 reward_t=reward_t,
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
+                objective_mode=objective_mode,
             )
         elif len(eval_devices) >= 1:
             if is_main:
@@ -1132,6 +1207,7 @@ def main() -> None:
                     reward_t=reward_t,
                     lambda_correctness=reward_lambda_correctness,
                     lambda_length=reward_lambda_length,
+                    objective_mode=objective_mode,
                     torch_dtype=dtype,
                 )
             else:
@@ -1155,6 +1231,7 @@ def main() -> None:
                 reward_t=reward_t,
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
+                objective_mode=objective_mode,
             )
         model.train()
         result = {
@@ -1183,6 +1260,7 @@ def main() -> None:
         reward_t=reward_t,
         lambda_correctness=reward_lambda_correctness,
         lambda_length=reward_lambda_length,
+        objective_mode=objective_mode,
     )
     trainer_kwargs = {
         "model": model,
@@ -1214,7 +1292,7 @@ def main() -> None:
             "GRPO effective_batch=%d num_generations=%d generation_batch_size=%d "
             "estimated_total_update_steps=%d trainer_total_steps=%d checkpoint_thresholds=%s "
             "grpo_max_completion_length=%d eval_max_new_tokens=%d reward_t=%d "
-            "lambda_correctness=%.4f lambda_length=%.4f",
+            "lambda_correctness=%.4f lambda_length=%.4f objective_mode=%s",
             effective_batch,
             num_generations,
             generation_batch_size,
@@ -1226,6 +1304,7 @@ def main() -> None:
             reward_t,
             reward_lambda_correctness,
             reward_lambda_length,
+            objective_mode,
         )
 
     callback = _CheckpointEvalCallback(
@@ -1261,6 +1340,13 @@ def main() -> None:
                 is_world_process_zero=is_main,
             )
 
+        # Synchronize callback state before rank-dependent branching so all DDP
+        # ranks take identical control flow and do not deadlock at barriers.
+        callback.best_checkpoint, callback.best_objective = _sync_best_checkpoint_state(
+            callback.best_checkpoint,
+            callback.best_objective,
+        )
+
         # Ensure at least one checkpoint-like eval record exists.
         if not callback.best_checkpoint:
             if final_metrics is None:
@@ -1277,6 +1363,10 @@ def main() -> None:
             callback.best_checkpoint = final_ckpt
             callback.best_objective = float(final_metrics["val_objective"])
 
+        callback.best_checkpoint, callback.best_objective = _sync_best_checkpoint_state(
+            callback.best_checkpoint,
+            callback.best_objective,
+        )
         best_checkpoint = callback.best_checkpoint
         _barrier()
 
@@ -1319,8 +1409,14 @@ def main() -> None:
                     "mean_gen_length": mean_gen_length,
                     "total_gen_tokens": float(mean_gen_length * total),
                     "objective": (
-                        reward_lambda_correctness * float(summary.get("val_correctness", 0.0))
-                        - reward_lambda_length * (mean_gen_length / float(reward_t))
+                        _objective_from_eval_summary(
+                            correctness=float(summary.get("val_correctness", 0.0)),
+                            mean_gen_length=mean_gen_length,
+                            reward_t=reward_t,
+                            lambda_correctness=reward_lambda_correctness,
+                            lambda_length=reward_lambda_length,
+                            objective_mode=objective_mode,
+                        )
                     ),
                 }
             else:
@@ -1345,6 +1441,7 @@ def main() -> None:
                 reward_t=reward_t,
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
+                objective_mode=objective_mode,
             )
         elif len(eval_devices) >= 1:
             if is_main:
@@ -1362,6 +1459,7 @@ def main() -> None:
                     reward_t=reward_t,
                     lambda_correctness=reward_lambda_correctness,
                     lambda_length=reward_lambda_length,
+                    objective_mode=objective_mode,
                     torch_dtype=dtype,
                 )
             else:
@@ -1385,6 +1483,7 @@ def main() -> None:
                 reward_t=reward_t,
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
+                objective_mode=objective_mode,
             )
 
         if is_main:
@@ -1415,6 +1514,7 @@ def main() -> None:
                     "reward_t": reward_t,
                     "reward_lambda_correctness": reward_lambda_correctness,
                     "reward_lambda_length": reward_lambda_length,
+                    "grpo_objective_mode": objective_mode,
                     "grpo_effective_batch": effective_batch,
                     "grpo_beta": GRPO_BETA,
                     "ddp_world_size": world_size,
