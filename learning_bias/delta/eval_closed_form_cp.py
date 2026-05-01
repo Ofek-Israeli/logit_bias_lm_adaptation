@@ -78,7 +78,7 @@ def _is_lora_adapter_checkpoint(path: Path) -> bool:
 
 def _evaluate_lora_adapter_validation(
     *,
-    adapter_path: Path,
+    adapter_path: Path | None,
     model_name: str,
     devices: list[str],
     trust_remote: bool,
@@ -89,9 +89,11 @@ def _evaluate_lora_adapter_validation(
     lambda_l: float,
     eval_cf_batch_size: int,
     eval_cf_worker_chunk_size: int,
+    collect_predictions: bool,
     progress_log_every_batches: int,
     force_mc_explanation_then_answer: bool,
     strict_mc_final_answer_parsing: bool,
+    progress_label: str,
 ) -> dict[str, Any]:
     device = devices[0] if devices else ("cuda:0" if torch.cuda.is_available() else "cpu")
     if str(device).startswith("cuda:") and not torch.cuda.is_available():
@@ -109,7 +111,7 @@ def _evaluate_lora_adapter_validation(
             devices,
             model_name,
             trust_remote,
-            adapter_path=str(adapter_path),
+            adapter_path=str(adapter_path) if adapter_path is not None else "",
         )
         bias = torch.zeros(int(tokenizer.vocab_size), dtype=torch.float32)
         try:
@@ -122,8 +124,8 @@ def _evaluate_lora_adapter_validation(
                 lambda_correctness=lambda_c,
                 lambda_length=lambda_l,
                 batch_size=eval_cf_batch_size,
-                collect_predictions=False,
-                progress_label="lora_adapter_eval",
+                collect_predictions=collect_predictions,
+                progress_label=progress_label,
                 progress_log_every_batches=progress_log_every_batches,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                 strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
@@ -131,8 +133,6 @@ def _evaluate_lora_adapter_validation(
             )
         finally:
             pool.shutdown()
-
-    from peft import PeftModel
 
     torch_dtype = torch.float16 if str(device).startswith("cuda:") else torch.float32
     model = load_causal_lm(
@@ -143,7 +143,10 @@ def _evaluate_lora_adapter_validation(
         backend="transformers",
         tokenizer=tokenizer,
     )
-    model = PeftModel.from_pretrained(model, str(adapter_path), is_trainable=False)
+    if adapter_path is not None:
+        from peft import PeftModel
+
+        model = PeftModel.from_pretrained(model, str(adapter_path), is_trainable=False)
     model.eval()
     vocab_size = int(model.get_input_embeddings().weight.shape[0])
     bias = torch.zeros(vocab_size, dtype=torch.float32)
@@ -159,8 +162,8 @@ def _evaluate_lora_adapter_validation(
             lambda_correctness=lambda_c,
             lambda_length=lambda_l,
             batch_size=eval_cf_batch_size,
-            collect_predictions=False,
-            progress_label="lora_adapter_eval",
+            collect_predictions=collect_predictions,
+            progress_label=progress_label,
             progress_log_every_batches=progress_log_every_batches,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
             strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
@@ -688,6 +691,51 @@ def run_eval_closed_form_cp(
         out_dir.mkdir(parents=True, exist_ok=True)
         write_config_snapshot(out_dir)
         write_split_yaml_snapshot(out_dir, split_yaml)
+        save_generated_answers = get_bool(cfg, "EVAL_CF_SAVE_GENERATED_ANSWERS", False)
+        answers_dir = out_dir / get_str(cfg, "EVAL_CF_ANSWERS_DIR", "predictions")
+        if save_generated_answers:
+            answers_dir.mkdir(parents=True, exist_ok=True)
+            log.info("Generated answers will be saved under: %s", answers_dir)
+        baseline_row: dict[str, Any] | None = None
+        if eval_checkpoint_zero:
+            log.info("Evaluating checkpoint-0 baseline using base model (no LoRA adapter)")
+            baseline_metrics = _evaluate_lora_adapter_validation(
+                adapter_path=None,
+                model_name=model_name,
+                devices=devices,
+                trust_remote=trust_remote,
+                problems=problems,
+                max_length=max_length,
+                reward_mode=reward_mode,
+                lambda_c=lambda_c,
+                lambda_l=lambda_l,
+                eval_cf_batch_size=eval_cf_batch_size,
+                eval_cf_worker_chunk_size=eval_cf_worker_chunk_size,
+                collect_predictions=save_generated_answers,
+                progress_log_every_batches=progress_every,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+                progress_label="baseline/checkpoint_0",
+            )
+            baseline_row = {
+                "checkpoint": 0,
+                "step": 0,
+                "cumulative_reward_evals": 0,
+                "tag": "checkpoint_0_baseline",
+                "val_correctness": float(baseline_metrics["val_correctness"]),
+                "val_mean_reward": float(baseline_metrics["val_mean_reward"]),
+                "val_mean_gen_length": float(baseline_metrics["val_mean_gen_length"]),
+                "val_num_correct": int(baseline_metrics["val_num_correct"]),
+                "val_total": int(baseline_metrics["val_total"]),
+                "eval_backend": "base_model",
+            }
+            if save_generated_answers and "predictions" in baseline_metrics:
+                safe_label = _label_to_filename("baseline/checkpoint_0")
+                preds_path = answers_dir / f"val_predictions_0001_{safe_label}.jsonl"
+                _write_predictions(baseline_metrics.pop("predictions"), preds_path)
+                baseline_row["val_predictions_path"] = str(preds_path)
+        else:
+            log.info("Skipping checkpoint-0 baseline evaluation (EVAL_CF_EVAL_CHECKPOINT_ZERO=n)")
         metrics = _evaluate_lora_adapter_validation(
             adapter_path=cp,
             model_name=model_name,
@@ -700,9 +748,11 @@ def run_eval_closed_form_cp(
             lambda_l=lambda_l,
             eval_cf_batch_size=eval_cf_batch_size,
             eval_cf_worker_chunk_size=eval_cf_worker_chunk_size,
+            collect_predictions=save_generated_answers,
             progress_log_every_batches=progress_every,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
             strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            progress_label="lora_adapter_eval",
         )
         entry: dict[str, Any] = {
             "checkpoint": str(cp),
@@ -715,9 +765,20 @@ def run_eval_closed_form_cp(
             "val_total": int(metrics["val_total"]),
             "eval_backend": "lora_adapter",
         }
+        if save_generated_answers and "predictions" in metrics:
+            safe_label = _label_to_filename("lora_adapter_eval")
+            seq = "0002" if baseline_row is not None else "0001"
+            preds_path = answers_dir / f"val_predictions_{seq}_{safe_label}.jsonl"
+            _write_predictions(metrics.pop("predictions"), preds_path)
+            entry["val_predictions_path"] = str(preds_path)
         with jsonlines.open(str(out_dir / "train_log.jsonl"), mode="w") as metrics_writer:
+            if baseline_row is not None:
+                metrics_writer.write(baseline_row)
             metrics_writer.write(entry)
-        df = pd.DataFrame([entry])
+        rows: list[dict[str, Any]] = [entry]
+        if baseline_row is not None:
+            rows.insert(0, baseline_row)
+        df = pd.DataFrame(rows)
         df.to_csv(out_dir / "summary.csv", index=False)
         df.to_json(out_dir / "summary.json", orient="records", indent=2)
         with open(out_dir / "best_checkpoint.txt", "w") as f:
@@ -733,6 +794,8 @@ def run_eval_closed_form_cp(
                 "devices": devices,
                 "max_length": int(max_length),
                 "reward_mode": reward_mode,
+                "eval_checkpoint_zero": eval_checkpoint_zero,
+                "save_generated_answers": save_generated_answers,
                 "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
                 "eval_backend": "lora_adapter",
                 "timestamp": timestamp,

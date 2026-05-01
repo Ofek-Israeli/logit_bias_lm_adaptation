@@ -360,6 +360,31 @@ config LORA_GRPO_REWARD_LAMBDA_LENGTH
     string "Reward lambda for length term"
     default "1.0"
 
+choice
+    prompt "GRPO objective mode (train-lora-split)"
+    default LORA_GRPO_OBJECTIVE_CORRECTNESS_MINUS_LENGTH
+
+config LORA_GRPO_OBJECTIVE_CORRECTNESS_MINUS_LENGTH
+    bool "correctness - length/max_length"
+    help
+      Objective = lambda_correctness * correctness
+                 - lambda_length * (length / T)
+
+config LORA_GRPO_OBJECTIVE_CORR_T_OVER_LENGTH
+    bool "corr*T/length"
+    help
+      Objective = correctness * T / length
+      For zero-length generations, train-lora-split returns 0.
+
+endchoice
+
+config LORA_GRPO_OBJECTIVE_MODE
+    string
+    default "correctness - length/max_length" if LORA_GRPO_OBJECTIVE_CORRECTNESS_MINUS_LENGTH
+    default "corr*T/length" if LORA_GRPO_OBJECTIVE_CORR_T_OVER_LENGTH
+    help
+      String consumed by train_lora_split.py to select objective behavior.
+
 config LORA_EVAL_MAX_NEW_TOKENS
     int "Max generated tokens for valid/test evaluation"
     default 256
