@@ -120,7 +120,8 @@ config MODEL_NAME_OR_PATH
     string "Model name or HuggingFace path"
     default "meta-llama/Meta-Llama-3.1-8B-Instruct"
     help
-      HuggingFace model identifier or local path.
+      Transformers backend: HuggingFace model identifier or local path.
+      openai_api backend: remote served model identifier (for example gpt-o4-mini).
 
 config DEVICE
     string "Device list"
@@ -156,19 +157,27 @@ config MODEL_BACKEND_VLLM
       Use an OpenAI-compatible vLLM endpoint for generation where supported.
       Forward-logits and unsupported generation features fall back to transformers.
 
+config MODEL_BACKEND_OPENAI_API
+    bool "OpenAI-compatible API only (no local model loading)"
+    help
+      API-only backend for remote OpenAI-compatible endpoints. In this mode,
+      MODEL_NAME_OR_PATH is treated as the remote served model identifier.
+      Targets that require local forward logits remain unsupported.
+
 endchoice
 
 config MODEL_BACKEND
     string "Model backend string"
     default "transformers" if MODEL_BACKEND_TRANSFORMERS
     default "vllm" if MODEL_BACKEND_VLLM
+    default "openai_api" if MODEL_BACKEND_OPENAI_API
 
 config VLLM_BASE_URL
-    string "vLLM base URL"
+    string "OpenAI-compatible base URL"
     default ""
     help
       OpenAI-compatible base URL, for example http://127.0.0.1:8000/v1.
-      Required when MODEL_BACKEND is set to vllm.
+      Required when MODEL_BACKEND is set to vllm or openai_api.
 
 config VLLM_API_KEY
     string "vLLM API key"
@@ -1725,6 +1734,44 @@ config CLUSTER_EMBED_BATCH_SIZE
 config CLUSTER_MAX_SAMPLES
     int "Max cluster problems (0 = all)"
     default 0
+
+choice
+    prompt "KMeans backend"
+    default CLUSTER_BACKEND_CUML
+
+config CLUSTER_BACKEND_SKLEARN
+    bool "sklearn (CPU)"
+
+config CLUSTER_BACKEND_CUML
+    bool "cuml (GPU required)"
+
+endchoice
+
+config CLUSTER_BACKEND
+    string "KMeans backend string"
+    default "sklearn" if CLUSTER_BACKEND_SKLEARN
+    default "cuml" if CLUSTER_BACKEND_CUML
+
+config CLUSTER_GPU_IDS
+    string "GPU ids for cuML workers"
+    default "0,1,2,3,4,5,6,7"
+    depends on CLUSTER_BACKEND_CUML
+
+config CLUSTER_WORKERS
+    int "Worker process count for cuML (0 = auto)"
+    default 0
+    depends on CLUSTER_BACKEND_CUML
+
+config CLUSTER_PROGRESS_LOG_EVERY
+    int "Progress log interval (0 disables)"
+    default 100
+
+config CLUSTER_INPUT_JSONL_PATH
+    string "Optional confirmatory JSONL corpus source"
+    default ""
+    help
+      When set, build-clusters skips LLM answer generation and reads corpus
+      strings from generated_text_full/generated_text fields in this JSONL.
 
 config CLUSTER_OUTPUT_DIR
     string "Cluster output directory"

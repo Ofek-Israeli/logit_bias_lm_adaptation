@@ -208,6 +208,10 @@ def get_model_backend(cfg: dict[str, str]) -> str:
         "huggingface": "transformers",
         "vllm": "vllm",
         "vllm_server": "vllm",
+        "openai_api": "openai_api",
+        "openai": "openai_api",
+        "api": "openai_api",
+        "remote_api": "openai_api",
     }
     if backend in alias_map:
         return alias_map[backend]
@@ -216,11 +220,12 @@ def get_model_backend(cfg: dict[str, str]) -> str:
 
 def validate_runtime_config(cfg: dict[str, str]) -> None:
     backend = get_model_backend(cfg)
-    if backend == "vllm":
+    if backend in {"vllm", "openai_api"}:
         base_url = get_str(cfg, "VLLM_BASE_URL", "").strip()
         if not base_url:
             raise ValueError(
-                "MODEL_BACKEND='vllm' requires VLLM_BASE_URL in config (or LB_VLLM_BASE_URL env var)."
+                f"MODEL_BACKEND='{backend}' requires VLLM_BASE_URL in config "
+                "(or LB_VLLM_BASE_URL env var)."
             )
 
 

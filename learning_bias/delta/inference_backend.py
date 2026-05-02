@@ -22,6 +22,12 @@ class VllmConfig:
     timeout_sec: float = 120.0
 
 
+@dataclass
+class GenerationResult:
+    text: str
+    completion_tokens: int | None = None
+
+
 class VllmGenerationClient:
     """Minimal OpenAI-compatible /v1/completions client for vLLM servers."""
 
@@ -38,6 +44,24 @@ class VllmGenerationClient:
         top_p: float | None = None,
         stop: list[str] | None = None,
     ) -> list[str]:
+        results = self.generate_results(
+            prompts=prompts,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            stop=stop,
+        )
+        return [r.text for r in results]
+
+    def generate_results(
+        self,
+        *,
+        prompts: list[str],
+        max_new_tokens: int,
+        temperature: float,
+        top_p: float | None = None,
+        stop: list[str] | None = None,
+    ) -> list[GenerationResult]:
         payload: dict[str, Any] = {
             "model": self.cfg.served_model_name,
             "prompt": prompts,
@@ -67,11 +91,20 @@ class VllmGenerationClient:
         choices = list(obj.get("choices", []))
         if not choices:
             raise RuntimeError(f"vLLM response missing choices: {obj}")
-        by_index: dict[int, str] = {}
+        usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+        completion_tokens_total = usage.get("completion_tokens")
+        completion_tokens_per_choice: int | None = None
+        if isinstance(completion_tokens_total, int) and choices:
+            completion_tokens_per_choice = int(completion_tokens_total) // max(len(choices), 1)
+
+        by_index: dict[int, GenerationResult] = {}
         for ch in choices:
             idx = int(ch.get("index", len(by_index)))
-            by_index[idx] = str(ch.get("text", ""))
-        return [by_index.get(i, "") for i in range(len(prompts))]
+            by_index[idx] = GenerationResult(
+                text=str(ch.get("text", "")),
+                completion_tokens=completion_tokens_per_choice,
+            )
+        return [by_index.get(i, GenerationResult(text="")) for i in range(len(prompts))]
 
 
 def _extract_stop_strings(extra_generate_kwargs: dict[str, Any]) -> list[str]:

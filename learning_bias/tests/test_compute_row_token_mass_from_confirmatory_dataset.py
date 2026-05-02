@@ -178,6 +178,15 @@ def test_main_writes_sparse_csr_tensor_and_metadata(tmp_path: Path, monkeypatch:
     metadata_path = output_pt.with_suffix("").with_name(output_pt.stem + ".metadata.json")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     assert metadata["sum_sampled_positions"] == 3
+    assert metadata["total_token_visits"] == 3
+    assert metadata["num_tokens_visited"] == 2
     assert metadata["num_rows_matrix_n"] == 2
     assert metadata["sparse_layout"] == "sparse_csr"
     assert metadata["nnz"] == 2
+
+    token_visit_counts_path = output_pt.with_suffix("").with_name(output_pt.stem + ".token_visit_counts.npz")
+    with np.load(token_visit_counts_path) as data:
+        token_ids = data["token_ids"]
+        visit_counts = data["visit_counts"]
+    assert token_ids.tolist() == [7, 9]
+    assert visit_counts.tolist() == [2, 1]

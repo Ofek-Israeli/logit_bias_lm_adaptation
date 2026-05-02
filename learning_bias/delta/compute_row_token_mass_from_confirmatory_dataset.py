@@ -182,6 +182,13 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         else get_str(cfg, "TRUST_REMOTE_CODE", "y") == "y"
     )
     model_backend = get_model_backend(cfg) if cfg else "transformers"
+    if model_backend == "openai_api":
+        raise ValueError(
+            "calculate_row_token_mass_from_confirmatory_dataset is not supported with "
+            "MODEL_BACKEND='openai_api'. This target requires local forward logits over "
+            "the full vocabulary. Use MODEL_BACKEND='transformers' (or vllm with local "
+            "HF fallback) for this pipeline."
+        )
 
     cfg_devices_raw = get_str(cfg, "ROW_MASS_DEVICES", "").strip() if cfg else ""
     if args.devices:
@@ -230,6 +237,11 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
 def _output_metadata_path(output_pt: Path) -> Path:
     stem = output_pt.with_suffix("")
     return stem.with_name(stem.name + ".metadata.json")
+
+
+def _output_token_visit_counts_path(output_pt: Path) -> Path:
+    stem = output_pt.with_suffix("")
+    return stem.with_name(stem.name + ".token_visit_counts.npz")
 
 
 def _shard_dataset_with_compact_index(
@@ -685,6 +697,29 @@ def _build_sparse_csr_components(
     return crow_indices, col_indices, values_out
 
 
+def _build_token_visit_counts(
+    *,
+    vocab_size: int,
+    worker_output_files: list[Path],
+) -> tuple[np.ndarray, np.ndarray]:
+    visit_counts = np.zeros((vocab_size,), dtype=np.int64)
+    for worker_npz in worker_output_files:
+        with np.load(worker_npz) as data:
+            token_ids = data["token_ids"].astype(np.int64, copy=False)
+        if token_ids.size == 0:
+            continue
+        if int(token_ids.min()) < 0 or int(token_ids.max()) >= vocab_size:
+            raise RuntimeError(
+                f"Worker token id out of range in {worker_npz}: "
+                f"min={int(token_ids.min())} max={int(token_ids.max())} vocab_size={vocab_size}"
+            )
+        visit_counts += np.bincount(token_ids, minlength=vocab_size).astype(np.int64, copy=False)
+
+    nonzero_token_ids = np.flatnonzero(visit_counts).astype(np.int64, copy=False)
+    nonzero_visit_counts = visit_counts[nonzero_token_ids].astype(np.int64, copy=False)
+    return nonzero_token_ids, nonzero_visit_counts
+
+
 def left_multiply_vector_with_sparse_csr(v: torch.Tensor, m: torch.Tensor) -> torch.Tensor:
     """Compute v @ M for M in sparse CSR layout."""
     if m.layout != torch.sparse_csr:
@@ -728,6 +763,7 @@ def main() -> None:
     split_yaml_path = str(resolved["split_yaml_path"])
     output_pt = Path(resolved["output_pt"])
     metadata_path = _output_metadata_path(output_pt)
+    token_visit_counts_path = _output_token_visit_counts_path(output_pt)
     if not input_jsonl.is_file():
         raise FileNotFoundError(f"Input JSONL file not found: {input_jsonl}")
 
@@ -737,6 +773,7 @@ def main() -> None:
 
     output_pt.parent.mkdir(parents=True, exist_ok=True)
     metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    token_visit_counts_path.parent.mkdir(parents=True, exist_ok=True)
     valid_problem_keys = _load_valid_problem_keys(split_yaml_path)
     log.info(
         "Mandatory valid exclusion active: split_yaml=%s valid_problem_keys=%d",
@@ -764,18 +801,30 @@ def main() -> None:
             devices=devices,
             per_worker_rows=per_worker_rows,
         )
+        worker_output_files = [Path(p) for p in scored["worker_output_files"]]
 
         crow_np, col_np, values_np = _build_sparse_csr_components(
             num_rows=rows_seen,
-            worker_output_files=[Path(p) for p in scored["worker_output_files"]],
+            worker_output_files=worker_output_files,
+        )
+
+        runtime_vocab_size = int(scored.get("vocab_size", 0))
+        if runtime_vocab_size <= 0:
+            raise RuntimeError(f"Invalid runtime vocab size from workers: {runtime_vocab_size}")
+        token_ids_nonzero, visit_counts_nonzero = _build_token_visit_counts(
+            vocab_size=runtime_vocab_size,
+            worker_output_files=worker_output_files,
         )
 
     sum_sampled_positions = int(scored["used_positions"])
     if sum_sampled_positions <= 0:
         raise ValueError("No sampled positions were processed (sum_n |S_n| = 0).")
-    runtime_vocab_size = int(scored.get("vocab_size", 0))
-    if runtime_vocab_size <= 0:
-        raise RuntimeError(f"Invalid runtime vocab size from workers: {runtime_vocab_size}")
+    total_token_visits = int(np.sum(visit_counts_nonzero, dtype=np.int64))
+    if total_token_visits != sum_sampled_positions:
+        raise RuntimeError(
+            "Token visit-count aggregation mismatch: "
+            f"total_token_visits={total_token_visits} sum_sampled_positions={sum_sampled_positions}"
+        )
 
     nnz = int(values_np.shape[0])
     if nnz <= 0:
@@ -791,12 +840,18 @@ def main() -> None:
         dtype=torch.float32,
     )
     torch.save(output_tensor, output_pt)
+    np.savez_compressed(
+        token_visit_counts_path,
+        token_ids=token_ids_nonzero,
+        visit_counts=visit_counts_nonzero,
+    )
 
     metadata = {
         "designation": EXPECTED_DESIGNATION,
         "input_jsonl_path": str(input_jsonl),
         "split_yaml_path": split_yaml_path,
         "output_pt_path": str(output_pt),
+        "token_visit_counts_npz_path": str(token_visit_counts_path),
         "model_name_or_path": str(resolved["model_name"]),
         "trust_remote_code": bool(resolved["trust_remote_code"]),
         "devices": list(devices),
@@ -815,6 +870,8 @@ def main() -> None:
         "rows_processed": int(scored["rows_processed"]),
         "rows_skipped_empty_trajectory": int(scored["rows_skipped_empty"]),
         "sum_sampled_positions": int(sum_sampled_positions),
+        "total_token_visits": int(total_token_visits),
+        "num_tokens_visited": int(token_ids_nonzero.shape[0]),
         "clamped_probabilities": int(scored["clamped_positions"]),
         "sparse_layout": "sparse_csr",
         "nnz": int(nnz),
@@ -834,10 +891,12 @@ def main() -> None:
         json.dump(metadata, f, indent=2)
 
     log.info("Saved row-mass sparse CSR tensor to %s", output_pt)
+    log.info("Saved token visit-count map to %s", token_visit_counts_path)
     log.info("Saved metadata to %s", metadata_path)
     log.info("Sigma_n |S_n| = %d", sum_sampled_positions)
 
     print(f"output: {output_pt}")
+    print(f"token_visit_counts: {token_visit_counts_path}")
     print(f"metadata: {metadata_path}")
     print(f"sum_sampled_positions: {sum_sampled_positions}")
 

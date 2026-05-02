@@ -1,6 +1,12 @@
 SHELL := /bin/bash
 BASE_DIR := $(shell pwd)
-PYTHON   := python3
+# Prefer Miniforge RAPIDS env when installed (see docs / install script in CI images).
+RAPIDS_PYTHON := /opt/miniforge3/envs/rapids/bin/python3
+PYTHON := $(shell if [ -x $(RAPIDS_PYTHON) ]; then echo $(RAPIDS_PYTHON); else echo python3; fi)
+# CuPy/RAPIDS look up CUDA libraries via CONDA_PREFIX when using env python directly.
+ifeq ($(PYTHON),$(RAPIDS_PYTHON))
+export CONDA_PREFIX := /opt/miniforge3/envs/rapids
+endif
 
 # Override with: make <target> CONFIG=path/to/my.config GPU=1
 # Or: make menuconfig LB_CONFIG_FILE=configs/foo.cfg
@@ -98,6 +104,7 @@ help:
 	@echo "        Calculate per-row vector from confirmatory JSONL"
 	@echo "        Modes: v[i]=T-LenInTokens(y_i) OR v[i]=corr(y_i)+LAMBDA*(T-LenInTokens(y_i)) OR v[i]=T/LenInTokens(y_i) OR v[i]=exp(corr(y_i)) OR v[i]=corr(y_i)"
 	@echo "        Requires ROW_LEN_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND"
 	@echo ""
 	@echo "    make calculate_log_zhat_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/calculate_log_zhat_from_confirmatory_dataset.cfg:"
 	@echo "        Calculate per-token ln(Z_hat(y)) from confirmatory JSONL (supports multi-GPU)"
@@ -119,6 +126,7 @@ help:
 	@echo ""
 	@echo "    make transform_vector_matrix_with_tau VECTOR_PT=... MATRIX_PT=... TAU=... [K=0.0] [OUTPUT_PT=...] [DEVICES=cuda:0,cuda:1] [DTYPE=float32] [CHUNK_COLS=0] [EPS=1e-12]"
 	@echo "        Multi-GPU ln(K + (vector^(1/tau)) @ matrix) for dense or sparse CSR matrices"
+	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND"
 	@echo ""
 	@echo "    make transform_laplacian_smoothing VECTOR_PT=... MATRIX_PT=... TAU=... LAMBDA=... [C_MODE=all_ones|sqrt_token_count] [TOP_R=0] [EPS=1e-8] [MAX_ITERS=500] [RTOL=1e-6] [ATOL=1e-8] [DEVICES=cuda:0,cuda:1] [DTYPE=float64] [OUTPUT_PT=...]"
 	@echo "        Laplacian-smooth bias with row-sharded multi-GPU CG when multiple CUDA devices are provided"
@@ -137,7 +145,7 @@ help:
 	@echo ""
 	@echo ""
 	@echo "  Cluster builders:"
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_clusters.cfg build-answer-token-clusters:"
+	@echo "    make build-answer-token-clusters LB_CONFIG_FILE=configs/targets/build_clusters.cfg:"
 	@echo "        Corpus-answer token clustering"
 	@echo ""
 	@echo "    make LB_CONFIG_FILE=configs/targets/build_vocab_clusters.cfg build-vocab-embedding-clusters:"

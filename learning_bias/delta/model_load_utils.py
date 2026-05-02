@@ -116,6 +116,20 @@ def _build_vllm_client(*, model_name: str, timeout_sec: float = 120.0) -> VllmGe
     )
 
 
+def load_openai_compatible_client(
+    model_name: str,
+    *,
+    timeout_sec: float = 120.0,
+) -> VllmGenerationClient:
+    """Build an OpenAI-compatible client from env/config with model fallback."""
+    client = _build_vllm_client(model_name=model_name, timeout_sec=timeout_sec)
+    if client is None:
+        raise ValueError(
+            "OpenAI-compatible backend requires VLLM_BASE_URL (or LB_VLLM_BASE_URL)."
+        )
+    return client
+
+
 def load_causal_lm(model_name: str, trust_remote_code: bool = True, **kwargs):
     """Load AutoModelForCausalLM with safe defaults for older torch.
 
@@ -123,6 +137,11 @@ def load_causal_lm(model_name: str, trust_remote_code: bool = True, **kwargs):
     """
     local_kwargs: dict[str, Any] = dict(kwargs)
     backend = _resolve_model_backend(str(local_kwargs.pop("backend", "")).strip() or None)
+    if backend == "openai_api":
+        raise RuntimeError(
+            "MODEL_BACKEND='openai_api' is API-only and does not load local HF weights. "
+            "Use load_openai_compatible_client() in API-backed code paths."
+        )
     tokenizer = local_kwargs.pop("tokenizer", None)
     force_safetensors = _torch_lt_2_6() and ("use_safetensors" not in local_kwargs)
     if force_safetensors:

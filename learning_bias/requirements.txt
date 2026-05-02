@@ -9,6 +9,8 @@
 #   https://download.pytorch.org/whl/cu128
 # +cu128 wheels are not on PyPI; the line below is required for pip -r installs.
 --extra-index-url https://download.pytorch.org/whl/cu128
+# RAPIDS libcuml / cuml-cu12 wheels (GPU KMeans for build-answer-token-clusters, optional vocab clustering).
+--extra-index-url https://pypi.nvidia.com
 # If torch is upgraded but torchvision is left behind, imports can fail with:
 #   RuntimeError: operator torchvision::nms does not exist
 # (torchvision C++ ops must match the installed torch version.)
@@ -34,12 +36,18 @@ optuna
 joblib
 safetensors
 sentence-transformers
-# Optional GPU clustering stack (install versions matching your CUDA toolkit):
-# - cupy-cuda12x
-# - cuml-cu12  (often: pip install --extra-index-url=https://pypi.nvidia.com cuml-cu12)
-# If import cuml fails with undefined symbol __nvJitLink* on libcusparse, upgrade:
-# - pip install -U 'nvidia-nvjitlink-cu12>=12.9'
-# build_vocab_clusters.py prepends libcuml/nvidia lib dirs to LD_LIBRARY_PATH when using cuML.
+# --- RAPIDS / cuML (build-answer-token-clusters with CLUSTER_BACKEND=cuml; build-vocab-embedding-clusters with CLUSTER_VOCAB_BACKEND_CUML) ---
+# Requires Linux + NVIDIA GPU and a CUDA 12.x-compatible driver. Pip wheels need https://pypi.nvidia.com (line above).
+# Recommended alternative: conda/mamba (see learning_bias/Makefile RAPIDS_PYTHON / CONDA_PREFIX), e.g.:
+#   mamba create -n rapids -c rapidsai -c conda-forge -c nvidia python=3.11 cuda-version=12.4 cuml dask-cuda dask distributed
+# Keep cuml-cu12 and dask-cuda on the same minor release (e.g. 25.2.x) if LocalCUDACluster or KMeans workers misbehave.
+# RAPIDS often caps pyarrow; if pip install fails or runtime import errors, align pyarrow with that release or install RAPIDS via conda only.
+dask>=2024.12.0
+distributed>=2024.12.0
+dask-cuda>=25.2.0
+cuml-cu12>=25.2.0
+nvidia-nvjitlink-cu12>=12.4.127
+# libcuml search path: build_clusters.py and build_vocab_clusters.py prepend site-packages libcuml/nvidia lib dirs to LD_LIBRARY_PATH when using cuML.
 # minerva_math requires these (also via pip install -e ".[math]" from parent):
 sympy>=1.12
 antlr4-python3-runtime==4.11

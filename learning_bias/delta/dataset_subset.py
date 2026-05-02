@@ -10,9 +10,15 @@ from pathlib import Path
 import jsonlines
 import pandas as pd
 import yaml
-from datasets import load_dataset
 
 log = logging.getLogger(__name__)
+
+
+def load_dataset(*args, **kwargs):
+    """Lazy-load Hugging Face datasets only on dataset fetch paths."""
+    from datasets import load_dataset as _hf_load_dataset
+
+    return _hf_load_dataset(*args, **kwargs)
 
 
 def parse_index_string(s: str) -> list[int]:

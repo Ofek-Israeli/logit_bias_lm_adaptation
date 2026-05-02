@@ -28,6 +28,7 @@ from config_loader import (
     get_devices,
     get_float,
     get_int,
+    get_model_backend,
     get_reward_mode,
     get_str,
     load_config,
@@ -38,8 +39,10 @@ from config_loader import (
     write_split_yaml_snapshot,
 )
 from dataset_subset import load_problems_from_yaml
-from model_load_utils import load_causal_lm
+from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from model_load_utils import load_causal_lm, load_openai_compatible_client
 from reinforce_common import center_delta
+from reward import compute_correctness, compute_reward
 from val_evaluator import evaluate_validation
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -172,6 +175,135 @@ def _evaluate_lora_adapter_validation(
         del model
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+
+def _approx_completion_tokens(text: str) -> int:
+    stripped = str(text).strip()
+    if not stripped:
+        return 0
+    return max(1, len(stripped.split()))
+
+
+def _evaluate_validation_api_only(
+    *,
+    model_name: str,
+    problems: list[dict],
+    max_length: int,
+    reward_mode: str,
+    lambda_c: float,
+    lambda_l: float,
+    eval_cf_batch_size: int,
+    force_mc_explanation_then_answer: bool,
+    strict_mc_final_answer_parsing: bool,
+    collect_predictions: bool,
+    progress_label: str,
+    progress_log_every_batches: int,
+) -> dict[str, Any]:
+    client = load_openai_compatible_client(model_name=model_name)
+
+    total = len(problems)
+    correct = 0
+    total_reward = 0.0
+    total_gen_length = 0
+    predictions: list[dict[str, Any]] = []
+    if eval_cf_batch_size <= 0:
+        raise ValueError(f"EVAL_CF_BATCH_SIZE must be > 0 for api-only backend, got {eval_cf_batch_size}")
+    num_batches = (total + eval_cf_batch_size - 1) // eval_cf_batch_size
+    started = time.perf_counter()
+
+    for batch_idx, start in enumerate(range(0, total, eval_cf_batch_size), start=1):
+        batch_problems = problems[start : start + eval_cf_batch_size]
+        prompts = [
+            build_prompt(
+                p["problem"],
+                p,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            )
+            for p in batch_problems
+        ]
+        stop_strings = (
+            get_stop_strings_for_prompt(prompts[0], batch_problems[0]) if prompts and batch_problems else ["Problem:"]
+        )
+        results = client.generate_results(
+            prompts=prompts,
+            max_new_tokens=max_length,
+            temperature=0.0,
+            top_p=1.0,
+            stop=stop_strings,
+        )
+
+        for problem, result in zip(batch_problems, results):
+            gen_text = result.text
+            num_tokens = (
+                int(result.completion_tokens)
+                if result.completion_tokens is not None
+                else _approx_completion_tokens(gen_text)
+            )
+            c = compute_correctness(
+                gen_text,
+                problem["solution"],
+                problem=problem,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            )
+            r = compute_reward(
+                gen_text,
+                problem["solution"],
+                reward_mode,
+                max_length,
+                num_tokens,
+                lambda_c,
+                lambda_l,
+                problem=problem,
+                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            )
+            correct += int(c)
+            total_reward += float(r)
+            total_gen_length += int(num_tokens)
+            if collect_predictions:
+                predictions.append(
+                    {
+                        "index": problem["index"],
+                        "generated": gen_text,
+                        "correct": bool(c),
+                        "reward": float(r),
+                        "num_tokens": int(num_tokens),
+                    }
+                )
+
+        if progress_log_every_batches > 0:
+            should_log = (
+                batch_idx % progress_log_every_batches == 0
+                or batch_idx == num_batches
+            )
+            if should_log:
+                processed = min(start + eval_cf_batch_size, total)
+                pct = (100.0 * processed / max(total, 1))
+                elapsed = time.perf_counter() - started
+                label = progress_label or "validation/api_only"
+                log.info(
+                    "%s progress: batch=%d/%d processed=%d/%d (%.1f%%) elapsed=%.1fs",
+                    label,
+                    batch_idx,
+                    num_batches,
+                    processed,
+                    total,
+                    pct,
+                    elapsed,
+                )
+
+    elapsed = time.perf_counter() - started
+    out: dict[str, Any] = {
+        "val_correctness": float(correct / max(total, 1)),
+        "val_mean_reward": float(total_reward / max(total, 1)),
+        "val_mean_gen_length": float(total_gen_length / max(total, 1)),
+        "val_num_correct": int(correct),
+        "val_total": int(total),
+        "val_total_gen_tokens": int(total_gen_length),
+        "elapsed_s": float(elapsed),
+    }
+    if collect_predictions:
+        out["predictions"] = predictions
+    return out
 
 
 def _cluster_aggregate(values: np.ndarray, cluster_map: np.ndarray, k: int) -> np.ndarray:
@@ -602,12 +734,18 @@ def run_eval_closed_form_cp(
     if require_designation_check:
         require_designation(cfg, "eval-closed-form-cp")
 
+    backend = get_model_backend(cfg)
     checkpoint_path = checkpoint_override or get_str(cfg, "EVAL_CF_CHECKPOINT_PATH", "")
-    if not checkpoint_path:
-        raise ValueError("EVAL_CF_CHECKPOINT_PATH is required")
-    cp = Path(checkpoint_path)
-    if not cp.exists():
-        raise FileNotFoundError(f"Checkpoint not found: {cp}")
+    cp: Path | None = None
+    if backend == "openai_api":
+        if checkpoint_path:
+            cp = Path(checkpoint_path)
+    else:
+        if not checkpoint_path:
+            raise ValueError("EVAL_CF_CHECKPOINT_PATH is required")
+        cp = Path(checkpoint_path)
+        if not cp.exists():
+            raise FileNotFoundError(f"Checkpoint not found: {cp}")
 
     want_q = get_bool(cfg, "EVAL_CF_HEAD_Q", True)
     want_logz = get_bool(cfg, "EVAL_CF_HEAD_LOGZ", False)
@@ -662,14 +800,15 @@ def run_eval_closed_form_cp(
             f"got {eval_cf_ffn_early_stop_patience}"
         )
     log.info(
-        "Starting eval-closed-form-cp: checkpoint=%s split=%s heads(q=%s,logz=%s) modes(raw=%s,cluster=%s,ffn=%s)",
-        cp,
+        "Starting eval-closed-form-cp: checkpoint=%s split=%s heads(q=%s,logz=%s) modes(raw=%s,cluster=%s,ffn=%s) backend=%s",
+        cp if cp is not None else checkpoint_path or "<api-only>",
         split,
         want_q,
         want_logz,
         mode_raw,
         mode_cluster,
         mode_ffn,
+        backend,
     )
     log.info("Model=%s devices=%s trust_remote=%s", model_name, devices, trust_remote)
     log.info(
@@ -682,7 +821,108 @@ def run_eval_closed_form_cp(
     problems = load_problems_from_yaml(split_yaml, split)
     log.info("Loaded %d validation problems", len(problems))
 
-    if _is_lora_adapter_checkpoint(cp):
+    if backend == "openai_api":
+        if mode_cluster or mode_ffn:
+            raise ValueError(
+                "MODEL_BACKEND='openai_api' supports only raw evaluation mode in eval-closed-form-cp."
+            )
+        if not eval_checkpoint_zero:
+            raise ValueError(
+                "MODEL_BACKEND='openai_api' currently supports only checkpoint-0 baseline. "
+                "Set EVAL_CF_EVAL_CHECKPOINT_ZERO=y."
+            )
+        if cp is not None:
+            log.info(
+                "Ignoring EVAL_CF_CHECKPOINT_PATH=%s for MODEL_BACKEND='openai_api' (baseline-only path).",
+                cp,
+            )
+        reward_mode = get_reward_mode(cfg)
+        progress_every = max(1, (len(problems) + 79) // 80)
+        timestamp = datetime.now().strftime("%Y%m%dT%H%M%S")
+        out_dir = Path(output_dir) / "eval_closed_form_cp" / timestamp
+        out_dir.mkdir(parents=True, exist_ok=True)
+        write_config_snapshot(out_dir)
+        write_split_yaml_snapshot(out_dir, split_yaml)
+        save_generated_answers = get_bool(cfg, "EVAL_CF_SAVE_GENERATED_ANSWERS", False)
+        answers_dir = out_dir / get_str(cfg, "EVAL_CF_ANSWERS_DIR", "predictions")
+        if save_generated_answers:
+            answers_dir.mkdir(parents=True, exist_ok=True)
+            log.info("Generated answers will be saved under: %s", answers_dir)
+
+        baseline_metrics = _evaluate_validation_api_only(
+            model_name=model_name,
+            problems=problems,
+            max_length=max_length,
+            reward_mode=reward_mode,
+            lambda_c=lambda_c,
+            lambda_l=lambda_l,
+            eval_cf_batch_size=eval_cf_batch_size,
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            collect_predictions=save_generated_answers,
+            progress_label="baseline/checkpoint_0",
+            progress_log_every_batches=progress_every,
+        )
+        baseline_row: dict[str, Any] = {
+            "checkpoint": 0,
+            "step": 0,
+            "cumulative_reward_evals": 0,
+            "tag": "checkpoint_0_baseline",
+            "val_correctness": float(baseline_metrics["val_correctness"]),
+            "val_mean_reward": float(baseline_metrics["val_mean_reward"]),
+            "val_mean_gen_length": float(baseline_metrics["val_mean_gen_length"]),
+            "val_num_correct": int(baseline_metrics["val_num_correct"]),
+            "val_total": int(baseline_metrics["val_total"]),
+            "eval_backend": "openai_api",
+        }
+        if save_generated_answers and "predictions" in baseline_metrics:
+            safe_label = _label_to_filename("baseline/checkpoint_0")
+            preds_path = answers_dir / f"val_predictions_0001_{safe_label}.jsonl"
+            _write_predictions(baseline_metrics.pop("predictions"), preds_path)
+            baseline_row["val_predictions_path"] = str(preds_path)
+
+        with jsonlines.open(str(out_dir / "train_log.jsonl"), mode="w") as metrics_writer:
+            metrics_writer.write(baseline_row)
+        df = pd.DataFrame([baseline_row])
+        df.to_csv(out_dir / "summary.csv", index=False)
+        df.to_json(out_dir / "summary.json", orient="records", indent=2)
+        with open(out_dir / "best_checkpoint.txt", "w") as f:
+            f.write("checkpoint_0_baseline")
+        save_metadata(
+            out_dir / "metadata.json",
+            {
+                "designation": "eval-closed-form-cp",
+                "checkpoint": checkpoint_path or "",
+                "split_yaml": split_yaml,
+                "split": split,
+                "model_name": model_name,
+                "devices": devices,
+                "max_length": int(max_length),
+                "reward_mode": reward_mode,
+                "backend": backend,
+                "api_only_mode": True,
+                "eval_checkpoint_zero": True,
+                "save_generated_answers": save_generated_answers,
+                "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
+                "eval_backend": "openai_api",
+                "timestamp": timestamp,
+            },
+        )
+        print("\n=== eval-closed-form-cp summary ===")
+        print(
+            df[
+                [
+                    "checkpoint",
+                    "val_correctness",
+                    "val_num_correct",
+                    "val_mean_gen_length",
+                ]
+            ].to_string(index=False)
+        )
+        print(f"Artifacts: {out_dir}")
+        return {"out_dir": str(out_dir), "summary": baseline_row}
+
+    if cp is not None and _is_lora_adapter_checkpoint(cp):
         log.info("Detected LoRA adapter checkpoint directory: %s", cp)
         reward_mode = get_reward_mode(cfg)
         progress_every = max(1, (len(problems) + 79) // 80)  # About every 10% of validation batches.
