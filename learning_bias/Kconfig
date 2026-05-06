@@ -9,9 +9,6 @@ choice
       Select exactly one target designation. menuconfig will only expose
       options relevant to the selected target.
 
-config DESIGNATION_BASELINE
-    bool "baseline"
-
 config DESIGNATION_TRAIN_LORA_SPLIT
     bool "train-lora-split"
 
@@ -48,6 +45,9 @@ config DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
 config DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET
     bool "calculate_log_zhat_from_confirmatory_dataset"
 
+config DESIGNATION_CLUSTER_BIAS_FROM_VISITS
+    bool "cluster-bias-from-visits"
+
 config DESIGNATION_TRANSFORM_A_B_WITH_TAU
     bool "transform_A_B_with_tau"
 
@@ -56,12 +56,6 @@ config DESIGNATION_TRANSFORM_C_D
 
 config DESIGNATION_TRANSFORM_LAPLACIAN_SMOOTHING
     bool "transform_laplacian_smoothing"
-
-config DESIGNATION_TUNE_K_TAU
-    bool "tune-c-k-tau"
-
-config DESIGNATION_TUNE_TAU
-    bool "tune-tau"
 
 config DESIGNATION_BUILD_CLUSTERS
     bool "build-clusters"
@@ -85,7 +79,6 @@ endchoice
 
 config DESIGNATION
     string "Designation string"
-    default "baseline" if DESIGNATION_BASELINE
     default "train-lora-split" if DESIGNATION_TRAIN_LORA_SPLIT
     default "learn-deltas" if DESIGNATION_LEARN_DELTAS
     default "learn-deltas-from-dataset" if DESIGNATION_LEARN_DELTAS_FROM_DATASET
@@ -98,11 +91,10 @@ config DESIGNATION
     default "calculate_row_token_mass_from_confirmatory_dataset" if DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET
     default "calculate_row_length_vector_from_confirmatory_dataset" if DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
     default "calculate_log_zhat_from_confirmatory_dataset" if DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET
+    default "cluster-bias-from-visits" if DESIGNATION_CLUSTER_BIAS_FROM_VISITS
     default "transform_A_B_with_tau" if DESIGNATION_TRANSFORM_A_B_WITH_TAU
     default "transform_c_d" if DESIGNATION_TRANSFORM_C_D
     default "transform_laplacian_smoothing" if DESIGNATION_TRANSFORM_LAPLACIAN_SMOOTHING
-    default "tune-c-k-tau" if DESIGNATION_TUNE_K_TAU
-    default "tune-tau" if DESIGNATION_TUNE_TAU
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
     default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
@@ -126,7 +118,7 @@ config MODEL_NAME_OR_PATH
 config DEVICE
     string "Device list"
     default "cuda:0"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
     help
       Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
       or "cpu". All designated targets parse this setting for device usage.
@@ -200,19 +192,19 @@ config OUTPUT_DIR
 config SPLIT_YAML_PATH
     string "Split YAML path"
     default "train_valid_test.yaml"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
     help
       YAML file defining train/valid/test/cluster subsets.
 
 config DELTA_MAX_LENGTH
     int "Max generation length"
     default 512
-    depends on !DESIGNATION_TRAIN_LORA_SPLIT && !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_TRAIN_LORA_SPLIT && !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
 
 choice
     prompt "Reward mode"
     default REWARD_MODE_CORRECTNESS
-    depends on DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST
+    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST
 
 config REWARD_MODE_CORRECTNESS
     bool "correctness (binary 0/1)"
@@ -225,22 +217,22 @@ endchoice
 config REWARD_LAMBDA_CORRECTNESS
     string "Lambda for correctness term"
     default "1.0"
-    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST)
+    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST)
 
 config REWARD_LAMBDA_LENGTH
     string "Lambda for length penalty term"
     default "1.0"
-    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_BASELINE || DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST)
+    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST)
 
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
     default n
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
 
 config MC_FORCE_EXPLANATION_THEN_ANSWER
     bool "Force MC response format: explanation first, answer second"
     default y
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
     help
       For multiple-choice tasks (for example GPQA), append response-format
       instructions so the model writes explanation text first and a final
@@ -257,7 +249,7 @@ config CONFIRMATORY_STORE_EXPLANATION_ONLY
 config MC_STRICT_FINAL_ANSWER_PARSING
     bool "Score MC using strict final answer parsing"
     default y
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_K_TAU && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
     help
       For MC correctness checks, extract the final answer letter only from
       explicit answer markers (e.g., "Answer: (B)") and ignore incidental
@@ -266,7 +258,7 @@ config MC_STRICT_FINAL_ANSWER_PARSING
 choice
     prompt "Hendrycks-MATH prompt mode"
     default HENDRYCKS_PROMPT_MODE_SIMPLE
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
 
 config HENDRYCKS_PROMPT_MODE_SIMPLE
     bool "Simple prompt: Problem/Answer"
@@ -287,12 +279,12 @@ config HENDRYCKS_PROMPT_MODE
     string "Hendrycks prompt mode string"
     default "simple_problem_answer" if HENDRYCKS_PROMPT_MODE_SIMPLE
     default "final_answer_contract" if HENDRYCKS_PROMPT_MODE_FINAL_ANSWER_CONTRACT
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
 
 choice
     prompt "Hendrycks-MATH extraction mode"
     default HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
 
 config HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
     bool "last non-nested $...$ OR last boxed"
@@ -312,7 +304,7 @@ config HENDRYCKS_EXTRACTION_MODE
     string "Hendrycks extraction mode string"
     default "last_dollar_or_last_boxed" if HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
     default "final_line_then_last_dollar" if HENDRYCKS_EXTRACTION_MODE_FINAL_LINE_THEN_LAST_DOLLAR
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_TOKEN_MASS_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_ROW_LENGTH_VECTOR_FROM_CONFIRMATORY_DATASET
 
 config RUN_NAME
     string "Run name"
@@ -322,26 +314,13 @@ config RUN_NAME
 config RESUME_RUN_DIR
     string "Resume into existing run directory"
     default ""
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D && !DESIGNATION_TUNE_TAU
+    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
     help
       For train-lora-split, when this points to an existing run directory,
       training resumes from the latest checkpoint in:
         <RESUME_RUN_DIR>/checkpoints/checkpoint-<step>
       and continues writing metrics/artifacts into the same run directory.
       If no checkpoint directories are found, the run fails fast.
-
-endmenu
-
-menu "Baseline target config"
-    depends on DESIGNATION_BASELINE
-
-config BASELINE_SPLIT
-    string "Dataset split"
-    default "test"
-
-config BASELINE_INDICES
-    string "Fallback indices when YAML unavailable"
-    default "0,1,2,3,4,5,6,7,8,9"
 
 endmenu
 
@@ -1101,6 +1080,55 @@ config LOG_ZHAT_C_LIST
 
 endmenu
 
+menu "cluster-bias-from-visits target config"
+    depends on DESIGNATION_CLUSTER_BIAS_FROM_VISITS
+
+config CLUSTER_BIAS_TOKEN_VISIT_COUNTS_PATH
+    string "Token visit counts NPZ path"
+    default ""
+    help
+      Path to the visit-count NPZ file produced from row-token-mass artifacts.
+      Expected keys in the NPZ: token_ids and visit_counts.
+
+config CLUSTER_BIAS_TOKEN_TO_CLUSTER_PATH
+    string "Token-to-cluster NPY path"
+    default ""
+    help
+      Path to token_to_cluster.npy.
+
+config CLUSTER_BIAS_INPUT_BIAS_PT_PATH
+    string "Input bias checkpoint path (.pt)"
+    default ""
+    help
+      Path to source bias checkpoint or vector (.pt) consumed by
+      cluster_bias_from_visits.py.
+
+config CLUSTER_BIAS_OUTPUT_BIAS_PT_PATH
+    string "Optional output bias checkpoint path (.pt)"
+    default ""
+
+config CLUSTER_BIAS_OUTPUT_JSON_PATH
+    string "Optional output JSON path"
+    default ""
+
+config CLUSTER_BIAS_OUTPUT_CSV_PATH
+    string "Optional output CSV path"
+    default ""
+
+config CLUSTER_BIAS_EMPTY_CLUSTER_FILL_VALUE
+    string "Fill value for empty clusters when writing output bias"
+    default "0.0"
+
+config CLUSTER_BIAS_OMIT_EMPTY_CLUSTERS
+    bool "Omit empty clusters from emitted stats lists"
+    default n
+
+config CLUSTER_BIAS_STRICT
+    bool "Strict validation (fail on invalid rows/ranges)"
+    default n
+
+endmenu
+
 menu "transform_A_B_with_tau target config"
     depends on DESIGNATION_TRANSFORM_A_B_WITH_TAU
 
@@ -1213,161 +1241,6 @@ config LAPLACE_DEVICES
 config LAPLACE_OUTPUT_PT_PATH
     string "Output smoothed bias path (.pt)"
     default ""
-
-endmenu
-
-menu "tune-c-k-tau target config"
-    depends on DESIGNATION_TUNE_K_TAU
-
-config TUNE_K_TAU_INPUT_JSONL_PATH
-    string "Input confirmatory JSONL path"
-    default ""
-
-config TUNE_K_TAU_SPLIT_YAML_PATH
-    string "Split YAML path for valid exclusion"
-    default ""
-
-config TUNE_K_TAU_K_LIST
-    string "k list (comma-separated positive integers)"
-    default "1"
-
-config TUNE_K_TAU_TAU_LIST
-    string "tau list (comma-separated positive floats)"
-    default "1.0"
-
-config TUNE_K_TAU_C_LIST
-    string "c sweep list (comma-separated positive floats)"
-    default "0.1"
-
-config TUNE_K_TAU_AB_OUTPUT_DIR
-    string "Directory for per-k A/B tensors"
-    default "outputs/tune_k_tau/ab"
-
-config TUNE_K_TAU_TRANSFORM_OUTPUT_DIR
-    string "Directory for per-(k,tau) transformed tensors"
-    default "outputs/tune_k_tau/transformed"
-
-config TUNE_K_TAU_MATRIX_TXT_PATH
-    string "Matrix text output path"
-    default "outputs/tune_k_tau/matrix.txt"
-
-config TUNE_K_TAU_BEST_PT_PATH
-    string "Best transformed .pt output path"
-    default "outputs/tune_k_tau/best_transformed.pt"
-
-config TUNE_K_TAU_EVAL_CFG_PATH
-    string "Eval closed-form config path override (empty uses default target config path)"
-    default ""
-
-config TUNE_K_TAU_EVAL_CF_SPLIT_OVERRIDE
-    string "Temporary eval split override for eval_closed_form_cp (empty = no override)"
-    default ""
-
-config TUNE_K_TAU_DEVICES
-    string "Device list override for A/B compute"
-    default ""
-
-config TUNE_K_TAU_BATCH_SIZE
-    int "Per-worker batch size for A/B compute"
-    default 8
-
-config TUNE_K_TAU_DTYPE
-    string "Model compute dtype for A/B compute"
-    default "float16"
-
-config TUNE_K_TAU_SEED
-    int "Random seed for A/B sampling"
-    default 42
-
-config TUNE_K_TAU_MAX_ROWS
-    int "Optional row cap for A/B compute (0 = all)"
-    default 0
-
-config TUNE_K_TAU_PROGRESS_LOG_EVERY
-    int "Worker progress logging interval (rows, 0 disables)"
-    default 200
-
-endmenu
-
-menu "tune-tau target config"
-    depends on DESIGNATION_TUNE_TAU
-
-choice
-    prompt "Tau tuning algorithm"
-    default TAU_TUNE_ALGO_SKOPT_GP
-
-config TAU_TUNE_ALGO_SKOPT_GP
-    bool "GP-Bayesian optimization (scikit-optimize)"
-
-config TAU_TUNE_ALGO_OPTUNA_TPE
-    bool "TPE (Optuna)"
-
-config TAU_TUNE_ALGO_STEP_SWEEP
-    bool "Step sweep (fixed grid)"
-
-endchoice
-
-config TAU_TUNE_INPUT_PT_PATH
-    string "Input IWRE tensor path (.pt)"
-    default ""
-    help
-      Path to input IWRE tensor passed to transform_iwre_with_tau INPUT=...
-
-config TAU_TUNE_EVAL_CFG_PATH
-    string "Eval closed-form config path override (empty uses default target config path)"
-    default ""
-
-config TAU_TUNE_MIN
-    string "Tau minimum"
-    default "0.1"
-    help
-      Lower bound for tau search interval (strictly > 0).
-
-config TAU_TUNE_MAX
-    string "Tau maximum"
-    default "2.0"
-    help
-      Upper bound for tau search interval (must be > TAU_TUNE_MIN).
-
-config TAU_TUNE_EVAL_BUDGET
-    int "Evaluation budget (hard cap)"
-    default 20
-    range 1 2147483647
-    help
-      Maximum number of expensive eval-closed-form-cp calls.
-
-config TAU_TUNE_RANDOM_SEED
-    int "Random seed"
-    default 42
-
-config TAU_TUNE_STEP_SIZE
-    string "Step sweep tau step size"
-    default "0.05"
-    depends on TAU_TUNE_ALGO_STEP_SWEEP
-    help
-      Positive step size for deterministic tau sweep over [TAU_TUNE_MIN, TAU_TUNE_MAX].
-
-config TAU_TUNE_SKOPT_N_INITIAL_POINTS
-    int "skopt initial random points"
-    default 5
-    range 1 2147483647
-    depends on TAU_TUNE_ALGO_SKOPT_GP
-
-config TAU_TUNE_SKOPT_ACQ_FUNC
-    string "skopt acquisition function (EI|PI|LCB)"
-    default "EI"
-    depends on TAU_TUNE_ALGO_SKOPT_GP
-
-config TAU_TUNE_OPTUNA_N_STARTUP_TRIALS
-    int "Optuna TPE startup trials"
-    default 10
-    range 0 2147483647
-    depends on TAU_TUNE_ALGO_OPTUNA_TPE
-
-config TAU_TUNE_OPTUNA_MULTIVARIATE
-    bool "Optuna multivariate TPE"
-    default n
-    depends on TAU_TUNE_ALGO_OPTUNA_TPE
 
 endmenu
 
@@ -1907,16 +1780,20 @@ menu "eval-closed-form-cp target config"
     depends on DESIGNATION_EVAL_CLOSED_FORM_CP
 
 config EVAL_CF_CHECKPOINT_PATH
-    string "Checkpoint path (.pt/.npy/.safetensors)"
+    string "Checkpoint path (.pt vector or LoRA adapter dir)"
     default ""
     help
-      Path to eval checkpoint.
-      For triplet-series checkpoints (metadata bias_series_format=token_triplet_taylor3),
-      tensors are expected as [vocab,3] with columns:
-      [p, p(1-p), p(1-p)(1-2p)].
+      Path to evaluation checkpoint.
+      Supported values:
+        - .pt vector output from transform_vector_matrix_with_tau
+        - .pt vector output from transform_laplacian_smoothing
+        - .pt output from cluster-bias-from-visits (dict with delta)
+        - LoRA adapter checkpoint directory
+      When EVAL_CF_EVAL_CHECKPOINT_ZERO=y and this path is non-empty, the run
+      evaluates baseline-only (checkpoint path is not loaded).
 
 config EVAL_CF_SPLIT
-    string "Validation split"
+    string "Evaluation split"
     default "valid"
 
 config EVAL_CF_BATCH_SIZE
@@ -1937,136 +1814,12 @@ config EVAL_CF_WORKER_CHUNK_SIZE
 config EVAL_CF_EVAL_CHECKPOINT_ZERO
     bool "Evaluate checkpoint-0 baseline (delta=0)"
     default y
-
-config EVAL_CF_HEAD_Q
-    bool "Evaluate Q head"
-    default y
-
-config EVAL_CF_HEAD_LOGZ
-    bool "Evaluate log(z) head"
-    default n
-
-config EVAL_CF_MODE_RAW
-    bool "Evaluate raw mode"
-    default y
-
-config EVAL_CF_MODE_CLUSTER
-    bool "Evaluate cluster mode"
-    default n
-
-config EVAL_CF_CLUSTER_MAP_PATH
-    string "Cluster map path"
-    default ""
-    depends on EVAL_CF_MODE_CLUSTER
-
-config EVAL_CF_MODE_FFN
-    bool "Evaluate FFN mode"
-    default n
-
-config EVAL_CF_FFN_VAL_INTERVAL
-    int "FFN validation interval (epochs)"
-    default 50
-    depends on EVAL_CF_MODE_FFN
     help
-      Run validation every N FFN epochs during exact-epoch FFN training in
-      eval-closed-form-cp. A final validation is always run at the last epoch.
-
-config EVAL_CF_FFN_NUM_EPOCHS
-    int "FFN exact training epochs before evaluation"
-    default 1000
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_CONVERGENCE_THRESHOLD
-    string
-    default "1e-6"
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_MAX_EPOCHS
-    int
-    default 1000
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_HIDDEN_DIMS
-    string "FFN hidden dims"
-    default "256,64"
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_ACTIVATION
-    string "FFN activation"
-    default "ReLU"
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_DROPOUT
-    string "FFN dropout"
-    default "0.0"
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_USE_LAYERNORM
-    bool "Use LayerNorm in FFN"
-    default n
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_OPTIMIZER
-    string "FFN optimizer"
-    default "Adam"
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_LR
-    string "FFN learning rate"
-    default "0.001"
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_WEIGHT_DECAY
-    string "FFN weight decay"
-    default "0.0"
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_BATCH_SIZE
-    int "FFN training batch size (0 = full-batch)"
-    default 0
-    depends on EVAL_CF_MODE_FFN
-    help
-      Mini-batch size for FFN fitting in eval-closed-form-cp.
-      Set 0 to keep the historical full-batch behavior.
-
-config EVAL_CF_FFN_DELTA_L2_COEF
-    string "FFN delta-output L2 coefficient"
-    default "0.0"
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_EARLY_STOP_ENABLE
-    bool "Enable FFN early stopping"
-    default n
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_EARLY_STOP_PATIENCE
-    int "FFN early-stop patience (validation checkpoints)"
-    default 10
-    depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_EARLY_STOP_ENABLE
-    help
-      Number of consecutive FFN validation checkpoints (as scheduled by
-      EVAL_CF_FFN_VAL_INTERVAL) with no val_correctness improvement before
-      stopping FFN training for that head.
-
-config EVAL_CF_FFN_PCA_ENABLE
-    bool "Enable PCA for FFN"
-    default y
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_FFN_PCA_DIM
-    int "PCA dimension"
-    default 128
-    depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_PCA_ENABLE
-
-config EVAL_CF_FFN_PCA_WHITEN
-    bool "PCA whiten"
-    default n
-    depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_PCA_ENABLE
-
-config EVAL_CF_FFN_PCA_RANDOM_STATE
-    int "PCA random state"
-    default 42
-    depends on EVAL_CF_MODE_FFN && EVAL_CF_FFN_PCA_ENABLE
+      When enabled together with a non-empty EVAL_CF_CHECKPOINT_PATH, eval-closed-form-cp
+      runs only the zero-bias (checkpoint-0) validation pass and does not load or apply
+      the configured bias checkpoint or LoRA adapter.
+      When disabled with a non-empty path, the configured checkpoint is evaluated without
+      a preceding zero-bias pass.
 
 config EVAL_CF_SAVE_GENERATED_ANSWERS
     bool "Save generated answers for each evaluation pass"
@@ -2076,16 +1829,6 @@ config EVAL_CF_ANSWERS_DIR
     string "Relative generated-answers output directory"
     default "predictions"
     depends on EVAL_CF_SAVE_GENERATED_ANSWERS
-
-config EVAL_CF_SAVE_BEST_FFN
-    bool "Save best FFN per head (by validation correctness)"
-    default n
-    depends on EVAL_CF_MODE_FFN
-
-config EVAL_CF_BEST_FFN_DIR
-    string "Relative best-FFN output directory"
-    default "best_ffn"
-    depends on EVAL_CF_MODE_FFN && EVAL_CF_SAVE_BEST_FFN
 
 config EVAL_CF_PLOT_ENABLE
     bool "Enable online plot updates"

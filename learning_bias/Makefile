@@ -18,10 +18,9 @@ export LB_GPU := $(GPU)
 
 .PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
-        baseline \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau tune-c-k-tau tune-tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -29,6 +28,11 @@ export LB_GPU := $(GPU)
 
 # ---------------------------------------------------------------------------
 # Help
+#
+# The standalone `baseline` Make target was removed. To evaluate the
+# unmodified model (zero logit bias) on a split, use eval-closed-form-cp with
+# CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO=y and a non-empty CONFIG_EVAL_CF_CHECKPOINT_PATH
+# (see help text under "Checkpoint evaluation").
 # ---------------------------------------------------------------------------
 
 help:
@@ -38,14 +42,12 @@ help:
 	@echo "    make LB_CONFIG_FILE=configs/targets/<target>.cfg menuconfig  - interactive config for that target"
 	@echo ""
 	@echo ""
-	@echo "  Baseline & learning:"
-	@echo "    make baseline LB_CONFIG_FILE=configs/targets/baseline.cfg:"
-	@echo "        Unmodified model on configured split"
-	@echo ""
+	@echo "  Learning:"
 	@echo "    make train-lora-split LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
 	@echo "        GRPO LoRA train/eval on train/valid/test YAML splits."
 	@echo "        Token caps: LORA_GRPO_MAX_COMPLETION_LENGTH (train) and LORA_EVAL_MAX_NEW_TOKENS (valid/test)."
 	@echo "        If DEVICE has multiple GPUs, defaults to torchrun DDP across them."
+	@echo "        Outputs: run dir under OUTPUT_DIR with checkpoints/, train_log.jsonl, summary files, and config snapshots."
 	@echo ""
 	@echo "    make train-lora-split TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
 	@echo "        Explicit DDP process count override."
@@ -53,131 +55,61 @@ help:
 	@echo "    make train-lora-split NO_TORCHRUN=1 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
 	@echo "        Force single-process debug run (disables auto-torchrun)."
 	@echo ""
-	@echo "    Resume: set CONFIG_RESUME_RUN_DIR to an existing train-lora-split run dir."
-	@echo "        It auto-resumes from the latest checkpoints/checkpoint-<step>."
-	@echo ""
-	@echo "    make build_counterfactual_dataset LB_CONFIG_FILE=configs/targets/build_counterfactual_dataset.cfg:"
-	@echo "        Generate counterfactual dataset"
-	@echo ""
 	@echo "    make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/build_confirmatory_dataset.cfg:"
 	@echo "        Generate dataset (outputs + correctness)"
-	@echo ""
-	@echo "    make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/qwen3_build_confirmatory_dataset.cfg:"
-	@echo "        Generate Hendrycks-Math confirmatory dataset with Qwen/Qwen3-4B"
-	@echo ""
-	@echo "    make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/olmo7b_build_confirmatory_dataset.cfg:"
-	@echo "        Generate Hendrycks-Math confirmatory dataset with allenai/OLMo-7B-hf"
-	@echo ""
-	@echo "    make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/mistral7b_build_confirmatory_dataset.cfg:"
-	@echo "        Generate Hendrycks-Math confirmatory dataset with mistralai/Mistral-7B-Instruct-v0.3"
-	@echo ""
-	@echo "    make calculate_log_z_from_dataset INPUT=... OUTPUT_PT=... TAU=... NUM_SAMPLED_POSITIONS=...:"
-	@echo "        Auto-detect JSONL or CSV and build log(z) checkpoint"	
-	@echo ""
-	@echo "    make calculate_iwre_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/calculate_iwre_from_confirmatory_dataset.cfg:"
-	@echo "        Calculate IWRE(y) from confirmatory JSONL (supports multi-GPU)"
-	@echo "        IWRE = importance-weighted reward estimator"
-	@echo "        Requires IWRE_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
-#	@echo "        **Formula:**"
-#	@echo "        - Per token **y**, average over sampled positions: reward **r** times indicator that the token is **y**, divided by reference policy mass **π₀(y | prefix)**."
-#	@echo "        \`\`\`"
-#	@echo "        IWRE_hat(y) = (1/N) * sum_rows sum_{t in sampled(row)}"
-#	@echo "                      1{token_t = y} * r(row) / pi0(y | prefix_t)"
-#	@echo ""
-#	@echo "        (1/M) * sum_j sum_k sum_l"
-#	@echo "          1{ Y_{j,k,t_{j,k,l}} = y } / pi0( y | X_j, Y_{j,k,1 : t_{j,k,l}-1} ) * r(Y_{j,k})"
-#	@echo "        \`\`\`"
-	@echo ""
-	@echo "    make calculate_A_B_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/calculate_A_B_from_confirmatory_dataset.cfg:"
-	@echo "        Calculate per-token A(y), B(y) from confirmatory JSONL (supports multi-GPU)"
-	@echo "        Requires AB_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
-	@echo ""
-	@echo "    make calculate_c_d LB_CONFIG_FILE=configs/targets/calculate_c_d.cfg:"
-	@echo "        Calculate per-token C(y), D(y) from confirmatory JSONL (supports multi-GPU)"
-	@echo "        Requires CD_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo "        Outputs: confirmatory JSONL rows (with correctness fields) + metadata/manifests in the configured output path."
 	@echo ""
 	@echo "    make calculate_row_token_mass_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/gsm8k_calculate_row_token_mass_from_confirmatory_dataset.cfg:"
 	@echo "        Calculate per-row token-mass sparse CSR matrix M[i,y] from confirmatory JSONL (supports multi-GPU)"
 	@echo "        Requires ROW_MASS_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo "        Outputs: ROW_MASS_OUTPUT_PT_PATH (.pt sparse CSR matrix), companion token-visit map"
+	@echo "                 (<output_stem>.token_visit_counts.npz with token_ids + visit_counts), and sidecar metadata (.metadata.json)."
 	@echo ""
 	@echo "    make calculate_row_length_vector_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/math_calculate_row_length_vector_from_confirmatory_dataset.cfg:"
 	@echo "        Calculate per-row vector from confirmatory JSONL"
 	@echo "        Modes: v[i]=T-LenInTokens(y_i) OR v[i]=corr(y_i)+LAMBDA*(T-LenInTokens(y_i)) OR v[i]=T/LenInTokens(y_i) OR v[i]=exp(corr(y_i)) OR v[i]=corr(y_i)"
 	@echo "        Requires ROW_LEN_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
 	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND"
+	@echo "        Outputs: ROW_LEN_OUTPUT_PT_PATH (.pt vector) and sidecar metadata (.metadata.json)."
 	@echo ""
-	@echo "    make calculate_log_zhat_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/calculate_log_zhat_from_confirmatory_dataset.cfg:"
-	@echo "        Calculate per-token ln(Z_hat(y)) from confirmatory JSONL (supports multi-GPU)"
-	@echo "        Requires LOG_ZHAT_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
-	@echo ""
-	@echo "    make transform_iwre_with_tau INPUT=... TAU=... [OUTPUT_PT=...]"
-	@echo "        Exact componentwise tau transform for IWRE .pt vector"
-#	@echo "        **Transformation:** same length vector; for each component **y** (scalar entry):"
-#	@echo "        \`\`\`"
-#	@echo "        out[y] = log( 1 + (exp(1/tau) - 1) * in[y] )"
-#	@echo "        \`\`\`"
-#	@echo "        (equivalently: **log1p( (exp(1/tau)-1) * in[y] )** with domain check **1 + (...) * in[y] > 0**)"
-	@echo ""
-	@echo "    make transform_A_B_with_tau INPUT=... TAU=... [OUTPUT_PT=...]"
-	@echo "        Componentwise transform for A/B tensor: out=ln(A+exp(1/tau)*B)"
-	@echo ""
-	@echo "    make transform_c_d INPUT=... TAU=... EPSILON=... FLOOR_FOR_UNSEEN_TOKENS=... [OUTPUT_PT=...]"
-	@echo "        Transform C/D tensor: unseen floor then out=ln((epsilon^(1/tau))*C + D)"
+	@echo "    make cluster-bias-from-visits LB_CONFIG_FILE=configs/targets/cluster_bias_from_visits.cfg:"
+	@echo "        Compute cluster-weighted bias stats from token visit counts + token-to-cluster map."
+	@echo "        Requires token-visit counts NPZ, token-to-cluster NPY, and input bias .pt."
+	@echo "        Optional outputs: OUTPUT_BIAS_PT=..., OUTPUT_JSON=..., OUTPUT_CSV=..."
+	@echo "        Always prints JSON summary to stdout (clusters + diagnostics), even when file outputs are omitted."
 	@echo ""
 	@echo "    make transform_vector_matrix_with_tau VECTOR_PT=... MATRIX_PT=... TAU=... [K=0.0] [OUTPUT_PT=...] [DEVICES=cuda:0,cuda:1] [DTYPE=float32] [CHUNK_COLS=0] [EPS=1e-12]"
 	@echo "        Multi-GPU ln(K + (vector^(1/tau)) @ matrix) for dense or sparse CSR matrices"
 	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND"
+	@echo "        Output: OUTPUT_PT (.pt vector) + sidecar metadata (.metadata.json)."
 	@echo ""
 	@echo "    make transform_laplacian_smoothing VECTOR_PT=... MATRIX_PT=... TAU=... LAMBDA=... [C_MODE=all_ones|sqrt_token_count] [TOP_R=0] [EPS=1e-8] [MAX_ITERS=500] [RTOL=1e-6] [ATOL=1e-8] [DEVICES=cuda:0,cuda:1] [DTYPE=float64] [OUTPUT_PT=...]"
 	@echo "        Laplacian-smooth bias with row-sharded multi-GPU CG when multiple CUDA devices are provided"
-	@echo ""
-	@echo "    make transform_A_B_multi_k_with_tau INPUT=... C=... K=... TAU=... [OUTPUT_PT=...]"
-	@echo "        Select (c,k) from ab_multi_k.pt then apply A/B tau transform"
-	@echo ""
-	@echo "    make transform_A_B_multi_k_with_tau_no_ln INPUT=... C=... K=... TAU=... [OUTPUT_PT=...]"
-	@echo "        Same as above but saves A+exp(1/tau)*B (no final ln); default OUTPUT_PT uses _ab_transformed_linear.pt"
-	@echo ""
-	@echo "    make LB_CONFIG_FILE=configs/targets/tune_c_k_tau.cfg tune-c-k-tau"
-	@echo "        Grid-search over c, k and tau; writes per-c matrices and best transformed .pt"
-	@echo ""
-	@echo "    make LB_CONFIG_FILE=configs/targets/tune_tau.cfg tune-tau"
-	@echo "        Tune tau with configurable skopt GP-BO or Optuna TPE backend"
+	@echo "        Output: OUTPUT_PT (.pt smoothed bias vector) + sidecar metadata (.metadata.json)."
 	@echo ""
 	@echo ""
 	@echo "  Cluster builders:"
 	@echo "    make build-answer-token-clusters LB_CONFIG_FILE=configs/targets/build_clusters.cfg:"
 	@echo "        Corpus-answer token clustering"
-	@echo ""
-	@echo "    make LB_CONFIG_FILE=configs/targets/build_vocab_clusters.cfg build-vocab-embedding-clusters:"
-	@echo "        Vocab embedding KMeans"
+	@echo "        Outputs: token_to_cluster.npy, cluster metadata/metrics, and run artifacts under configured output dir."
 	@echo ""
 	@echo ""
 	@echo "  Checkpoint evaluation:"
 	@echo "    make eval-closed-form-cp LB_CONFIG_FILE=configs/targets/eval_closed_form_cp.cfg  [CHECKPOINT=/path/to/checkpoint_or_vector.pt] [SPLIT=valid] [BATCH_SIZE=8] [WORKER_CHUNK_SIZE=0]:"
-	@echo "        One checkpoint (Q/log(z), raw/cluster/ffn)"
+	@echo "        Closed-form validation for one supported checkpoint path:"
+	@echo "          - .pt vector from transform_vector_matrix_with_tau"
+	@echo "          - .pt vector from transform_laplacian_smoothing"
+	@echo "          - .pt output from cluster-bias-from-visits (delta payload)"
+	@echo "          - LoRA adapter checkpoint directory"
+	@echo "        CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO (menuconfig) with CONFIG_EVAL_CF_CHECKPOINT_PATH:"
+	@echo "          - y + non-empty path: run ONLY checkpoint-0 (zero bias). Path is not loaded (LoRA adapter skipped;"
+	@echo "            .pt not read). Use for unmodified-model metrics; path may be a placeholder."
+	@echo "          - n + path: load and evaluate that checkpoint path (with optional baseline row only when"
+	@echo "            CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO=y and path is LoRA)."
+	@echo "        Optional make args: CHECKPOINT=... SPLIT=... BATCH_SIZE=... WORKER_CHUNK_SIZE=... (passed through to delta/eval_closed_form_cp.py)."
+	@echo "        Outputs: eval run dir with train_log.jsonl, summary.{csv,json}, metadata.json, best_checkpoint.txt,"
+	@echo "                 and optional prediction JSONL files."
 	@echo ""
-
-
-# Deprecated targets intentionally hidden from `make help`:
-# - make LB_CONFIG_FILE=configs/targets/learn_deltas.cfg learn-deltas
-# - make LB_CONFIG_FILE=configs/targets/learn_deltas_from_dataset.cfg learn-deltas-from-dataset
-# - make LB_CONFIG_FILE=configs/targets/reinforce_deltas.cfg reinforce-deltas
-# - make LB_CONFIG_FILE=configs/targets/eval_closed_form_cp_dym_ol_opt.cfg eval-closed-form-cp-dym-ol-opt
-# - make LB_CONFIG_FILE=configs/targets/eval_reinforce_cp.cfg eval-reinforce-cp
-# - make LB_CONFIG_FILE=configs/targets/test.cfg test
-#	@echo "    make defconfig         - create .config from default"
-#	@echo "    make olddefconfig      - apply defaults for new options"
-#	@echo "    make print-config      - print current config"
-#	@echo "    make verify-config     - verify config propagation"
-#	@echo "    make help              - show this help"
-#	@echo "    make lm-eval-smoke     - quick smoke test"
-#	@echo "    make lm-eval-run       - full eval run"
-#	@echo "    make lm-eval-inspect-prompts  - inspect prompts"
-#	@echo "    make lm-eval-summarize - summarize results"
-#	@echo "  Maintenance:"
-#	@echo "    make kill-gpu-processes  - kill ALL NVIDIA GPU-using processes system-wide"
-#	@echo "    make kill-gpu            - alias for kill-gpu-processes"
-#	@echo ""
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -220,11 +152,8 @@ lm-eval-summarize:
 	$(PYTHON) eval/summarize_results.py
 
 # ---------------------------------------------------------------------------
-# Baseline (unmodified model)
+# Delta learning
 # ---------------------------------------------------------------------------
-
-baseline:
-	$(PYTHON) delta/run_baseline.py
 
 train-lora-split:
 	@AUTO_NPROC="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config, get_devices; cfg=load_config(); print(len(get_devices(cfg)))" )"; \
@@ -248,10 +177,6 @@ train-lora-split:
 		echo "train-lora-split: single-process launch (NO_TORCHRUN=$(NO_TORCHRUN), nproc=$$NPROC)"; \
 		$(PYTHON) delta/train_lora_split.py; \
 	fi
-
-# ---------------------------------------------------------------------------
-# Delta learning
-# ---------------------------------------------------------------------------
 
 learn-deltas:
 	@PIPELINE_MODE="$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config, get_delta_logz_pipeline_mode; cfg=load_config(); print(get_delta_logz_pipeline_mode(cfg))" )"; \
@@ -466,6 +391,36 @@ calculate_log_zhat_from_confirmatory_dataset:
 	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
 	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	eval $$CMD
+
+cluster-bias-from-visits:
+	@VISITS_ARG="$${TOKEN_VISIT_COUNTS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CLUSTER_BIAS_TOKEN_VISIT_COUNTS_PATH',''))" )}"; \
+	CLUSTER_MAP_ARG="$${TOKEN_TO_CLUSTER:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CLUSTER_BIAS_TOKEN_TO_CLUSTER_PATH',''))" )}"; \
+	BIAS_ARG="$${BIAS_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CLUSTER_BIAS_INPUT_BIAS_PT_PATH',''))" )}"; \
+	OUTPUT_BIAS_ARG="$${OUTPUT_BIAS_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CLUSTER_BIAS_OUTPUT_BIAS_PT_PATH',''))" )}"; \
+	OUTPUT_JSON_ARG="$${OUTPUT_JSON:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CLUSTER_BIAS_OUTPUT_JSON_PATH',''))" )}"; \
+	OUTPUT_CSV_ARG="$${OUTPUT_CSV:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CLUSTER_BIAS_OUTPUT_CSV_PATH',''))" )}"; \
+	EMPTY_FILL_ARG="$${EMPTY_CLUSTER_FILL_VALUE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'CLUSTER_BIAS_EMPTY_CLUSTER_FILL_VALUE','0.0'))" )}"; \
+	OMIT_EMPTY_ARG="$${OMIT_EMPTY_CLUSTERS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_bool; cfg=load_config(); print('1' if get_bool(cfg,'CLUSTER_BIAS_OMIT_EMPTY_CLUSTERS',False) else '0')" )}"; \
+	STRICT_ARG="$${STRICT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_bool; cfg=load_config(); print('1' if get_bool(cfg,'CLUSTER_BIAS_STRICT',False) else '0')" )}"; \
+	if [ -z "$$(echo "$$VISITS_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TOKEN_VISIT_COUNTS is required (or set CLUSTER_BIAS_TOKEN_VISIT_COUNTS_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$CLUSTER_MAP_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TOKEN_TO_CLUSTER is required (or set CLUSTER_BIAS_TOKEN_TO_CLUSTER_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$BIAS_ARG" | tr -d '[:space:]')" ]; then \
+		echo "BIAS_PT is required (or set CLUSTER_BIAS_INPUT_BIAS_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/cluster_bias_from_visits.py --token-visit-counts \"$$VISITS_ARG\" --token-to-cluster \"$$CLUSTER_MAP_ARG\" --bias-pt \"$$BIAS_ARG\" --empty-cluster-fill-value \"$$EMPTY_FILL_ARG\""; \
+	if [ -n "$$(echo "$$OUTPUT_BIAS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --output-bias-pt \"$$OUTPUT_BIAS_ARG\""; fi; \
+	if [ -n "$$(echo "$$OUTPUT_JSON_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --output-json \"$$OUTPUT_JSON_ARG\""; fi; \
+	if [ -n "$$(echo "$$OUTPUT_CSV_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --output-csv \"$$OUTPUT_CSV_ARG\""; fi; \
+	if [ "$$OMIT_EMPTY_ARG" = "1" ] || [ "$$OMIT_EMPTY_ARG" = "y" ] || [ "$$OMIT_EMPTY_ARG" = "Y" ] || [ "$$OMIT_EMPTY_ARG" = "true" ] || [ "$$OMIT_EMPTY_ARG" = "TRUE" ]; then CMD="$$CMD --omit-empty-clusters"; fi; \
+	if [ "$$STRICT_ARG" = "1" ] || [ "$$STRICT_ARG" = "y" ] || [ "$$STRICT_ARG" = "Y" ] || [ "$$STRICT_ARG" = "true" ] || [ "$$STRICT_ARG" = "TRUE" ]; then CMD="$$CMD --strict"; fi; \
 	eval $$CMD
 
 transform_iwre_with_tau:
@@ -806,12 +761,6 @@ transform_A_B_multi_k_with_tau_no_ln:
 	if [ -n "$$(echo "$$MAX_ROWS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --max-rows \"$$MAX_ROWS_ARG\""; fi; \
 	if [ -n "$$(echo "$$UNSEEN_FILL_MODE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --unseen-fill-mode \"$$UNSEEN_FILL_MODE_ARG\""; fi; \
 	eval $$CMD
-
-tune-c-k-tau:
-	$(PYTHON) delta/tune_k_tau.py
-
-tune-tau:
-	$(PYTHON) delta/tune_tau.py
 
 # ---------------------------------------------------------------------------
 # REINFORCE

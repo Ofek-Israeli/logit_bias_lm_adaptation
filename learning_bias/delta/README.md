@@ -172,7 +172,9 @@ validation metrics are plotted on the same diagram.
 
 ### `make eval-closed-form-cp`
 
-Evaluates exactly one checkpoint selected by `CONFIG_EVAL_CF_CHECKPOINT_PATH`.
+Evaluates the checkpoint selected by `CONFIG_EVAL_CF_CHECKPOINT_PATH`, unless
+`CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO=y` with a non-empty path: then only the
+zero-bias (checkpoint-0) validation pass runs and the path is not loaded.
 Supports Q/log(z) head selection plus raw/cluster/FFN modes.
 
 Performance knobs for multi-GPU evaluation:

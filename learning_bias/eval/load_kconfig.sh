@@ -108,9 +108,6 @@ if [[ -z "$LM_EVAL_TASK" ]]; then
     export LM_EVAL_TASK="$(_resolve_lm_eval_task_from_split_yaml)"
 fi
 
-# Baseline
-export BASELINE_INDICES="$(_strip_quotes "${CONFIG_BASELINE_INDICES:-}")"
-
 # Delta Learning
 export DELTA_NUM_EPOCHS="${CONFIG_DELTA_NUM_EPOCHS:-1}"
 export DELTA_SEED="${CONFIG_DELTA_SEED:-42}"

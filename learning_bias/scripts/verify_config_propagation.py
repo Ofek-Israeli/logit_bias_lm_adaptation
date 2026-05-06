@@ -11,7 +11,6 @@ from config_loader import get_model_backend, get_str, load_config
 
 
 REQUIRED_BY_DESIGNATION: dict[str, list[str]] = {
-    "baseline": ["MODEL_NAME_OR_PATH", "DEVICE"],
     "train-lora-split": [
         "MODEL_NAME_OR_PATH",
         "DEVICE",
