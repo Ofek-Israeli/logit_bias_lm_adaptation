@@ -29,10 +29,10 @@ export LB_GPU := $(GPU)
 # ---------------------------------------------------------------------------
 # Help
 #
-# The standalone `baseline` Make target was removed. To evaluate the
-# unmodified model (zero logit bias) on a split, use eval-closed-form-cp with
-# CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO=y and a non-empty CONFIG_EVAL_CF_CHECKPOINT_PATH
-# (see help text under "Checkpoint evaluation").
+# The standalone `baseline` Make target was removed. To include an
+# unmodified-model (zero logit bias) pass, use eval-closed-form-cp with
+# CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO=y. When a checkpoint path is also set,
+# eval-closed-form-cp runs checkpoint-0 first and then the configured checkpoint.
 # ---------------------------------------------------------------------------
 
 help:
@@ -102,10 +102,9 @@ help:
 	@echo "          - .pt output from cluster-bias-from-visits (delta payload)"
 	@echo "          - LoRA adapter checkpoint directory"
 	@echo "        CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO (menuconfig) with CONFIG_EVAL_CF_CHECKPOINT_PATH:"
-	@echo "          - y + non-empty path: run ONLY checkpoint-0 (zero bias). Path is not loaded (LoRA adapter skipped;"
-	@echo "            .pt not read). Use for unmodified-model metrics; path may be a placeholder."
-	@echo "          - n + path: load and evaluate that checkpoint path (with optional baseline row only when"
-	@echo "            CONFIG_EVAL_CF_EVAL_CHECKPOINT_ZERO=y and path is LoRA)."
+	@echo "          - y + non-empty path: run checkpoint-0 (zero bias) FIRST, then load and evaluate that checkpoint path."
+	@echo "          - y + empty path: run ONLY checkpoint-0 (zero bias)."
+	@echo "          - n + path: load and evaluate ONLY that checkpoint path."
 	@echo "        Optional make args: CHECKPOINT=... SPLIT=... BATCH_SIZE=... WORKER_CHUNK_SIZE=... (passed through to delta/eval_closed_form_cp.py)."
 	@echo "        Outputs: eval run dir with train_log.jsonl, summary.{csv,json}, metadata.json, best_checkpoint.txt,"
 	@echo "                 and optional prediction JSONL files."

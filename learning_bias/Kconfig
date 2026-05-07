@@ -1790,7 +1790,7 @@ config EVAL_CF_CHECKPOINT_PATH
         - .pt output from cluster-bias-from-visits (dict with delta)
         - LoRA adapter checkpoint directory
       When EVAL_CF_EVAL_CHECKPOINT_ZERO=y and this path is non-empty, the run
-      evaluates baseline-only (checkpoint path is not loaded).
+      evaluates checkpoint-0 baseline first and then evaluates this checkpoint.
 
 config EVAL_CF_SPLIT
     string "Evaluation split"
@@ -1815,11 +1815,13 @@ config EVAL_CF_EVAL_CHECKPOINT_ZERO
     bool "Evaluate checkpoint-0 baseline (delta=0)"
     default y
     help
-      When enabled together with a non-empty EVAL_CF_CHECKPOINT_PATH, eval-closed-form-cp
-      runs only the zero-bias (checkpoint-0) validation pass and does not load or apply
-      the configured bias checkpoint or LoRA adapter.
-      When disabled with a non-empty path, the configured checkpoint is evaluated without
-      a preceding zero-bias pass.
+      When enabled, eval-closed-form-cp always evaluates the zero-bias
+      (checkpoint-0) validation pass.
+      - If EVAL_CF_CHECKPOINT_PATH is non-empty, checkpoint-0 runs first and the
+        configured checkpoint is evaluated afterward.
+      - If EVAL_CF_CHECKPOINT_PATH is empty, only checkpoint-0 is evaluated.
+      When disabled with a non-empty path, only the configured checkpoint is
+      evaluated.
 
 config EVAL_CF_SAVE_GENERATED_ANSWERS
     bool "Save generated answers for each evaluation pass"

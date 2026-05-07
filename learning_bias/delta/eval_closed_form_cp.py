@@ -367,8 +367,6 @@ def run_eval_closed_form_cp(
     backend = get_model_backend(cfg)
     checkpoint_path = checkpoint_override or get_str(cfg, "EVAL_CF_CHECKPOINT_PATH", "")
     eval_checkpoint_zero = get_bool(cfg, "EVAL_CF_EVAL_CHECKPOINT_ZERO", True)
-    zero_only_eval = eval_checkpoint_zero and bool(str(checkpoint_path).strip())
-
     cp: Path | None = None
     if checkpoint_path.strip():
         cp = Path(checkpoint_path)
@@ -408,21 +406,17 @@ def run_eval_closed_form_cp(
             "EVAL_CF_CHECKPOINT_PATH is required unless EVAL_CF_EVAL_CHECKPOINT_ZERO=y "
             "(baseline-only evaluation)."
         )
-    if backend != "openai_api" and cp and not zero_only_eval and not cp.exists():
+    if backend != "openai_api" and cp and not cp.exists():
         raise FileNotFoundError(f"Checkpoint path not found: {cp}")
-    if backend != "openai_api" and cp and zero_only_eval and not cp.exists():
-        log.warning(
-            "EVAL_CF_CHECKPOINT_PATH=%s not found; proceeding with zero-bias-only eval.",
-            cp,
-        )
+    baseline_only_eval = eval_checkpoint_zero and cp is None
 
     log.info(
-        "Starting eval-closed-form-cp: checkpoint=%s split=%s backend=%s eval_checkpoint_zero=%s zero_only=%s",
+        "Starting eval-closed-form-cp: checkpoint=%s split=%s backend=%s eval_checkpoint_zero=%s baseline_only=%s",
         cp if cp is not None else "<none>",
         split,
         backend,
         eval_checkpoint_zero,
-        zero_only_eval,
+        baseline_only_eval,
     )
     log.info("Model=%s devices=%s trust_remote=%s", model_name, devices, trust_remote)
     log.info(
@@ -565,45 +559,42 @@ def run_eval_closed_form_cp(
                 baseline_row["val_predictions_path"] = str(preds_path)
             rows.append(baseline_row)
 
-        if zero_only_eval:
-            log.info("Skipping LoRA adapter load due to EVAL_CF_EVAL_CHECKPOINT_ZERO=y and non-empty checkpoint path.")
-        else:
-            log.info("Detected LoRA adapter checkpoint directory: %s", cp)
-            lora_metrics = _evaluate_lora_adapter_validation(
-                adapter_path=cp,
-                model_name=model_name,
-                devices=devices,
-                trust_remote=trust_remote,
-                problems=problems,
-                max_length=max_length,
-                reward_mode=reward_mode_lora,
-                lambda_c=lambda_c,
-                lambda_l=lambda_l,
-                eval_cf_batch_size=eval_cf_batch_size,
-                eval_cf_worker_chunk_size=eval_cf_worker_chunk_size,
-                collect_predictions=save_generated_answers,
-                progress_log_every_batches=progress_every,
-                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
-                progress_label="lora_adapter_eval",
-            )
-            lora_row: dict[str, Any] = {
-                "checkpoint": str(cp),
-                "step": 0,
-                "cumulative_reward_evals": 0,
-                "val_correctness": float(lora_metrics["val_correctness"]),
-                "val_mean_reward": float(lora_metrics["val_mean_reward"]),
-                "val_mean_gen_length": float(lora_metrics["val_mean_gen_length"]),
-                "val_num_correct": int(lora_metrics["val_num_correct"]),
-                "val_total": int(lora_metrics["val_total"]),
-                "eval_backend": "lora_adapter",
-            }
-            if save_generated_answers and "predictions" in lora_metrics:
-                seq = "0002" if rows else "0001"
-                preds_path = answers_dir / f"val_predictions_{seq}_lora_adapter_eval.jsonl"
-                _write_predictions(lora_metrics.pop("predictions"), preds_path)
-                lora_row["val_predictions_path"] = str(preds_path)
-            rows.append(lora_row)
+        log.info("Detected LoRA adapter checkpoint directory: %s", cp)
+        lora_metrics = _evaluate_lora_adapter_validation(
+            adapter_path=cp,
+            model_name=model_name,
+            devices=devices,
+            trust_remote=trust_remote,
+            problems=problems,
+            max_length=max_length,
+            reward_mode=reward_mode_lora,
+            lambda_c=lambda_c,
+            lambda_l=lambda_l,
+            eval_cf_batch_size=eval_cf_batch_size,
+            eval_cf_worker_chunk_size=eval_cf_worker_chunk_size,
+            collect_predictions=save_generated_answers,
+            progress_log_every_batches=progress_every,
+            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
+            progress_label="lora_adapter_eval",
+        )
+        lora_row: dict[str, Any] = {
+            "checkpoint": str(cp),
+            "step": 0,
+            "cumulative_reward_evals": 0,
+            "val_correctness": float(lora_metrics["val_correctness"]),
+            "val_mean_reward": float(lora_metrics["val_mean_reward"]),
+            "val_mean_gen_length": float(lora_metrics["val_mean_gen_length"]),
+            "val_num_correct": int(lora_metrics["val_num_correct"]),
+            "val_total": int(lora_metrics["val_total"]),
+            "eval_backend": "lora_adapter",
+        }
+        if save_generated_answers and "predictions" in lora_metrics:
+            seq = "0002" if rows else "0001"
+            preds_path = answers_dir / f"val_predictions_{seq}_lora_adapter_eval.jsonl"
+            _write_predictions(lora_metrics.pop("predictions"), preds_path)
+            lora_row["val_predictions_path"] = str(preds_path)
+        rows.append(lora_row)
 
         if not rows:
             raise RuntimeError("No evaluation rows were produced for LoRA checkpoint path.")
@@ -629,7 +620,7 @@ def run_eval_closed_form_cp(
                 "max_length": int(max_length),
                 "reward_mode": reward_mode_lora,
                 "eval_checkpoint_zero": eval_checkpoint_zero,
-                "eval_zero_only": zero_only_eval,
+                "eval_zero_only": baseline_only_eval,
                 "save_generated_answers": save_generated_answers,
                 "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
                 "eval_backend": "lora_adapter",
@@ -641,9 +632,8 @@ def run_eval_closed_form_cp(
         print(f"Artifacts: {out_dir}")
         return {"out_dir": str(out_dir), "summary": best_row}
 
-    if cp is None and eval_checkpoint_zero:
+    if baseline_only_eval:
         log.info("Running baseline-only evaluation (no checkpoint path provided).")
-        zero_only_eval = True
 
     if cp is not None and _is_lora_adapter_checkpoint(cp) is False and cp.suffix != ".pt":
         raise ValueError(
@@ -668,7 +658,7 @@ def run_eval_closed_form_cp(
 
     vector_bias: torch.Tensor | None = None
     reward_mode_vector = get_reward_mode(cfg)
-    if cp is not None and not zero_only_eval:
+    if cp is not None:
         ckpt = torch.load(str(cp), map_location="cpu", weights_only=False)
         if isinstance(ckpt, torch.Tensor):
             vector_bias = _to_tensor(ckpt).flatten()
@@ -782,7 +772,7 @@ def run_eval_closed_form_cp(
             baseline_row["val_predictions_path"] = baseline_metrics["val_predictions_path"]
         rows.append(baseline_row)
 
-    if not zero_only_eval:
+    if cp is not None:
         if vector_bias is None:
             raise RuntimeError("Internal error: expected resolved vector bias for checkpoint evaluation.")
         metrics = _eval_bias(vector_bias.float(), "checkpoint_eval", reward_mode_used=reward_mode_vector)
@@ -827,7 +817,7 @@ def run_eval_closed_form_cp(
             "max_length": int(max_length),
             "reward_mode": reward_mode_vector,
             "eval_checkpoint_zero": eval_checkpoint_zero,
-            "eval_zero_only": zero_only_eval,
+            "eval_zero_only": baseline_only_eval,
             "accepted_checkpoint_sources": [
                 "transform_vector_matrix_with_tau (.pt vector)",
                 "transform_laplacian_smoothing (.pt vector)",
