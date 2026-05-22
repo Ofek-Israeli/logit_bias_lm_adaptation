@@ -26,7 +26,7 @@ export LB_GPU := $(GPU)
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_p_ns_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_p_ns_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset calculate_confirmatory_k_biases cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -82,6 +82,13 @@ help:
 	@echo "        Requires ROW_LEN_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
 	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND"
 	@echo "        Outputs: ROW_LEN_OUTPUT_PT_PATH (.pt vector) and sidecar metadata (.metadata.json)."
+	@echo ""
+	@echo "    make calculate_confirmatory_k_biases LB_CONFIG_FILE=configs/targets/calculate_confirmatory_k_biases.cfg:"
+	@echo "        Compute closed-form k-smoothed logit-bias vectors log(k1+zhat) and log(k2+zhat) from confirmatory artifacts."
+	@echo "        Requires K_BIASES_P_NS_JSON_PATH, K_BIASES_TOKEN_MASS_PT_PATH, K_BIASES_ROW_VECTOR_PT_PATH,"
+	@echo "                 K_BIASES_SPLIT_YAML_PATH, K_BIASES_CONFIRMATORY_JSONL_PATH, K_BIASES_WELL_SUPPORTED_N0,"
+	@echo "                 K_BIASES_Z_EPSILON, K_BIASES_RATIO_DELTA, K_BIASES_OUTPUT_K1_BIAS_PT_PATH, K_BIASES_OUTPUT_K2_BIAS_PT_PATH."
+	@echo "        Prints k1, ratio, k2 to stdout. Outputs two 1D float32 .pt bias tensors accepted by eval-closed-form-cp."
 	@echo ""
 	@echo "    make cluster-bias-from-visits LB_CONFIG_FILE=configs/targets/cluster_bias_from_visits.cfg:"
 	@echo "        Compute cluster-weighted bias stats from token visit counts + token-to-cluster map."
@@ -420,6 +427,81 @@ calculate_log_zhat_from_confirmatory_dataset:
 	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
 	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	eval $$CMD
+
+calculate_confirmatory_k_biases:
+	@P_NS_JSON_ARG="$${P_NS_JSON_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_P_NS_JSON_PATH',''))" )}"; \
+	TOKEN_MASS_ARG="$${TOKEN_MASS_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_TOKEN_MASS_PT_PATH',''))" )}"; \
+	ROW_VECTOR_ARG="$${ROW_VECTOR_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_ROW_VECTOR_PT_PATH',''))" )}"; \
+	SPLIT_YAML_ARG="$${SPLIT_YAML_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_SPLIT_YAML_PATH',''))" )}"; \
+	CONFIRMATORY_JSONL_ARG="$${CONFIRMATORY_JSONL_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_CONFIRMATORY_JSONL_PATH',''))" )}"; \
+	VALIDATION_SPLIT_KEY_ARG="$${VALIDATION_SPLIT_KEY:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_VALIDATION_SPLIT_KEY','valid'))" )}"; \
+	N0_ARG="$${WELL_SUPPORTED_N0:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_WELL_SUPPORTED_N0',''))" )}"; \
+	Z_EPSILON_ARG="$${Z_EPSILON:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_Z_EPSILON',''))" )}"; \
+	RATIO_DELTA_ARG="$${RATIO_DELTA:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_RATIO_DELTA',''))" )}"; \
+	OUTPUT_K1_ARG="$${OUTPUT_K1_BIAS_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_OUTPUT_K1_BIAS_PT_PATH',''))" )}"; \
+	OUTPUT_K2_ARG="$${OUTPUT_K2_BIAS_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_OUTPUT_K2_BIAS_PT_PATH',''))" )}"; \
+	OUTPUT_METADATA_ARG="$${OUTPUT_METADATA_JSON_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_OUTPUT_METADATA_JSON_PATH',''))" )}"; \
+	SEED_ARG="$${VALIDATION_SAMPLE_SEED:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_VALIDATION_SAMPLE_SEED',''))" )}"; \
+	EXTRA_MASK_ARG="$${EXTRA_TOKEN_MASK_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_EXTRA_TOKEN_MASK_PT_PATH',''))" )}"; \
+	SAMPLED_POS_ARG="$${SAMPLED_POSITIONS_PER_ROLLOUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_SAMPLED_POSITIONS_PER_ROLLOUT',''))" )}"; \
+	K2_TOL_ARG="$${K2_GOLDEN_TOL:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_K2_GOLDEN_TOL',''))" )}"; \
+	K2_MAX_ITERS_ARG="$${K2_GOLDEN_MAX_ITERS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_K2_GOLDEN_MAX_ITERS',''))" )}"; \
+	K2_INITIAL_UPPER_ARG="$${K2_INITIAL_UPPER:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_K2_INITIAL_UPPER',''))" )}"; \
+	K2_BRACKET_EXP_ARG="$${K2_MAX_BRACKET_EXPANSIONS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_K2_MAX_BRACKET_EXPANSIONS',''))" )}"; \
+	COMPUTE_DTYPE_ARG="$${COMPUTE_DTYPE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_COMPUTE_DTYPE','float64'))" )}"; \
+	DEVICE_ARG="$${DEVICE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_DEVICE','cpu'))" )}"; \
+	DEBUG_VAR_SCALE_ARG="$${DEBUG_VARIANCE_SCALE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_bool; cfg=load_config(); print('true' if get_bool(cfg,'K_BIASES_DEBUG_VARIANCE_SCALE',False) else 'false')" )}"; \
+	if [ -z "$$(echo "$$P_NS_JSON_ARG" | tr -d '[:space:]')" ]; then \
+		echo "P_NS_JSON_PATH is required (or set K_BIASES_P_NS_JSON_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$TOKEN_MASS_ARG" | tr -d '[:space:]')" ]; then \
+		echo "TOKEN_MASS_PT_PATH is required (or set K_BIASES_TOKEN_MASS_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$ROW_VECTOR_ARG" | tr -d '[:space:]')" ]; then \
+		echo "ROW_VECTOR_PT_PATH is required (or set K_BIASES_ROW_VECTOR_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$SPLIT_YAML_ARG" | tr -d '[:space:]')" ]; then \
+		echo "SPLIT_YAML_PATH is required (or set K_BIASES_SPLIT_YAML_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$CONFIRMATORY_JSONL_ARG" | tr -d '[:space:]')" ]; then \
+		echo "CONFIRMATORY_JSONL_PATH is required (or set K_BIASES_CONFIRMATORY_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$N0_ARG" | tr -d '[:space:]')" ]; then \
+		echo "WELL_SUPPORTED_N0 is required (or set K_BIASES_WELL_SUPPORTED_N0 in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$Z_EPSILON_ARG" | tr -d '[:space:]')" ]; then \
+		echo "Z_EPSILON is required (or set K_BIASES_Z_EPSILON in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$RATIO_DELTA_ARG" | tr -d '[:space:]')" ]; then \
+		echo "RATIO_DELTA is required (or set K_BIASES_RATIO_DELTA in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_K1_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_K1_BIAS_PT_PATH is required (or set K_BIASES_OUTPUT_K1_BIAS_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_K2_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_K2_BIAS_PT_PATH is required (or set K_BIASES_OUTPUT_K2_BIAS_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/calculate_confirmatory_k_biases.py --p-ns-json \"$$P_NS_JSON_ARG\" --token-mass-pt \"$$TOKEN_MASS_ARG\" --row-vector-pt \"$$ROW_VECTOR_ARG\" --split-yaml-path \"$$SPLIT_YAML_ARG\" --confirmatory-jsonl \"$$CONFIRMATORY_JSONL_ARG\" --validation-split-key \"$$VALIDATION_SPLIT_KEY_ARG\" --well-supported-n0 \"$$N0_ARG\" --z-epsilon \"$$Z_EPSILON_ARG\" --ratio-delta \"$$RATIO_DELTA_ARG\" --output-k1-bias-pt \"$$OUTPUT_K1_ARG\" --output-k2-bias-pt \"$$OUTPUT_K2_ARG\" --compute-dtype \"$$COMPUTE_DTYPE_ARG\" --device \"$$DEVICE_ARG\""; \
+	if [ -n "$$(echo "$$OUTPUT_METADATA_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --output-metadata-json \"$$OUTPUT_METADATA_ARG\""; fi; \
+	if [ -n "$$(echo "$$SEED_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --validation-sample-seed \"$$SEED_ARG\""; fi; \
+	if [ -n "$$(echo "$$EXTRA_MASK_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --extra-token-mask-pt \"$$EXTRA_MASK_ARG\""; fi; \
+	if [ -n "$$(echo "$$SAMPLED_POS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --sampled-positions-per-rollout \"$$SAMPLED_POS_ARG\""; fi; \
+	if [ -n "$$(echo "$$K2_TOL_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k2-golden-tol \"$$K2_TOL_ARG\""; fi; \
+	if [ -n "$$(echo "$$K2_MAX_ITERS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k2-golden-max-iters \"$$K2_MAX_ITERS_ARG\""; fi; \
+	if [ -n "$$(echo "$$K2_INITIAL_UPPER_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k2-initial-upper \"$$K2_INITIAL_UPPER_ARG\""; fi; \
+	if [ -n "$$(echo "$$K2_BRACKET_EXP_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k2-max-bracket-expansions \"$$K2_BRACKET_EXP_ARG\""; fi; \
+	if [ -n "$$(echo "$$DEBUG_VAR_SCALE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --debug-variance-scale \"$$DEBUG_VAR_SCALE_ARG\""; fi; \
 	eval $$CMD
 
 cluster-bias-from-visits:
