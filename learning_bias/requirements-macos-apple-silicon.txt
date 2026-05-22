@@ -1,0 +1,48 @@
+# macOS Apple Silicon requirements for learning_bias.
+#
+# Install the parent repo first from the repository root:
+#   pip install -e ".[hf,math,ifeval]"
+#
+# This file intentionally excludes Linux/NVIDIA-only packages from requirements.txt:
+# CUDA wheel indexes, +cu128 PyTorch wheels, dask-cuda, cuml-cu12, nvidia-*,
+# and vllm.
+
+transformers>=4.56.2
+torch>=2.6
+torchvision
+torchaudio
+accelerate>=1.4.0
+
+# train-lora-split: LoRA adapters (PEFT) + TRL GRPOTrainer.
+peft>=0.8.0
+trl>=0.24.0
+datasets>=4.7.0
+
+# Confirmatory / Pn / row-mass / IWRE pipeline (dataset_subset, config_loader, Makefile targets).
+kconfiglib
+pyyaml
+jsonlines
+
+matplotlib
+tqdm
+pandas
+numpy
+scikit-learn
+scikit-optimize
+optuna
+joblib
+safetensors
+sentence-transformers
+
+# Portable Dask packages. CUDA-backed Dask/RAPIDS packages are not available on macOS.
+dask>=2024.12.0
+distributed>=2024.12.0
+
+# minerva_math dependencies; also provided by the parent repo's [math] extra.
+sympy>=1.12
+antlr4-python3-runtime==4.11
+math_verify
+
+# IFEval dependencies; also provided by the parent repo's [ifeval] extra.
+langdetect
+immutabledict

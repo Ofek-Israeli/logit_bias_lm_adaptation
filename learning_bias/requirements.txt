@@ -23,10 +23,12 @@ accelerate>=1.4.0
 peft>=0.8.0
 trl>=0.24.0
 datasets>=4.7.0
+# Confirmatory / Pn / row-mass / IWRE pipeline (dataset_subset, config_loader, Makefile targets).
 kconfiglib
 pyyaml
-matplotlib
 jsonlines
+
+matplotlib
 tqdm
 pandas
 numpy

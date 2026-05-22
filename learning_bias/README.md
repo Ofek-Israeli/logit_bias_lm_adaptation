@@ -12,17 +12,32 @@ and focuses on the `Makefile` commands shown in the `help` section (configuratio
 
 ## Installation
 
-From the repository root:
+Linux/NVIDIA CUDA setup from the repository root:
 
 ```bash
-pip install -e ".[hf,math]"
+bash learning_bias/install_requirements.sh
+```
+
+Apple Silicon macOS setup from the repository root:
+
+```bash
+bash learning_bias/install_macos_apple_silicon.sh
+```
+
+If your default `python3` is older than 3.10, install Python 3.11 and use the same interpreter for install and `make`:
+
+```bash
+PYTHON=python3.11 bash learning_bias/install_macos_apple_silicon.sh
 cd learning_bias
-pip install -r requirements.txt
+PYTHON=python3.11 make calculate_p_ns_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/pns_calculate_p_ns_from_confirmatory_dataset.cfg
 ```
 
 Notes:
 
+- Both install scripts install `lm_eval` editable with `[hf,math,ifeval]` and then learning_bias requirements.
+- `jsonlines`, `pyyaml`, and `kconfiglib` are required for confirmatory/Pn targets (`dataset_subset`, `config_loader`).
 - `requirements.txt` already includes CUDA wheel indexes used by this project.
+- `requirements-macos-apple-silicon.txt` excludes CUDA/RAPIDS/vLLM packages that are not normal local macOS dependencies.
 - `lm_eval` and math task dependencies are required by evaluation and correctness logic.
 
 ## Makefile + Kconfig configuration workflow
@@ -106,6 +121,17 @@ Computes sparse row-token mass matrix `M[i,y]` from confirmatory JSONL.
 
 **Paper note:** In the paper, `Sigma_n |S_n|` is the `N * P` normalization factor for the mass matrix.
 **Numerical note:** To reduce underflow risk, this target computes `Sigma_n |S_n| * M` (equivalently `N * P * M`). This scaling is harmless for softmax-based use because it becomes an additive constant in log-space and is absorbed by softmax; however, when tuning additive-smoothing `k`, you should tune `Sigma_n |S_n| * k` (that is, `N * P * k`). For this reason, `Sigma_n |S_n|` is printed after the run.
+
+#### `make calculate_p_ns_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/pns_calculate_p_ns_from_confirmatory_dataset.cfg`
+
+Computes per-row `P_n = min(S, len_in_tokens(rollout_n))` from confirmatory JSONL.
+
+- Requires `PNS_SPLIT_YAML_PATH`.
+- Explicitly excludes rows mapped to the YAML `valid` split (same filtering rule used by row-mass target).
+- Output: `PNS_OUTPUT_JSON_PATH` containing:
+  - `p_n`: per-row list in retained-row order
+  - `p_total`: `Sigma_n P_n`
+  - `num_rows_matrix_n` (`N`) and filtering counters.
 
 
 #### `make calculate_row_length_vector_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/math_calculate_row_length_vector_from_confirmatory_dataset.cfg`

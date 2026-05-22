@@ -2,7 +2,13 @@ SHELL := /bin/bash
 BASE_DIR := $(shell pwd)
 # Prefer Miniforge RAPIDS env when installed (see docs / install script in CI images).
 RAPIDS_PYTHON := /opt/miniforge3/envs/rapids/bin/python3
-PYTHON := $(shell if [ -x $(RAPIDS_PYTHON) ]; then echo $(RAPIDS_PYTHON); else echo python3; fi)
+# Override with: make <target> PYTHON=python3.11
+# Prefer Python 3.10+ (matches install_macos_apple_silicon.sh / install_requirements.sh).
+PYTHON ?= $(shell \
+	if [ -x $(RAPIDS_PYTHON) ]; then echo $(RAPIDS_PYTHON); \
+	elif command -v python3.11 >/dev/null 2>&1 && python3.11 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then echo python3.11; \
+	elif command -v python3.10 >/dev/null 2>&1 && python3.10 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then echo python3.10; \
+	else echo python3; fi)
 # CuPy/RAPIDS look up CUDA libraries via CONDA_PREFIX when using env python directly.
 ifeq ($(PYTHON),$(RAPIDS_PYTHON))
 export CONDA_PREFIX := /opt/miniforge3/envs/rapids
@@ -20,7 +26,7 @@ export LB_GPU := $(GPU)
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_p_ns_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -64,6 +70,11 @@ help:
 	@echo "        Requires ROW_MASS_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
 	@echo "        Outputs: ROW_MASS_OUTPUT_PT_PATH (.pt sparse CSR matrix), companion token-visit map"
 	@echo "                 (<output_stem>.token_visit_counts.npz with token_ids + visit_counts), and sidecar metadata (.metadata.json)."
+	@echo ""
+	@echo "    make calculate_p_ns_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/pns_calculate_p_ns_from_confirmatory_dataset.cfg:"
+	@echo "        Compute per-row P_n=min(S, len_in_tokens(rollout_n)) from confirmatory JSONL"
+	@echo "        Requires PNS_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo "        Outputs: PNS_OUTPUT_JSON_PATH with p_n array and p_total=Sigma_n P_n."
 	@echo ""
 	@echo "    make calculate_row_length_vector_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/math_calculate_row_length_vector_from_confirmatory_dataset.cfg:"
 	@echo "        Calculate per-row vector from confirmatory JSONL"
@@ -340,6 +351,25 @@ calculate_row_token_mass_from_confirmatory_dataset:
 	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
 	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	eval $$CMD
+
+calculate_p_ns_from_confirmatory_dataset:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'PNS_INPUT_JSONL_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'PNS_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_JSON:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'PNS_OUTPUT_JSON_PATH',''))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set PNS_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
+		echo "S is required and must be > 0 (or set PNS_NUM_SAMPLED_POSITIONS in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_JSON is required (or set PNS_OUTPUT_JSON_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/compute_p_ns_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-json \"$$OUTPUT_ARG\""; \
 	eval $$CMD
 
 calculate_row_length_vector_from_confirmatory_dataset:
