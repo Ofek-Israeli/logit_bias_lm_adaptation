@@ -392,6 +392,13 @@ def _score_batch_row_mass(
     return used_positions, clamped_positions
 
 
+def _is_cuda_oom_error(exc: BaseException) -> bool:
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return True
+    msg = str(exc).lower()
+    return ("cuda" in msg and "out of memory" in msg) or "cuda out of memory" in msg
+
+
 def _worker_score_row_mass(
     *,
     worker_index: int,
@@ -432,6 +439,8 @@ def _worker_score_row_mass(
         clamped_positions = 0
         started = time.time()
         next_progress_log = int(progress_log_every) if progress_log_every > 0 else 0
+        active_batch_size = max(1, int(batch_size))
+        min_batch_size_used = active_batch_size
 
         row_index_accum: list[int] = []
         token_id_accum: list[int] = []
@@ -477,34 +486,86 @@ def _worker_score_row_mass(
                     rows_skipped_empty += 1
                     continue
                 pending.append(item)
-                if len(pending) >= batch_size:
-                    u, c = _score_batch_row_mass(
-                        items=pending,
-                        tokenizer=tokenizer,
-                        model=model,
-                        pad_token_id=pad_token_id,
-                        device=device,
-                        row_index_accum=row_index_accum,
-                        token_id_accum=token_id_accum,
-                        value_accum=value_accum,
-                    )
-                    used_positions += u
-                    clamped_positions += c
-                    pending.clear()
+                while len(pending) >= active_batch_size:
+                    batch_items = pending[:active_batch_size]
+                    while True:
+                        try:
+                            u, c = _score_batch_row_mass(
+                                items=batch_items,
+                                tokenizer=tokenizer,
+                                model=model,
+                                pad_token_id=pad_token_id,
+                                device=device,
+                                row_index_accum=row_index_accum,
+                                token_id_accum=token_id_accum,
+                                value_accum=value_accum,
+                            )
+                            used_positions += u
+                            clamped_positions += c
+                            del pending[:active_batch_size]
+                            break
+                        except Exception as exc:
+                            if not _is_cuda_oom_error(exc):
+                                raise
+                            if active_batch_size <= 1:
+                                raise RuntimeError(
+                                    f"[row_mass worker {worker_index}] CUDA OOM even at batch_size=1 on {device}"
+                                ) from exc
+                            prev_batch_size = active_batch_size
+                            active_batch_size = max(1, active_batch_size // 2)
+                            min_batch_size_used = min(min_batch_size_used, active_batch_size)
+                            log.warning(
+                                "[row_mass worker %d] CUDA OOM at batch_size=%d on %s; retrying with batch_size=%d",
+                                worker_index,
+                                prev_batch_size,
+                                device,
+                                active_batch_size,
+                            )
+                            if str(device).startswith("cuda:"):
+                                torch.cuda.empty_cache()
+                            batch_items = pending[:active_batch_size]
 
         if pending:
-            u, c = _score_batch_row_mass(
-                items=pending,
-                tokenizer=tokenizer,
-                model=model,
-                pad_token_id=pad_token_id,
-                device=device,
-                row_index_accum=row_index_accum,
-                token_id_accum=token_id_accum,
-                value_accum=value_accum,
-            )
-            used_positions += u
-            clamped_positions += c
+            while pending:
+                current_take = min(active_batch_size, len(pending))
+                batch_items = pending[:current_take]
+                while True:
+                    try:
+                        u, c = _score_batch_row_mass(
+                            items=batch_items,
+                            tokenizer=tokenizer,
+                            model=model,
+                            pad_token_id=pad_token_id,
+                            device=device,
+                            row_index_accum=row_index_accum,
+                            token_id_accum=token_id_accum,
+                            value_accum=value_accum,
+                        )
+                        used_positions += u
+                        clamped_positions += c
+                        del pending[:current_take]
+                        break
+                    except Exception as exc:
+                        if not _is_cuda_oom_error(exc):
+                            raise
+                        if active_batch_size <= 1:
+                            raise RuntimeError(
+                                f"[row_mass worker {worker_index}] CUDA OOM even at batch_size=1 on {device}"
+                            ) from exc
+                        prev_batch_size = active_batch_size
+                        active_batch_size = max(1, active_batch_size // 2)
+                        min_batch_size_used = min(min_batch_size_used, active_batch_size)
+                        current_take = min(active_batch_size, len(pending))
+                        batch_items = pending[:current_take]
+                        log.warning(
+                            "[row_mass worker %d] CUDA OOM at batch_size=%d on %s; retrying with batch_size=%d",
+                            worker_index,
+                            prev_batch_size,
+                            device,
+                            active_batch_size,
+                        )
+                        if str(device).startswith("cuda:"):
+                            torch.cuda.empty_cache()
 
         np.savez_compressed(
             worker_output_npz,
@@ -514,12 +575,14 @@ def _worker_score_row_mass(
         )
         elapsed_total = max(time.time() - started, 1e-9)
         log.info(
-            "[row_mass worker %d] done: rows=%d/%d, used_positions=%d, clamped=%d, elapsed=%.1fs",
+            "[row_mass worker %d] done: rows=%d/%d, used_positions=%d, clamped=%d, "
+            "effective_batch_size=%d, elapsed=%.1fs",
             worker_index,
             rows_processed,
             expected_rows,
             used_positions,
             clamped_positions,
+            min_batch_size_used,
             elapsed_total,
         )
 
@@ -533,6 +596,7 @@ def _worker_score_row_mass(
                 "clamped_positions": int(clamped_positions),
                 "worker_output_npz": str(worker_output_npz),
                 "vocab_size": int(runtime_vocab_size),
+                "min_batch_size_used": int(min_batch_size_used),
             }
         )
     except Exception as exc:  # pragma: no cover
@@ -586,6 +650,7 @@ def _run_score_row_mass(
     clamped_positions = 0
     runtime_vocab_size: int | None = None
     completed_output_files: list[Path] = []
+    min_batch_size_used_global: int | None = None
     for i in range(len(procs)):
         msg = result_queue.get()
         if msg.get("status") != "ok":
@@ -603,6 +668,11 @@ def _run_score_row_mass(
             raise RuntimeError(
                 f"Inconsistent row-mass worker vocab sizes: expected {runtime_vocab_size}, got {worker_vocab_size}"
             )
+        worker_min_batch = int(msg.get("min_batch_size_used", resolved["batch_size"]))
+        if min_batch_size_used_global is None:
+            min_batch_size_used_global = worker_min_batch
+        else:
+            min_batch_size_used_global = min(min_batch_size_used_global, worker_min_batch)
         completed_output_files.append(Path(str(msg["worker_output_npz"])))
         log.info(
             "Row-mass aggregation: completed_workers=%d/%d rows=%d used_positions=%d clamped=%d",
@@ -625,6 +695,7 @@ def _run_score_row_mass(
         "clamped_positions": int(clamped_positions),
         "worker_output_files": completed_output_files,
         "vocab_size": int(runtime_vocab_size or 0),
+        "min_batch_size_used": int(min_batch_size_used_global or int(resolved["batch_size"])),
     }
 
 
@@ -860,6 +931,7 @@ def main() -> None:
         "num_sampled_positions_per_trajectory": int(resolved["num_sampled_positions"]),
         "max_rows": int(resolved["max_rows"]),
         "batch_size_per_worker": int(resolved["batch_size"]),
+        "min_effective_batch_size_per_worker_used": int(scored.get("min_batch_size_used", resolved["batch_size"])),
         "progress_log_every_rows": int(resolved["progress_log_every"]),
         "vocab_size": int(runtime_vocab_size),
         "num_rows_matrix_n": int(rows_seen),
