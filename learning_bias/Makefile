@@ -26,7 +26,7 @@ export LB_GPU := $(GPU)
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_p_ns_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_p_ns_from_confirmatory_dataset calculate_row_length_vector_from_confirmatory_dataset calculate_log_zhat_from_confirmatory_dataset calculate_bias_with_combined_reward_vector cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -82,6 +82,13 @@ help:
 	@echo "        Requires ROW_LEN_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
 	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND"
 	@echo "        Outputs: ROW_LEN_OUTPUT_PT_PATH (.pt vector) and sidecar metadata (.metadata.json)."
+	@echo ""
+	@echo "    make calculate_bias_with_combined_reward_vector LB_CONFIG_FILE=configs/targets/calculate_bias_with_combined_reward_vector.cfg:"
+	@echo "        Compute closed-form bias vector ln(K + z @ M) on the YAML train subset, where"
+	@echo "        z_i = (1 + T/(length_i*lambda) * 1[correct_i])^(1/tau)."
+	@echo "        Requires COMBINED_BIAS_INPUT_JSONL_PATH, COMBINED_BIAS_SPLIT_YAML_PATH, COMBINED_BIAS_MATRIX_PT_PATH."
+	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND."
+	@echo "        Output: COMBINED_BIAS_OUTPUT_PT_PATH (.pt 1D vector, accepted by eval-closed-form-cp) + sidecar metadata (.metadata.json)."
 	@echo ""
 	@echo "    make cluster-bias-from-visits LB_CONFIG_FILE=configs/targets/cluster_bias_from_visits.cfg:"
 	@echo "        Compute cluster-weighted bias stats from token visit counts + token-to-cluster map."
@@ -388,6 +395,40 @@ calculate_row_length_vector_from_confirmatory_dataset:
 		exit 1; \
 	fi; \
 	CMD="$(PYTHON) delta/compute_row_length_vector_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --output-pt \"$$OUTPUT_ARG\" --t-constant \"$$T_ARG\" --value-mode \"$$MODE_ARG\" --length-lambda \"$$LAMBDA_ARG\" --max-rows \"$$MAX_ROWS_ARG\""; \
+	eval $$CMD
+
+calculate_bias_with_combined_reward_vector:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_INPUT_JSONL_PATH',''))" )}"; \
+	SPLIT_YAML_ARG="$${SPLIT_YAML:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_SPLIT_YAML_PATH',''))" )}"; \
+	MATRIX_ARG="$${MATRIX_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_MATRIX_PT_PATH',''))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_OUTPUT_PT_PATH',''))" )}"; \
+	T_ARG="$${T:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'COMBINED_BIAS_T',0))" )}"; \
+	LAMBDA_ARG="$${LAMBDA:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_LAMBDA','1.0'))" )}"; \
+	TAU_ARG="$${TAU:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_TAU','1.0'))" )}"; \
+	K_ARG="$${K:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_K','0.0'))" )}"; \
+	DEVICES_ARG="$${DEVICES:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_DEVICES',''))" )}"; \
+	DTYPE_ARG="$${DTYPE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_DTYPE','float32'))" )}"; \
+	CHUNK_COLS_ARG="$${CHUNK_COLS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'COMBINED_BIAS_CHUNK_COLS',0))" )}"; \
+	EPS_ARG="$${EPS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'COMBINED_BIAS_EPS','1e-12'))" )}"; \
+	MAX_ROWS_ARG="$${MAX_ROWS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'COMBINED_BIAS_MAX_ROWS',0))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set COMBINED_BIAS_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$SPLIT_YAML_ARG" | tr -d '[:space:]')" ]; then \
+		echo "SPLIT_YAML is required (or set COMBINED_BIAS_SPLIT_YAML_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$MATRIX_ARG" | tr -d '[:space:]')" ]; then \
+		echo "MATRIX_PT is required (or set COMBINED_BIAS_MATRIX_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set COMBINED_BIAS_OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/compute_bias_with_combined_reward_vector.py --input-jsonl \"$$INPUT_ARG\" --split-yaml-path \"$$SPLIT_YAML_ARG\" --matrix-pt \"$$MATRIX_ARG\" --output-pt \"$$OUTPUT_ARG\" --t-constant \"$$T_ARG\" --lambda \"$$LAMBDA_ARG\" --tau \"$$TAU_ARG\" --k \"$$K_ARG\" --dtype \"$$DTYPE_ARG\" --chunk-cols \"$$CHUNK_COLS_ARG\" --eps \"$$EPS_ARG\" --max-rows \"$$MAX_ROWS_ARG\""; \
+	if [ -n "$$(echo "$$DEVICES_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --devices \"$$DEVICES_ARG\""; fi; \
 	eval $$CMD
 
 calculate_log_zhat_from_confirmatory_dataset:

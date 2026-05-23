@@ -157,6 +157,28 @@ Details:
 - Does not use `MODEL_NAME_OR_PATH` or `MODEL_BACKEND`.
 - Outputs: `ROW_LEN_OUTPUT_PT_PATH` (`.pt`) + `.metadata.json`.
 
+#### `make calculate_bias_with_combined_reward_vector LB_CONFIG_FILE=configs/targets/calculate_bias_with_combined_reward_vector.cfg`
+
+Computes a closed-form bias vector from a confirmatory dataset and a row-token mass matrix `M`, on YAML `train` with explicit exclusion of YAML `valid`.
+
+For each retained train row `i`:
+
+- `base_i = 1 + (T / (length_i * lambda)) * 1[correct_i]`
+- `z_i = base_i ** (1 / tau)` (component-wise)
+
+Final output:
+
+- `delta = ln(K + z @ M)` (component-wise)
+
+Details:
+
+- Requires `COMBINED_BIAS_INPUT_JSONL_PATH`, `COMBINED_BIAS_SPLIT_YAML_PATH`, `COMBINED_BIAS_MATRIX_PT_PATH`, and `COMBINED_BIAS_OUTPUT_PT_PATH`.
+- Row filter: only rows whose problem key maps to YAML `train` and not YAML `valid` are retained. The input matrix `M` must be built with the same filter so that `len(z) == M.shape[0]`.
+- Supports dense and sparse-CSR `.pt` matrices and multi-GPU row sharding via `COMBINED_BIAS_DEVICES`.
+- Does not use `MODEL_NAME_OR_PATH` or `MODEL_BACKEND`.
+- Output: `COMBINED_BIAS_OUTPUT_PT_PATH` (`.pt` 1D vector of shape `[V]`) + sidecar `.metadata.json`.
+- The output `.pt` is directly accepted by `eval-closed-form-cp` as the checkpoint vector.
+
 #### `make cluster-bias-from-visits LB_CONFIG_FILE=configs/targets/cluster_bias_from_visits.cfg`
 
 Aggregates token bias into cluster-level statistics using token visits and token-to-cluster mapping.
