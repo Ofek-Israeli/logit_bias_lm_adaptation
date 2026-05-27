@@ -53,7 +53,7 @@ from config_loader import (  # noqa: E402
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
-EXPECTED_DESIGNATION = "calculate_row_length_vector_from_confirmatory_dataset"
+EXPECTED_DESIGNATION = "calculate_exp_r_vector"
 VALUE_MODE_LENGTH_GAP = "length_gap"
 VALUE_MODE_TCORR_PLUS_LAMBDA = "tcorr_plus_lambda_length_gap"
 VALUE_MODE_T_OVER_LENGTH = "t_over_length"

@@ -134,20 +134,18 @@ Computes per-row `P_n = min(S, len_in_tokens(rollout_n))` from confirmatory JSON
   - `num_rows_matrix_n` (`N`) and filtering counters.
 
 
-#### `make calculate_row_length_vector_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/math_calculate_row_length_vector_from_confirmatory_dataset.cfg`
+#### `make calculate_exp_r_vector LB_CONFIG_FILE=configs/targets/math_calculate_exp_r_vector.cfg`
 
-Computes per-row vector `v[i]` from confirmatory JSONL.
+Computes per-row vector `v[i] = exp(r_i)` from confirmatory JSONL, where `r_i` is the selected reward mode below.
 This calculation excludes the validation split defined in the provided YAML file.
 
-Modes:
+Reward modes (`r_i`):
 
-***Interpretation: Please bear in mind that these formulas define `v[i]` in transformed space (equivalently, `v[i] = exp(r_i)` for a corresponding reward `r_i`).***
-
-- `v[i] = T - LenInTokens(y_i)` corresponds to `r_i = ln(T - LenInTokens(y_i))`
-- `v[i] = corr(y_i) + LAMBDA * (T - LenInTokens(y_i))` corresponds to `r_i = ln(corr(y_i) + LAMBDA * (T - LenInTokens(y_i)))`
-- `v[i] = T / LenInTokens(y_i)` corresponds to `r_i = ln(T / LenInTokens(y_i))`
-- `v[i] = exp(corr(y_i))` corresponds to `r_i = corr(y_i) = is_correct(y_i) in {0, 1}`
-- `v[i] = corr(y_i)` corresponds to `r_i = ln(is_correct(y_i)) in {-infinity, 0}`
+- `ln(T - LenInTokens(y_i))`
+- `ln(corr(y_i) + LAMBDA * (T - LenInTokens(y_i)))`
+- `ln(T / LenInTokens(y_i))`
+- `corr(y_i)` (binary correctness in `{0, 1}`)
+- `reward` = `ln(corr(y_i))` (i.e. `ln(is_correct(y_i))`, with `0` when incorrect)
 
 
 Details:
@@ -163,8 +161,7 @@ Computes a closed-form bias vector from a confirmatory dataset and a row-token m
 
 For each retained train row `i`:
 
-- `base_i = 1 + (T / (length_i * lambda)) * 1[correct_i]`
-- `z_i = base_i ** (1 / tau)` (component-wise)
+- `z_i = accuracy(y_i) * (T / LenInTokens(y_i))^omega`
 
 Final output:
 

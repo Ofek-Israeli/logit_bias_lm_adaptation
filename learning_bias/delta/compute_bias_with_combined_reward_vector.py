@@ -4,14 +4,13 @@ r"""Compute closed-form bias vector ``ln(K + z @ M)`` from a confirmatory datase
 On the YAML ``train`` subset of the provided confirmatory dataset, excluding
 rows that also belong to YAML ``valid`` (``N`` rows):
 
-  base_i = 1 + (T / (length_i * lambda)) * 1[correct_i]
-  z_i    = base_i ** (1 / tau)                          (component-wise)
+  z_i    = accuracy(y_i) * (T / length_i) ** omega
   delta  = ln(K + z @ M)                                (component-wise)
 
 where:
+  - ``accuracy(y_i)`` is 1 if the row is marked correct, else 0.
   - ``length_i`` is the number of generated tokens for row ``i``.
-  - ``1[correct_i]`` is 1 if the row is marked correct, else 0.
-  - ``T``, ``lambda``, ``tau``, ``K`` are scalar hyperparameters.
+  - ``T``, ``omega``, ``K`` are scalar hyperparameters.
   - ``M`` is the input row-token mass matrix with shape ``[N, V]`` (dense or
     sparse CSR ``.pt``). ``V`` is the vocabulary size.
 
@@ -29,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -70,7 +70,7 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
             "Compute closed-form bias vector ln(K + z @ M) where "
-            "z_i = (1 + T / (length_i * lambda) * 1[correct_i])^(1/tau)."
+            "z_i = accuracy(y_i) * (T / length_i)^omega."
         )
     )
     parser.add_argument("--input-jsonl", default=None, help="Path to confirmatory JSONL file.")
@@ -83,13 +83,11 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--output-pt", default=None, help="Output .pt path for [V] bias vector.")
     parser.add_argument("--t-constant", type=int, default=None, help="Constant T in the z formula.")
     parser.add_argument(
-        "--lambda",
-        dest="lambda_",
+        "--omega",
         type=float,
         default=None,
-        help="Lambda denominator term (must be > 0).",
+        help="Exponent omega in (T / length_i)^omega.",
     )
-    parser.add_argument("--tau", type=float, default=None, help="Tau (must be > 0).")
     parser.add_argument("--k", type=float, default=None, help="Additive scalar K inside ln(K + z @ M).")
     parser.add_argument(
         "--devices",
@@ -155,12 +153,11 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
     matrix_pt = args.matrix_pt or get_str(cfg, "COMBINED_BIAS_MATRIX_PT_PATH", "")
     output_pt = args.output_pt or get_str(cfg, "COMBINED_BIAS_OUTPUT_PT_PATH", "")
     t_constant = int(args.t_constant) if args.t_constant is not None else get_int(cfg, "COMBINED_BIAS_T", 0)
-    lambda_val = (
-        float(args.lambda_)
-        if args.lambda_ is not None
-        else get_float(cfg, "COMBINED_BIAS_LAMBDA", 1.0)
+    omega = (
+        float(args.omega)
+        if args.omega is not None
+        else get_float(cfg, "COMBINED_BIAS_OMEGA", 1.0)
     )
-    tau = float(args.tau) if args.tau is not None else get_float(cfg, "COMBINED_BIAS_TAU", 1.0)
     k = float(args.k) if args.k is not None else get_float(cfg, "COMBINED_BIAS_K", 0.0)
     dtype_name = args.dtype or get_str(cfg, "COMBINED_BIAS_DTYPE", "float32") or "float32"
     chunk_cols = (
@@ -182,10 +179,8 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         raise ValueError("Missing output path (use --output-pt or COMBINED_BIAS_OUTPUT_PT_PATH).")
     if t_constant < 0:
         raise ValueError(f"T must be >= 0, got {t_constant}.")
-    if lambda_val <= 0.0:
-        raise ValueError(f"--lambda must be > 0, got {lambda_val}.")
-    if tau <= 0.0:
-        raise ValueError(f"--tau must be > 0, got {tau}.")
+    if not math.isfinite(omega):
+        raise ValueError(f"--omega must be finite, got {omega}.")
     if eps <= 0.0:
         raise ValueError(f"--eps must be > 0, got {eps}.")
     if chunk_cols < 0:
@@ -201,8 +196,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         "matrix_pt": str(Path(matrix_pt).expanduser().resolve()),
         "output_pt": str(Path(output_pt).expanduser().resolve()),
         "t_constant": int(t_constant),
-        "lambda_val": float(lambda_val),
-        "tau": float(tau),
+        "omega": float(omega),
         "k": float(k),
         "dtype_name": str(dtype_name),
         "chunk_cols": int(chunk_cols),
@@ -217,8 +211,7 @@ def _build_z_vector(
     input_jsonl: Path,
     train_problem_keys: set[tuple[str, str | None, int]],
     t_constant: int,
-    lambda_val: float,
-    tau: float,
+    omega: float,
     max_rows: int,
 ) -> tuple[torch.Tensor, dict[str, int]]:
     rows_seen_before_filter = 0
@@ -227,8 +220,6 @@ def _build_z_vector(
     rows_correct = 0
     rows_zero_length_correct = 0
     z_values: list[float] = []
-
-    inv_tau = 1.0 / float(tau)
 
     with input_jsonl.open("r", encoding="utf-8") as f:
         for line_no, line in enumerate(f, start=1):
@@ -261,12 +252,13 @@ def _build_z_vector(
                     rows_zero_length_correct += 1
                     raise ValueError(
                         f"Row marked correct but has length(y)=0 at row_index={row_index}; "
-                        "the formula's correctness term would divide by zero."
+                        "the formula's (T / length_i)^omega term would divide by zero."
                     )
-                base = 1.0 + float(t_constant) / (float(length_i) * float(lambda_val))
+                ratio = float(t_constant) / float(length_i)
+                z_val = ratio ** float(omega)
             else:
-                base = 1.0
-            z_values.append(base ** inv_tau)
+                z_val = 0.0
+            z_values.append(z_val)
             rows_kept_train += 1
 
     if rows_kept_train == 0:
@@ -301,8 +293,7 @@ def main() -> None:
     output_path = Path(resolved["output_pt"])
     metadata_path = _output_metadata_path(output_path)
     t_constant = int(resolved["t_constant"])
-    lambda_val = float(resolved["lambda_val"])
-    tau = float(resolved["tau"])
+    omega = float(resolved["omega"])
     k = float(resolved["k"])
     dtype_name = str(resolved["dtype_name"])
     chunk_cols = int(resolved["chunk_cols"])
@@ -329,8 +320,7 @@ def main() -> None:
         input_jsonl=input_jsonl,
         train_problem_keys=train_problem_keys,
         t_constant=t_constant,
-        lambda_val=lambda_val,
-        tau=tau,
+        omega=omega,
         max_rows=max_rows,
     )
     log.info(
@@ -374,8 +364,7 @@ def main() -> None:
         "matrix_pt_path": str(matrix_path),
         "output_pt_path": str(output_path),
         "t_constant": int(t_constant),
-        "lambda": float(lambda_val),
-        "tau": float(tau),
+        "omega": float(omega),
         "k": float(k),
         "eps": float(eps),
         "dtype": str(dtype).replace("torch.", ""),
