@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Extend confirmatory dataset continuations to a larger max token budget.
 
-This module reads an existing build_confirmatory_dataset run directory, reuses
+This module reads an existing confirmatory-dataset run directory, reuses
 its configuration artifacts, and extends each row's generated continuation up to
 a target generated-token cap (default: 5120).
 """
@@ -46,7 +46,7 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--source-run-dir",
-        default="/workspace/ofek-lm-evaluation-harness/learning_bias/outputs/hendrycks_math_confirmatory_ds/q_datasets/build_confirmatory_dataset/math",
+        default="/workspace/ofek-lm-evaluation-harness/learning_bias/outputs/hendrycks_math_confirmatory_ds/q_datasets/confirmatory-dataset/math",
         help="Path to source run directory containing outputs.jsonl + metadata/config snapshots.",
     )
     parser.add_argument(

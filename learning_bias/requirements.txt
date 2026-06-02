@@ -9,7 +9,7 @@
 #   https://download.pytorch.org/whl/cu128
 # +cu128 wheels are not on PyPI; the line below is required for pip -r installs.
 --extra-index-url https://download.pytorch.org/whl/cu128
-# RAPIDS libcuml / cuml-cu12 wheels (GPU KMeans for build-answer-token-clusters, optional vocab clustering).
+# RAPIDS libcuml / cuml-cu12 wheels (GPU KMeans for build-clusters, optional vocab clustering).
 --extra-index-url https://pypi.nvidia.com
 # If torch is upgraded but torchvision is left behind, imports can fail with:
 #   RuntimeError: operator torchvision::nms does not exist
@@ -19,11 +19,11 @@ torch==2.7.1+cu128
 torchvision==0.22.1+cu128
 torchaudio==2.7.1+cu128
 accelerate>=1.4.0
-# train-lora-split: LoRA adapters (PEFT) + TRL GRPOTrainer
+# train-lora: LoRA adapters (PEFT) + TRL GRPOTrainer
 peft>=0.8.0
 trl>=0.24.0
 datasets>=4.7.0
-# Confirmatory / Pn / row-mass / IWRE pipeline (dataset_subset, config_loader, Makefile targets).
+# Confirmatory closed-form pipeline (dataset_subset, config_loader, Makefile targets).
 kconfiglib
 pyyaml
 jsonlines
@@ -33,12 +33,10 @@ tqdm
 pandas
 numpy
 scikit-learn
-scikit-optimize
-optuna
 joblib
 safetensors
 sentence-transformers
-# --- RAPIDS / cuML (build-answer-token-clusters with CLUSTER_BACKEND=cuml; build-vocab-embedding-clusters with CLUSTER_VOCAB_BACKEND_CUML) ---
+# --- RAPIDS / cuML (build-clusters with CLUSTER_BACKEND=cuml; build-vocab-embedding-clusters with CLUSTER_VOCAB_BACKEND_CUML) ---
 # Requires Linux + NVIDIA GPU and a CUDA 12.x-compatible driver. Pip wheels need https://pypi.nvidia.com (line above).
 # Recommended alternative: conda/mamba (see learning_bias/Makefile RAPIDS_PYTHON / CONDA_PREFIX), e.g.:
 #   mamba create -n rapids -c rapidsai -c conda-forge -c nvidia python=3.11 cuda-version=12.4 cuml dask-cuda dask distributed
@@ -60,6 +58,3 @@ lm_eval
 # IFEval (lm_eval.tasks.ifeval; same as parent pyproject optional extra [ifeval])
 langdetect
 immutabledict
-# System (apt) dependencies (not installable via pip):
-#   apt-get update && apt-get install -y texlive-latex-base texlive-latex-extra
-# Required for: pdflatex (training curve PDF generation; e.g. learn-deltas / reinforce plots)

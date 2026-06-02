@@ -87,5 +87,5 @@ Install complete.
 
 Run learning_bias targets with the same Python used above, e.g.:
   cd learning_bias
-  PYTHON=python3.11 make calculate_sample_counts LB_CONFIG_FILE=...
+  PYTHON=python3.11 make sample-counts LB_CONFIG_FILE=...
 EOF

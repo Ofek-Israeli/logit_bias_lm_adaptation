@@ -13,12 +13,12 @@ torchvision
 torchaudio
 accelerate>=1.4.0
 
-# train-lora-split: LoRA adapters (PEFT) + TRL GRPOTrainer.
+# train-lora: LoRA adapters (PEFT) + TRL GRPOTrainer.
 peft>=0.8.0
 trl>=0.24.0
 datasets>=4.7.0
 
-# Confirmatory / Pn / row-mass / IWRE pipeline (dataset_subset, config_loader, Makefile targets).
+# Confirmatory closed-form pipeline (dataset_subset, config_loader, Makefile targets).
 kconfiglib
 pyyaml
 jsonlines
@@ -28,8 +28,6 @@ tqdm
 pandas
 numpy
 scikit-learn
-scikit-optimize
-optuna
 joblib
 safetensors
 sentence-transformers

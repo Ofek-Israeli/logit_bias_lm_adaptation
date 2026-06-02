@@ -11,18 +11,15 @@ from config_loader import get_model_backend, get_str, load_config
 
 
 REQUIRED_BY_DESIGNATION: dict[str, list[str]] = {
-    "train-lora-split": [
+    "train-lora": [
         "MODEL_NAME_OR_PATH",
         "DEVICE",
         "SPLIT_YAML_PATH",
         "LORA_NUM_EVAL_CHECKPOINTS",
     ],
-    "learn-deltas": ["MODEL_NAME_OR_PATH", "DEVICE", "DELTA_NUM_EPOCHS"],
-    "reinforce-deltas": ["MODEL_NAME_OR_PATH", "DEVICE", "REINFORCE_NUM_EPOCHS"],
     "build-clusters": ["MODEL_NAME_OR_PATH", "DEVICE", "CLUSTER_K"],
     "build-vocab-clusters": ["MODEL_NAME_OR_PATH", "DEVICE", "CLUSTER_VOCAB_K"],
-    "eval-closed-form-cp": ["MODEL_NAME_OR_PATH", "DEVICE", "EVAL_CF_CHECKPOINT_PATH"],
-    "eval-reinforce-cp": ["MODEL_NAME_OR_PATH", "DEVICE", "EVAL_RF_CHECKPOINT_PATHS"],
+    "evaluate": ["MODEL_NAME_OR_PATH", "DEVICE", "EVALUATE_CHECKPOINT_PATH"],
 }
 
 

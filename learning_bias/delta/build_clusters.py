@@ -560,7 +560,7 @@ def main() -> None:
 
     if backend != "cuml":
         raise ValueError(
-            "build-answer-token-clusters now requires CLUSTER_BACKEND='cuml' "
+            "build-clusters now requires CLUSTER_BACKEND='cuml' "
             "to distribute clustering across GPUs."
         )
     _prepend_rapids_ld_library_path()

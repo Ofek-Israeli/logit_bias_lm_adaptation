@@ -4,64 +4,37 @@ menu "Designation"
 
 choice
     prompt "Designation (active target configuration)"
-    default DESIGNATION_LEARN_DELTAS
+    default DESIGNATION_TRAIN_LORA
     help
       Select exactly one target designation. menuconfig will only expose
       options relevant to the selected target.
 
-config DESIGNATION_TRAIN_LORA_SPLIT
-    bool "train-lora-split"
+config DESIGNATION_TRAIN_LORA
+    bool "train-lora"
 
-config DESIGNATION_LEARN_DELTAS
-    bool "learn-deltas"
-
-config DESIGNATION_LEARN_DELTAS_FROM_DATASET
-    bool "learn-deltas-from-dataset"
-
-config DESIGNATION_REINFORCE_DELTAS
-    bool "reinforce-deltas"
-
-config DESIGNATION_BUILD_LOGZ_DATASET
-    bool "build_counterfactual_dataset"
-
-config DESIGNATION_BUILD_Q_DATASET
-    bool "build_confirmatory_dataset"
-
-config DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
-    bool "calculate_iwre_from_confirmatory_dataset"
-
-config DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET
-    bool "calculate_A_B_from_confirmatory_dataset"
-
-config DESIGNATION_CALCULATE_C_D
-    bool "calculate_c_d"
+config DESIGNATION_CONFIRMATORY_DATASET
+    bool "confirmatory-dataset"
 
 config DESIGNATION_IPS_MATRIX
     bool "ips_matrix"
 
-config DESIGNATION_CALCULATE_SAMPLE_COUNTS
-    bool "calculate_sample_counts"
+config DESIGNATION_SAMPLE_COUNTS
+    bool "sample-counts"
 
-config DESIGNATION_CALCULATE_EXP_R_VECTOR
-    bool "calculate_exp_r_vector"
+config DESIGNATION_EXP_R_VECTOR
+    bool "exp-r-vector"
+
+config DESIGNATION_LOG_BIAS
+    bool "log-bias"
 
 config DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
     bool "calculate_bias_with_combined_reward_vector"
 
-config DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET
-    bool "calculate_log_zhat_from_confirmatory_dataset"
+config DESIGNATION_TRANSFORM_BIAS_BY_CLUSTER_VISITS
+    bool "transform-bias-by-cluster-visits"
 
-config DESIGNATION_CLUSTER_BIAS_FROM_VISITS
-    bool "cluster-bias-from-visits"
-
-config DESIGNATION_TRANSFORM_A_B_WITH_TAU
-    bool "transform_A_B_with_tau"
-
-config DESIGNATION_TRANSFORM_C_D
-    bool "transform_c_d"
-
-config DESIGNATION_TRANSFORM_LAPLACIAN_SMOOTHING
-    bool "transform_laplacian_smoothing"
+config DESIGNATION_LAPLACIAN_SMOOTHED_LOG_BIAS
+    bool "laplacian-smoothed-log-bias"
 
 config DESIGNATION_BUILD_CLUSTERS
     bool "build-clusters"
@@ -69,14 +42,8 @@ config DESIGNATION_BUILD_CLUSTERS
 config DESIGNATION_BUILD_VOCAB_CLUSTERS
     bool "build-vocab-clusters"
 
-config DESIGNATION_EVAL_CLOSED_FORM_CP
-    bool "eval-closed-form-cp"
-
-config DESIGNATION_EVAL_CLOSED_FORM_CP_DYM_OL_OPT
-    bool "eval-closed-form-cp-dym-ol-opt"
-
-config DESIGNATION_EVAL_REINFORCE_CP
-    bool "eval-reinforce-cp"
+config DESIGNATION_EVALUATE
+    bool "evaluate"
 
 config DESIGNATION_TEST
     bool "test"
@@ -85,29 +52,18 @@ endchoice
 
 config DESIGNATION
     string "Designation string"
-    default "train-lora-split" if DESIGNATION_TRAIN_LORA_SPLIT
-    default "learn-deltas" if DESIGNATION_LEARN_DELTAS
-    default "learn-deltas-from-dataset" if DESIGNATION_LEARN_DELTAS_FROM_DATASET
-    default "reinforce-deltas" if DESIGNATION_REINFORCE_DELTAS
-    default "build_counterfactual_dataset" if DESIGNATION_BUILD_LOGZ_DATASET
-    default "build_confirmatory_dataset" if DESIGNATION_BUILD_Q_DATASET
-    default "calculate_iwre_from_confirmatory_dataset" if DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
-    default "calculate_A_B_from_confirmatory_dataset" if DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET
-    default "calculate_c_d" if DESIGNATION_CALCULATE_C_D
+    default "train-lora" if DESIGNATION_TRAIN_LORA
+    default "confirmatory-dataset" if DESIGNATION_CONFIRMATORY_DATASET
     default "ips_matrix" if DESIGNATION_IPS_MATRIX
-    default "calculate_sample_counts" if DESIGNATION_CALCULATE_SAMPLE_COUNTS
-    default "calculate_exp_r_vector" if DESIGNATION_CALCULATE_EXP_R_VECTOR
+    default "sample-counts" if DESIGNATION_SAMPLE_COUNTS
+    default "exp-r-vector" if DESIGNATION_EXP_R_VECTOR
+    default "log-bias" if DESIGNATION_LOG_BIAS
     default "calculate_bias_with_combined_reward_vector" if DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
-    default "calculate_log_zhat_from_confirmatory_dataset" if DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET
-    default "cluster-bias-from-visits" if DESIGNATION_CLUSTER_BIAS_FROM_VISITS
-    default "transform_A_B_with_tau" if DESIGNATION_TRANSFORM_A_B_WITH_TAU
-    default "transform_c_d" if DESIGNATION_TRANSFORM_C_D
-    default "transform_laplacian_smoothing" if DESIGNATION_TRANSFORM_LAPLACIAN_SMOOTHING
+    default "transform-bias-by-cluster-visits" if DESIGNATION_TRANSFORM_BIAS_BY_CLUSTER_VISITS
+    default "laplacian-smoothed-log-bias" if DESIGNATION_LAPLACIAN_SMOOTHED_LOG_BIAS
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
-    default "eval-closed-form-cp" if DESIGNATION_EVAL_CLOSED_FORM_CP
-    default "eval-closed-form-cp-dym-ol-opt" if DESIGNATION_EVAL_CLOSED_FORM_CP_DYM_OL_OPT
-    default "eval-reinforce-cp" if DESIGNATION_EVAL_REINFORCE_CP
+    default "evaluate" if DESIGNATION_EVALUATE
     default "test" if DESIGNATION_TEST
     help
       Canonical target designation string. Scripts hard-validate this value.
@@ -127,15 +83,10 @@ config MODEL_NAME_OR_PATH
 config DEVICE
     string "Device list"
     default "cuda:0"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
     help
       Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
       or "cpu". All designated targets parse this setting for device usage.
-
-      build_counterfactual_dataset uses this list directly:
-        - if one effective device is configured, it runs single-process,
-        - if multiple CUDA devices are configured, it auto-enables
-          per-GPU worker parallelism for dataset materialization.
 
       Note: setting LB_GPU overrides DEVICE to a single "cuda:N" entry.
 
@@ -202,24 +153,23 @@ config VLLM_SERVED_MODEL_NAME
 config OUTPUT_DIR
     string "Output directory"
     default "outputs"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
 
 config SPLIT_YAML_PATH
     string "Split YAML path"
     default "train_valid_test.yaml"
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
     help
       YAML file defining train/valid/test/cluster subsets.
 
 config DELTA_MAX_LENGTH
     int "Max generation length"
     default 512
-    depends on !DESIGNATION_TRAIN_LORA_SPLIT && !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
+    depends on !DESIGNATION_TRAIN_LORA && !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
 choice
     prompt "Reward mode"
     default REWARD_MODE_CORRECTNESS
-    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST
+    depends on DESIGNATION_TEST
 
 config REWARD_MODE_CORRECTNESS
     bool "correctness (binary 0/1)"
@@ -232,22 +182,22 @@ endchoice
 config REWARD_LAMBDA_CORRECTNESS
     string "Lambda for correctness term"
     default "1.0"
-    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST)
+    depends on REWARD_MODE_CORRECTNESS_LENGTH && DESIGNATION_TEST
 
 config REWARD_LAMBDA_LENGTH
     string "Lambda for length penalty term"
     default "1.0"
-    depends on REWARD_MODE_CORRECTNESS_LENGTH && (DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS || DESIGNATION_TEST)
+    depends on REWARD_MODE_CORRECTNESS_LENGTH && DESIGNATION_TEST
 
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
     default n
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
 config MC_FORCE_EXPLANATION_THEN_ANSWER
     bool "Force MC response format: explanation first, answer second"
     default y
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
     help
       For multiple-choice tasks (for example GPQA), append response-format
       instructions so the model writes explanation text first and a final
@@ -256,7 +206,7 @@ config MC_FORCE_EXPLANATION_THEN_ANSWER
 config CONFIRMATORY_STORE_EXPLANATION_ONLY
     bool "Store explanation-only text in confirmatory dataset rows"
     default y
-    depends on DESIGNATION_BUILD_Q_DATASET
+    depends on DESIGNATION_CONFIRMATORY_DATASET
     help
       When building confirmatory datasets, persist only explanation text in
       generated_text (without "Explanation:" prefix or final answer line).
@@ -264,7 +214,7 @@ config CONFIRMATORY_STORE_EXPLANATION_ONLY
 config MC_STRICT_FINAL_ANSWER_PARSING
     bool "Score MC using strict final answer parsing"
     default y
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
     help
       For MC correctness checks, extract the final answer letter only from
       explicit answer markers (e.g., "Answer: (B)") and ignore incidental
@@ -273,7 +223,7 @@ config MC_STRICT_FINAL_ANSWER_PARSING
 choice
     prompt "Hendrycks-MATH prompt mode"
     default HENDRYCKS_PROMPT_MODE_SIMPLE
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
 config HENDRYCKS_PROMPT_MODE_SIMPLE
     bool "Simple prompt: Problem/Answer"
@@ -294,12 +244,12 @@ config HENDRYCKS_PROMPT_MODE
     string "Hendrycks prompt mode string"
     default "simple_problem_answer" if HENDRYCKS_PROMPT_MODE_SIMPLE
     default "final_answer_contract" if HENDRYCKS_PROMPT_MODE_FINAL_ANSWER_CONTRACT
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
 choice
     prompt "Hendrycks-MATH extraction mode"
     default HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
 config HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
     bool "last non-nested $...$ OR last boxed"
@@ -319,19 +269,18 @@ config HENDRYCKS_EXTRACTION_MODE
     string "Hendrycks extraction mode string"
     default "last_dollar_or_last_boxed" if HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
     default "final_line_then_last_dollar" if HENDRYCKS_EXTRACTION_MODE_FINAL_LINE_THEN_LAST_DOLLAR
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_IPS_MATRIX && !DESIGNATION_CALCULATE_SAMPLE_COUNTS && !DESIGNATION_CALCULATE_EXP_R_VECTOR && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
 config RUN_NAME
     string "Run name"
     default ""
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
 
 config RESUME_RUN_DIR
     string "Resume into existing run directory"
     default ""
-    depends on !DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET && !DESIGNATION_CALCULATE_C_D && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_TRANSFORM_A_B_WITH_TAU && !DESIGNATION_TRANSFORM_C_D
+    depends on !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
     help
-      For train-lora-split, when this points to an existing run directory,
+      For train-lora, when this points to an existing run directory,
       training resumes from the latest checkpoint in:
         <RESUME_RUN_DIR>/checkpoints/checkpoint-<step>
       and continues writing metrics/artifacts into the same run directory.
@@ -339,8 +288,8 @@ config RESUME_RUN_DIR
 
 endmenu
 
-menu "train-lora-split target config"
-    depends on DESIGNATION_TRAIN_LORA_SPLIT
+menu "train-lora target config"
+    depends on DESIGNATION_TRAIN_LORA
 
 config LORA_GRPO_MAX_COMPLETION_LENGTH
     int "Max completion tokens for GRPO training rollouts"
@@ -364,7 +313,7 @@ config LORA_GRPO_REWARD_LAMBDA_LENGTH
     default "1.0"
 
 choice
-    prompt "GRPO objective mode (train-lora-split)"
+    prompt "GRPO objective mode (train-lora)"
     default LORA_GRPO_OBJECTIVE_CORRECTNESS_MINUS_LENGTH
 
 config LORA_GRPO_OBJECTIVE_CORRECTNESS_MINUS_LENGTH
@@ -377,7 +326,7 @@ config LORA_GRPO_OBJECTIVE_CORR_T_OVER_LENGTH
     bool "corr*T/length"
     help
       Objective = correctness * T / length
-      For zero-length generations, train-lora-split returns 0.
+      For zero-length generations, train-lora returns 0.
 
 endchoice
 
@@ -386,7 +335,7 @@ config LORA_GRPO_OBJECTIVE_MODE
     default "correctness - length/max_length" if LORA_GRPO_OBJECTIVE_CORRECTNESS_MINUS_LENGTH
     default "corr*T/length" if LORA_GRPO_OBJECTIVE_CORR_T_OVER_LENGTH
     help
-      String consumed by train_lora_split.py to select objective behavior.
+      String consumed by train_lora.py to select objective behavior.
 
 config LORA_EVAL_MAX_NEW_TOKENS
     int "Max generated tokens for valid/test evaluation"
@@ -467,222 +416,21 @@ config LORA_LOGGING_STEPS
     int "Trainer logging interval (steps)"
     default 10
 
-config LORA_EVAL_CF_CONFIG_PATH
-    string "Optional eval-closed-form-cp config path for valid/test scoring"
+config LORA_EVALUATE_CONFIG_PATH
+    string "Optional evaluate config path for valid/test scoring"
     default ""
     help
-      When set, train-lora-split runs validation and final test scoring through
-      eval_closed_form_cp.py using this config as a base. Runtime overrides from
+      When set, train-lora runs validation and final test scoring through
+      evaluate.py using this config as a base. Runtime overrides from
       train-lora are applied for checkpoint path, split, device list, output
       token cap (from LORA_EVAL_MAX_NEW_TOKENS), and checkpoint-zero
       evaluation toggle.
 
 endmenu
 
-menu "learn-deltas/build_counterfactual_dataset target config"
-    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_BUILD_LOGZ_DATASET
 
-config DELTA_TAU
-    string "Tau"
-    default "1.0"
-
-config DELTA_NUM_SAMPLED_POSITIONS
-    int "Positions subsampled per trajectory (0 = all)"
-    default 2
-
-config DELTA_NUM_CANDIDATE_TOKENS
-    int "Candidate tokens forced per position (0 = all)"
-    default 0
-    range 1 2147483647 if DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
-    help
-      Legacy mode keeps the original behavior where 0 means "all vocab".
-      In build_counterfactual_dataset paper z-first mode, this must be > 0 because
-      candidates are sampled from model logits without replacement.
-
-config DELTA_CONTINUATION_BATCH_SIZE
-    int "Batch size for continuation generation"
-    default 8
-    help
-      Number of (position, token) rows generated in one continuation forward
-      pass, per worker/device.
-
-      Think of this as "micro-batch size" inside each worker:
-        - larger -> better GPU utilization, higher memory use
-        - smaller -> lower memory use, more kernel launch overhead
-
-      This is NOT automatically computed from GPU count.
-      In multi-GPU worker mode, every worker uses this value independently.
-      Approximate total concurrent rows ~= active_workers * this value.
-      For build_counterfactual_dataset, active_workers is auto-derived from DEVICE
-      when more than one CUDA device is listed.
-
-config DELTA_TRAJ_BATCH_SIZE
-    int "Number of trajectories to generate in parallel"
-    default 4
-    help
-      Number of problems grouped into one outer learn-deltas batch.
-
-      In single-process mode:
-        - this is the trajectory-generation batch size on one device.
-
-      In multi-GPU worker mode:
-        - this controls how many problem-items are dispatched per parent batch,
-          which affects how well workers stay busy.
-
-      This is not a direct function of GPU count, but practical tuning usually
-      scales with available workers. A common rule of thumb is to keep
-      DELTA_TRAJ_BATCH_SIZE >= number_of_workers to reduce idle devices.
-
-config DELTA_NUM_CONTINUATIONS
-    int "M continuations per (position, token)"
-    default 1
-
-config DELTA_PAPER_TRAJECTORY_TEMPERATURE
-    string "Paper mode trajectory/prefix sampling temperature"
-    default "0.7"
-    depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
-    help
-      Sampling temperature for trajectory generation (which defines prefixes)
-      in build_counterfactual_dataset when paper z-first mode is active.
-
-config DELTA_PAPER_CONTINUATION_TEMPERATURE
-    string "Paper mode continuation sampling temperature"
-    default "0.7"
-    depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
-    help
-      Sampling temperature for continuation generation in build_counterfactual_dataset
-      when paper z-first mode is active.
-
-config DELTA_PAPER_FIXED_TOKEN_TEMPERATURE
-    string "Paper mode fixed-token sampling temperature"
-    default "1.0"
-    depends on DESIGNATION_BUILD_LOGZ_DATASET && DELTA_LOGZ_ENABLE && DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
-    help
-      Sampling temperature for choosing fixed middle token candidates from the
-      model next-token distribution in build_counterfactual_dataset paper z-first mode.
-      Candidate sampling is without replacement.
-
-config DELTA_MODEL_DEVICE_MAP
-    string "HF model device_map override"
-    default ""
-    help
-      Passed to Hugging Face AutoModelForCausalLM.from_pretrained(..., device_map=...).
-      This Kconfig field is a single string; use one of the forms below.
-
-      Empty (default): learn-deltas uses the first comma-separated entry from DEVICE
-      as a single-device load (e.g. DEVICE="cuda:0,cuda:1" -> device_map="cuda:0").
-
-      Non-empty string values you can set (HF / Accelerate string device_map modes):
-        - "auto"          -- let Accelerate place layers across available GPUs
-        - "balanced"      -- balance layer placement by estimated memory
-        - "sequential"    -- fill GPUs in index order
-      Single-device placement (whole model on one device):
-        - "cuda:0", "cuda:1", ...  -- a specific GPU
-        - "cpu"                    -- CPU (slow; mostly for debugging)
-
-      When DEVICE lists multiple GPUs, any non-empty value here disables the
-      multi-process LearnDeltaWorkerPool and loads one model in this process
-      with this device_map.
-
-      Not supported via this text field: a Python dict mapping layer names to
-      devices. Use code or a small loader script if you need a custom dict map.
-
-      Requires: for "auto" / "balanced" / "sequential", install accelerate (and
-      usually enough GPU memory or offload settings as per HF docs).
-
-config DELTA_SEED
-    int "Random seed"
-    default 42
-
-config DELTA_NUM_EPOCHS
-    int "Number of training epochs"
-    default 1
-
-config DELTA_RESUME_PATH
-    string "Resume state path (*_state.pt)"
-    default ""
-
-config DELTA_Q_ENABLE
-    bool "Compute Q/tau bias estimator"
-    default y
-
-config DELTA_LOGZ_ENABLE
-    bool "Compute logZ bias estimator"
-    default n
-
-choice
-    prompt "logZ pipeline mode"
-    default DELTA_LOGZ_PIPELINE_MODE_LEGACY
-    depends on DELTA_LOGZ_ENABLE
-
-config DELTA_LOGZ_PIPELINE_MODE_LEGACY
-    bool "legacy log(mean(exp(r/tau))) aggregation"
-
-config DELTA_LOGZ_PIPELINE_MODE_PAPER_Z_FIRST
-    bool "z-first (estimate Z then logZ then center)"
-
-endchoice
-
-config DELTA_DATASET_MATERIALIZE_ENABLE
-    bool "Enable persisted counterfactual dataset materialization"
-    default y
-    depends on DELTA_LOGZ_ENABLE && DESIGNATION_LEARN_DELTAS
-
-config DELTA_DATASET_OUTPUT_DIR
-    string "Counterfactual dataset output directory"
-    default ""
-    depends on DELTA_DATASET_MATERIALIZE_ENABLE && DESIGNATION_LEARN_DELTAS
-
-config DELTA_DATASET_OVERWRITE
-    bool "Overwrite existing dataset directory"
-    default n
-    depends on DELTA_DATASET_MATERIALIZE_ENABLE && DESIGNATION_LEARN_DELTAS
-
-config DELTA_DATASET_RESUME
-    bool "Reuse existing dataset if present"
-    default y
-    depends on DELTA_DATASET_MATERIALIZE_ENABLE && DESIGNATION_LEARN_DELTAS
-
-config DELTA_LOGZ_BIAS_CORRECTION
-    bool "Bias correction"
-    default n
-    depends on DELTA_LOGZ_ENABLE
-    help
-      When disabled (default): inner per-row logZ uses log(mean(exp(r/tau))).
-      When enabled: use the delta-method corrected inner estimate
-        log(Wbar) + s^2 / (2*M*Wbar^2),
-      where W = exp(r/tau), Wbar is the sample mean, and s^2 is the
-      sample variance.
-
-config DELTA_L2_COEF
-    string "Shared L2 regularization coefficient"
-    default "0.0"
-    depends on DESIGNATION_LEARN_DELTAS
-
-config VAL_NUM_CHECKPOINTS
-    int "Total number of checkpoints during training"
-    default 5
-    depends on DESIGNATION_LEARN_DELTAS
-
-config VAL_CURVE_ENABLE
-    bool "Enable validation during training"
-    default y
-    depends on DESIGNATION_LEARN_DELTAS
-
-config VAL_SAVE_BEST
-    bool "Save best checkpoint"
-    default y
-    depends on VAL_CURVE_ENABLE && DESIGNATION_LEARN_DELTAS
-
-config VAL_KEEP_LAST
-    int "Keep last N checkpoints (0 = all)"
-    default 0
-    depends on VAL_CURVE_ENABLE && DESIGNATION_LEARN_DELTAS
-
-endmenu
-
-menu "build_confirmatory_dataset target config"
-    depends on DESIGNATION_BUILD_Q_DATASET
+menu "confirmatory-dataset target config"
+    depends on DESIGNATION_CONFIRMATORY_DATASET
 
 config DELTA_NUM_OUTPUTS_PER_EXAMPLE
     int "Number of generated outputs per example"
@@ -692,14 +440,14 @@ config TEMPERATURE
     string "Sampling temperature"
     default "1.0"
 
-config Q_DATASET_BATCH_SIZE
+config CONFIRMATORY_DATASET_BATCH_SIZE
     int "Generation batch size per worker/device"
     default 8
     help
       Number of prompts processed together in one generation call for each
       worker. In multi-GPU mode, each worker uses this independently.
 
-config Q_DATASET_SCORER_WORKERS
+config CONFIRMATORY_DATASET_SCORER_WORKERS
     int "Correctness scorer worker count (0 = auto)"
     default 0
     help
@@ -710,27 +458,27 @@ config Q_DATASET_SCORER_WORKERS
         - HumanEval benchmarks: use 1 scorer worker for stability
         - Other benchmarks: score in main process (legacy behavior)
 
-config Q_DATASET_OUTPUT_DIR
-    string "Q dataset output directory"
+config CONFIRMATORY_DATASET_OUTPUT_DIR
+    string "Confirmatory dataset output directory"
     default ""
     help
       Optional override for output directory. If relative, resolved under
       OUTPUT_DIR. If empty, a timestamped path under OUTPUT_DIR is used.
 
-config Q_DATASET_OUTPUT_JSONL_PATH
-    string "Q dataset output JSONL path"
+config CONFIRMATORY_DATASET_OUTPUT_JSONL_PATH
+    string "Confirmatory dataset output JSONL path"
     default ""
     help
       Optional explicit JSONL path for confirmatory dataset output. If set,
-      build_confirmatory_dataset writes/appends to this file directly.
+      confirmatory-dataset writes/appends to this file directly.
       If relative, resolved under OUTPUT_DIR.
 
-config Q_DATASET_OVERWRITE
-    bool "Overwrite existing q dataset directory"
+config CONFIRMATORY_DATASET_OVERWRITE
+    bool "Overwrite existing confirmatory dataset directory"
     default n
 
-config Q_DATASET_RESUME
-    bool "Reuse existing q dataset if present"
+config CONFIRMATORY_DATASET_RESUME
+    bool "Reuse existing confirmatory dataset if present"
     default y
 
 config DELTA_SEED
@@ -747,173 +495,8 @@ config DELTA_RESUME_PATH
 
 endmenu
 
-menu "calculate_iwre_from_confirmatory_dataset target config"
-    depends on DESIGNATION_CALCULATE_IWRE_FROM_CONFIRMATORY_DATASET
 
-config INPUT_JSONL_PATH
-    string "Input confirmatory JSONL path"
-    default ""
-    help
-      Absolute or relative path to confirmatory dataset JSONL rows.
 
-config IWRE_SPLIT_YAML_PATH
-    string "Split YAML path (required for mandatory valid exclusion)"
-    default ""
-    help
-      Absolute or relative path to split YAML. Rows in INPUT_JSONL_PATH
-      that map to the YAML valid subset are always excluded for IWRE.
-
-config NUM_SAMPLED_POSITIONS
-    int "Sampled positions per trajectory (s)"
-    default 1
-    range 1 2147483647
-
-config IWRE_OUTPUT_PT_PATH
-    string "Output IWRE tensor path (.pt)"
-    default ""
-
-config DEVICES
-    string "Device list override for IWRE target"
-    default ""
-    help
-      Optional comma-separated device list override for this target only.
-      Example: "cuda:0,cuda:1,cuda:2,cuda:3". If empty, DEVICE is used.
-
-config IWRE_BATCH_SIZE
-    int "Per-worker batch size"
-    default 8
-
-config IWRE_PROGRESS_LOG_EVERY
-    int "Worker progress logging interval (rows, 0 disables)"
-    default 200
-
-config IWRE_SEED
-    int "Random seed"
-    default 42
-
-config IWRE_MAX_ROWS
-    int "Optional row cap (0 = all)"
-    default 0
-
-config IWRE_DTYPE
-    string "Model compute dtype (float16|bfloat16|float32)"
-    default "float16"
-
-endmenu
-
-menu "calculate_A_B_from_confirmatory_dataset target config"
-    depends on DESIGNATION_CALCULATE_A_B_FROM_CONFIRMATORY_DATASET
-
-config AB_INPUT_JSONL_PATH
-    string "Input confirmatory JSONL path"
-    default ""
-    help
-      Absolute or relative path to confirmatory dataset JSONL rows.
-
-config AB_SPLIT_YAML_PATH
-    string "Split YAML path (required for mandatory valid exclusion)"
-    default ""
-    help
-      Absolute or relative path to split YAML. Rows in AB_INPUT_JSONL_PATH
-      that map to the YAML valid subset are always excluded.
-
-config AB_NUM_SAMPLED_POSITIONS
-    int "Sampled positions per trajectory (s)"
-    default 1
-    range 1 2147483647
-
-config AB_OUTPUT_PT_PATH
-    string "Output A/B tensor path (.pt)"
-    default ""
-
-config AB_DEVICES
-    string "Device list override for A/B target"
-    default ""
-    help
-      Optional comma-separated device list override for this target only.
-      Example: "cuda:0,cuda:1,cuda:2,cuda:3". If empty, DEVICE is used.
-
-config AB_BATCH_SIZE
-    int "Per-worker batch size"
-    default 8
-
-config AB_PROGRESS_LOG_EVERY
-    int "Worker progress logging interval (rows, 0 disables)"
-    default 200
-
-config AB_SEED
-    int "Random seed"
-    default 42
-
-config AB_MAX_ROWS
-    int "Optional row cap (0 = all)"
-    default 0
-
-config AB_DTYPE
-    string "Model compute dtype (float16|bfloat16|float32)"
-    default "float16"
-
-config AB_C
-    string "Constant c in denominator regularization"
-    default "0.0"
-    help
-      Adds c / sqrt(N(y)) to each token-denominator in A(y), B(y).
-
-endmenu
-
-menu "calculate_c_d target config"
-    depends on DESIGNATION_CALCULATE_C_D
-
-config CD_INPUT_JSONL_PATH
-    string "Input confirmatory JSONL path"
-    default ""
-    help
-      Absolute or relative path to confirmatory dataset JSONL rows.
-
-config CD_SPLIT_YAML_PATH
-    string "Split YAML path (required for mandatory valid exclusion)"
-    default ""
-    help
-      Absolute or relative path to split YAML. Rows in CD_INPUT_JSONL_PATH
-      that map to the YAML valid subset are always excluded.
-
-config CD_NUM_SAMPLED_POSITIONS
-    int "Sampled positions per trajectory (P)"
-    default 1
-    range 1 2147483647
-
-config CD_OUTPUT_PT_PATH
-    string "Output C/D tensor path (.pt)"
-    default ""
-
-config CD_DEVICES
-    string "Device list override for C/D target"
-    default ""
-    help
-      Optional comma-separated device list override for this target only.
-      Example: "cuda:0,cuda:1,cuda:2,cuda:3". If empty, DEVICE is used.
-
-config CD_BATCH_SIZE
-    int "Per-worker batch size"
-    default 8
-
-config CD_PROGRESS_LOG_EVERY
-    int "Worker progress logging interval (rows, 0 disables)"
-    default 200
-
-config CD_SEED
-    int "Random seed"
-    default 42
-
-config CD_MAX_ROWS
-    int "Optional row cap (0 = all)"
-    default 0
-
-config CD_DTYPE
-    string "Model compute dtype (float16|bfloat16|float32)"
-    default "float16"
-
-endmenu
 
 menu "ips_matrix target config"
     depends on DESIGNATION_IPS_MATRIX
@@ -969,8 +552,8 @@ config IPS_MATRIX_DTYPE
 
 endmenu
 
-menu "calculate_sample_counts target config"
-    depends on DESIGNATION_CALCULATE_SAMPLE_COUNTS
+menu "sample-counts target config"
+    depends on DESIGNATION_SAMPLE_COUNTS
 
 config SAMPLE_COUNTS_INPUT_JSONL_PATH
     string "Input confirmatory JSONL path"
@@ -996,8 +579,8 @@ config SAMPLE_COUNTS_OUTPUT_JSON_PATH
 
 endmenu
 
-menu "calculate_exp_r_vector target config"
-    depends on DESIGNATION_CALCULATE_EXP_R_VECTOR
+menu "exp-r-vector target config"
+    depends on DESIGNATION_EXP_R_VECTOR
 
 config ROW_LEN_INPUT_JSONL_PATH
     string "Input confirmatory JSONL path"
@@ -1017,7 +600,7 @@ config ROW_LEN_OUTPUT_PT_PATH
     default ""
 
 menu "Reward mode"
-    depends on DESIGNATION_CALCULATE_EXP_R_VECTOR
+    depends on DESIGNATION_EXP_R_VECTOR
 
 choice
     prompt "Formula"
@@ -1085,6 +668,55 @@ config ROW_LEN_MAX_ROWS
 
 endmenu
 
+menu "log-bias target config"
+    depends on DESIGNATION_LOG_BIAS
+
+config LOG_BIAS_VECTOR_PT_PATH
+    string "Input row-reward vector path (.pt)"
+    default ""
+    help
+      Path to 1D row-level vector (.pt), typically output of exp-r-vector.
+
+config LOG_BIAS_MATRIX_PT_PATH
+    string "Input IPS matrix path (.pt)"
+    default ""
+    help
+      Path to [N, V] matrix (.pt), dense or sparse CSR, typically output of ips_matrix.
+
+config LOG_BIAS_TAU
+    string "Tau (> 0)"
+    default "1.0"
+    help
+      Component-wise exponent 1/tau applied to the input vector before matmul.
+
+config LOG_BIAS_K
+    string "Additive K inside ln(K + product)"
+    default "0.0"
+
+config LOG_BIAS_DEVICES
+    string "Comma-separated devices (empty = all visible CUDA)"
+    default ""
+
+config LOG_BIAS_DTYPE
+    string "Compute/output dtype"
+    default "float32"
+
+config LOG_BIAS_CHUNK_COLS
+    int "Dense matmul column chunk size (0 = full width)"
+    default 0
+
+config LOG_BIAS_EPS
+    string "Clamp epsilon for log safety (> 0)"
+    default "1e-12"
+
+config LOG_BIAS_OUTPUT_PT_PATH
+    string "Output log-bias vector path (.pt)"
+    default ""
+    help
+      Output 1D vocabulary bias vector (.pt) accepted by evaluate.
+
+endmenu
+
 menu "calculate_bias_with_combined_reward_vector target config"
     depends on DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
@@ -1118,7 +750,7 @@ config COMBINED_BIAS_OUTPUT_PT_PATH
     default ""
     help
       Absolute or relative path for the resulting 1D bias vector (.pt) of
-      shape [V]. Accepted directly by eval-closed-form-cp as CHECKPOINT.
+      shape [V]. Accepted directly by evaluate as CHECKPOINT.
 
 config COMBINED_BIAS_T
     int "T constant in (T / LenInTokens(Y))^omega"
@@ -1160,287 +792,131 @@ config COMBINED_BIAS_MAX_ROWS
 
 endmenu
 
-menu "calculate_log_zhat_from_confirmatory_dataset target config"
-    depends on DESIGNATION_CALCULATE_LOG_ZHAT_FROM_CONFIRMATORY_DATASET
 
-config LOG_ZHAT_INPUT_JSONL_PATH
-    string "Input confirmatory JSONL path"
-    default ""
+menu "transform-bias-by-cluster-visits target config"
+    depends on DESIGNATION_TRANSFORM_BIAS_BY_CLUSTER_VISITS
 
-config LOG_ZHAT_SPLIT_YAML_PATH
-    string "Split YAML path (required for mandatory valid exclusion)"
-    default ""
-
-config LOG_ZHAT_NUM_SAMPLED_POSITIONS
-    int "Sampled positions per trajectory (s)"
-    default 1
-    range 1 2147483647
-
-config LOG_ZHAT_K_LIST
-    string "Optional k-list (comma-separated positive integers)"
-    default ""
-
-config LOG_ZHAT_OUTPUT_PT_PATH
-    string "Output ln(Z_hat) tensor path (.pt)"
-    default ""
-
-config LOG_ZHAT_DEVICES
-    string "Device list override for log-zhat target"
-    default ""
-
-config LOG_ZHAT_BATCH_SIZE
-    int "Per-worker batch size"
-    default 8
-
-config LOG_ZHAT_PROGRESS_LOG_EVERY
-    int "Worker progress logging interval (rows, 0 disables)"
-    default 200
-
-config LOG_ZHAT_SEED
-    int "Random seed"
-    default 42
-
-config LOG_ZHAT_MAX_ROWS
-    int "Optional row cap (0 = all)"
-    default 0
-
-config LOG_ZHAT_DTYPE
-    string "Model compute dtype (float16|bfloat16|float32)"
-    default "float16"
-
-config LOG_ZHAT_C
-    string "Constant c in denominator regularization"
-    default "0.0"
-
-config LOG_ZHAT_C_LIST
-    string "Optional c-list (comma-separated non-negative floats)"
-    default ""
-
-endmenu
-
-menu "cluster-bias-from-visits target config"
-    depends on DESIGNATION_CLUSTER_BIAS_FROM_VISITS
-
-config CLUSTER_BIAS_TOKEN_VISIT_COUNTS_PATH
+config BIAS_CLUSTER_VISITS_TOKEN_VISIT_COUNTS_PATH
     string "Token visit counts NPZ path"
     default ""
     help
       Path to the visit-count NPZ file produced from row-token-mass artifacts.
       Expected keys in the NPZ: token_ids and visit_counts.
 
-config CLUSTER_BIAS_TOKEN_TO_CLUSTER_PATH
+config BIAS_CLUSTER_VISITS_TOKEN_TO_CLUSTER_PATH
     string "Token-to-cluster NPY path"
     default ""
     help
       Path to token_to_cluster.npy.
 
-config CLUSTER_BIAS_INPUT_BIAS_PT_PATH
+config BIAS_CLUSTER_VISITS_INPUT_BIAS_PT_PATH
     string "Input bias checkpoint path (.pt)"
     default ""
     help
       Path to source bias checkpoint or vector (.pt) consumed by
-      cluster_bias_from_visits.py.
+      transform_bias_by_cluster_visits.py.
 
-config CLUSTER_BIAS_OUTPUT_BIAS_PT_PATH
+config BIAS_CLUSTER_VISITS_OUTPUT_BIAS_PT_PATH
     string "Optional output bias checkpoint path (.pt)"
     default ""
 
-config CLUSTER_BIAS_OUTPUT_JSON_PATH
+config BIAS_CLUSTER_VISITS_OUTPUT_JSON_PATH
     string "Optional output JSON path"
     default ""
 
-config CLUSTER_BIAS_OUTPUT_CSV_PATH
+config BIAS_CLUSTER_VISITS_OUTPUT_CSV_PATH
     string "Optional output CSV path"
     default ""
 
-config CLUSTER_BIAS_EMPTY_CLUSTER_FILL_VALUE
+config BIAS_CLUSTER_VISITS_EMPTY_CLUSTER_FILL_VALUE
     string "Fill value for empty clusters when writing output bias"
     default "0.0"
 
-config CLUSTER_BIAS_OMIT_EMPTY_CLUSTERS
+config BIAS_CLUSTER_VISITS_OMIT_EMPTY_CLUSTERS
     bool "Omit empty clusters from emitted stats lists"
     default n
 
-config CLUSTER_BIAS_STRICT
+config BIAS_CLUSTER_VISITS_STRICT
     bool "Strict validation (fail on invalid rows/ranges)"
     default n
 
 endmenu
 
-menu "transform_A_B_with_tau target config"
-    depends on DESIGNATION_TRANSFORM_A_B_WITH_TAU
 
-config AB_TRANSFORM_INPUT_PT_PATH
-    string "Input A/B tensor path (.pt)"
-    default ""
 
-config AB_TRANSFORM_TAU
-    string "Tau (must be > 0)"
-    default "1.0"
+menu "laplacian-smoothed-log-bias target config"
+    depends on DESIGNATION_LAPLACIAN_SMOOTHED_LOG_BIAS
 
-config AB_TRANSFORM_OUTPUT_PT_PATH
-    string "Output transformed tensor path (.pt)"
-    default ""
-
-endmenu
-
-menu "transform_c_d target config"
-    depends on DESIGNATION_TRANSFORM_C_D
-
-config CD_TRANSFORM_INPUT_PT_PATH
-    string "Input C/D tensor path (.pt)"
-    default ""
-
-config CD_TRANSFORM_TAU
-    string "Tau (must be > 0)"
-    default "1.0"
-
-config CD_TRANSFORM_EPSILON
-    string "Epsilon (must be > 0)"
-    default "0.1"
-
-config CD_TRANSFORM_FLOOR_FOR_UNSEEN_TOKENS
-    string "Floor for unseen tokens (must be > 0)"
-    default "1e-12"
-
-config CD_TRANSFORM_OUTPUT_PT_PATH
-    string "Output transformed tensor path (.pt)"
-    default ""
-
-endmenu
-
-menu "transform_laplacian_smoothing target config"
-    depends on DESIGNATION_TRANSFORM_LAPLACIAN_SMOOTHING
-
-config LAPLACE_VECTOR_PT_PATH
+config LAP_SMOOTH_VECTOR_PT_PATH
     string "Input vector path (.pt)"
     default ""
 
-config LAPLACE_MATRIX_PT_PATH
+config LAP_SMOOTH_MATRIX_PT_PATH
     string "Input matrix path (.pt)"
     default ""
 
-config LAPLACE_TAU
+config LAP_SMOOTH_TAU
     string "Tau (must be > 0)"
     default "1.0"
 
-config LAPLACE_LAMBDA
+config LAP_SMOOTH_LAMBDA
     string "Laplacian smoothing lambda (must be >= 0)"
     default "0.1"
 
 choice
     prompt "Confidence mode for c[y]"
-    default LAPLACE_CONFIDENCE_MODE_ALL_ONES
+    default LAP_SMOOTH_CONFIDENCE_MODE_ALL_ONES
 
-config LAPLACE_CONFIDENCE_MODE_ALL_ONES
+config LAP_SMOOTH_CONFIDENCE_MODE_ALL_ONES
     bool "all_ones: c[y] = 1 for all tokens"
 
-config LAPLACE_CONFIDENCE_MODE_SQRT_TOKEN_COUNT
+config LAP_SMOOTH_CONFIDENCE_MODE_SQRT_TOKEN_COUNT
     bool "sqrt_token_count: c[y] = sqrt(N(y)) from non-zero column incidence in M"
 
 endchoice
 
-config LAPLACE_CONFIDENCE_MODE
+config LAP_SMOOTH_CONFIDENCE_MODE
     string "Derived confidence mode string"
-    default "all_ones" if LAPLACE_CONFIDENCE_MODE_ALL_ONES
-    default "sqrt_token_count" if LAPLACE_CONFIDENCE_MODE_SQRT_TOKEN_COUNT
+    default "all_ones" if LAP_SMOOTH_CONFIDENCE_MODE_ALL_ONES
+    default "sqrt_token_count" if LAP_SMOOTH_CONFIDENCE_MODE_SQRT_TOKEN_COUNT
 
-config LAPLACE_TOP_R
+config LAP_SMOOTH_TOP_R
     int "Optional top-r neighbors per token in W (0 = keep all)"
     default 0
 
-config LAPLACE_EPS
+config LAP_SMOOTH_EPS
     string "Log/safety epsilon (must be > 0)"
     default "1e-8"
 
-config LAPLACE_MAX_ITERS
+config LAP_SMOOTH_MAX_ITERS
     int "Conjugate-gradient max iterations"
     default 500
 
-config LAPLACE_RTOL
+config LAP_SMOOTH_RTOL
     string "Conjugate-gradient relative tolerance"
     default "1e-6"
 
-config LAPLACE_ATOL
+config LAP_SMOOTH_ATOL
     string "Conjugate-gradient absolute tolerance"
     default "1e-8"
 
-config LAPLACE_DTYPE
+config LAP_SMOOTH_DTYPE
     string "Compute dtype (float32|float64)"
     default "float64"
 
-config LAPLACE_DEVICES
+config LAP_SMOOTH_DEVICES
     string "Optional device list override"
     default ""
     help
       Comma-separated list (e.g., "cuda:0,cuda:1" or "cpu").
       Current implementation uses the first parsed device.
 
-config LAPLACE_OUTPUT_PT_PATH
+config LAP_SMOOTH_OUTPUT_PT_PATH
     string "Output smoothed bias path (.pt)"
     default ""
 
 endmenu
 
-menu "learn-deltas-from-dataset target config"
-    depends on DESIGNATION_LEARN_DELTAS_FROM_DATASET
-
-config DELTA_DATASET_EXAMPLES_PATH
-    string "Path to counterfactual examples.jsonl"
-    default ""
-    help
-      Absolute or relative path to the persisted counterfactual dataset JSONL.
-      This target loads rows from this file and computes deltas from it.
-
-config DELTA_TAU
-    string "Tau"
-    default "1.0"
-
-config DELTA_Q_ENABLE
-    bool "Compute Q/tau bias estimator"
-    default y
-
-config DELTA_LOGZ_ENABLE
-    bool "Compute logZ bias estimator"
-    default y
-
-config DELTA_LOGZ_BIAS_CORRECTION
-    bool "Bias correction"
-    default n
-    depends on DELTA_LOGZ_ENABLE
-
-config DELTA_NUM_EPOCHS
-    int "Number of online training epochs (0 = dataset-only)"
-    default 0
-
-config DELTA_SEED
-    int "Random seed"
-    default 42
-
-config DELTA_RESUME_PATH
-    string "Resume state path (*_state.pt)"
-    default ""
-
-config VAL_CURVE_ENABLE
-    bool "Enable validation during training"
-    default n
-
-config VAL_NUM_CHECKPOINTS
-    int "Total number of checkpoints during training"
-    default 5
-    depends on VAL_CURVE_ENABLE
-
-config VAL_SAVE_BEST
-    bool "Save best checkpoint"
-    default y
-    depends on VAL_CURVE_ENABLE
-
-config VAL_KEEP_LAST
-    int "Keep last N checkpoints (0 = all)"
-    default 0
-    depends on VAL_CURVE_ENABLE
-
-endmenu
 
 menu "test target config"
     depends on DESIGNATION_TEST
@@ -1463,257 +939,7 @@ config TEST_INDICES
 
 endmenu
 
-menu "reinforce-deltas target config"
-    depends on DESIGNATION_REINFORCE_DELTAS
 
-config REINFORCE_NUM_TRAJECTORIES
-    int "N trajectories per prompt"
-    default 4
-
-config REINFORCE_LR
-    string "Learning rate"
-    default "0.001"
-
-config REINFORCE_BATCH_SIZE
-    int "Prompt batch size"
-    default 1
-
-config REINFORCE_NUM_EPOCHS
-    int "Number of training epochs"
-    default 1
-
-config REINFORCE_MAX_GEN_TOKENS
-    int "Max generated tokens"
-    default 256
-
-config REINFORCE_TEMPERATURE
-    string "Sampling temperature"
-    default "1.0"
-
-config REINFORCE_TOP_P
-    string "Top-p sampling"
-    default "1.0"
-
-config REINFORCE_TOP_K
-    int "Top-k sampling (0 = disabled)"
-    default 0
-
-config REINFORCE_SEED
-    int "Random seed"
-    default 42
-
-config REINFORCE_DELTAS_INIT
-    string "Delta initialization"
-    default "zeros"
-
-config REINFORCE_PLOT_ENABLE
-    bool "Enable training plots"
-    default y
-
-config REINFORCE_PLOT_DIR
-    string "Plot output directory"
-    default "plots"
-    depends on REINFORCE_PLOT_ENABLE
-
-config REINFORCE_PDFLATEX_BIN
-    string "pdflatex binary path"
-    default "pdflatex"
-    depends on REINFORCE_PLOT_ENABLE
-
-config DELTA_RESUME_PATH
-    string "Resume state path (*_state.pt)"
-    default ""
-
-config VAL_NUM_CHECKPOINTS
-    int "Total number of checkpoints during training"
-    default 5
-
-config VAL_CURVE_ENABLE
-    bool "Enable validation during training"
-    default y
-
-config VAL_SAVE_BEST
-    bool "Save best checkpoint"
-    default y
-    depends on VAL_CURVE_ENABLE
-
-config VAL_KEEP_LAST
-    int "Keep last N checkpoints (0 = all)"
-    default 0
-    depends on VAL_CURVE_ENABLE
-
-endmenu
-
-menu "Model class options"
-    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS
-
-config RAW_VECTOR_ENABLE
-    bool "Raw vector (per-token delta)"
-    default y
-
-menu "FFN (PCA + FFN)"
-
-config ENCODER_ENABLE
-    bool "Enable FFN"
-    default n
-
-choice
-    prompt "FFN target space"
-    default ENCODER_TARGET_SPACE_Z
-    depends on ENCODER_ENABLE
-
-config ENCODER_TARGET_SPACE_Z
-    bool "z (canonical)"
-
-config ENCODER_TARGET_SPACE_LOGZ
-    bool "logz (compatibility)"
-
-config ENCODER_TARGET_SPACE_DELTA
-    bool "delta (compatibility)"
-
-endchoice
-
-config ENCODER_C_MIN
-    int "Minimum token count C(y) for FFN training labels"
-    default 1
-    depends on ENCODER_ENABLE
-
-choice
-    prompt "FFN dataset support"
-    default ENCODER_DATASET_SUPPORT_COUNT_GE_CMIN
-    depends on ENCODER_ENABLE
-
-config ENCODER_DATASET_SUPPORT_COUNT_GE_CMIN
-    bool "count_ge_cmin"
-
-config ENCODER_DATASET_SUPPORT_ALL_VOCAB
-    bool "all_vocab"
-
-endchoice
-
-config ENCODER_BATCH_SIZE
-    int "FFN batch size"
-    default 256
-    depends on ENCODER_ENABLE
-
-config ENCODER_OUTPUT_POSTPROCESS_CONVERT_TO_LOGZ
-    bool "Convert FFN output to logZ before runtime use"
-    default y
-    depends on ENCODER_ENABLE
-
-config ENCODER_OUTPUT_POSTPROCESS_CENTER_TO_DELTA
-    bool "Center FFN output to delta for inference"
-    default y
-    depends on ENCODER_ENABLE
-
-config ENCODER_COMPAT_TARGETS_PHASEOUT
-    string "Target-space compatibility phaseout marker"
-    default ""
-    depends on ENCODER_ENABLE
-
-config ENCODER_PCA_ENABLE
-    bool "Enable PCA"
-    default y
-    depends on ENCODER_ENABLE
-
-config ENCODER_PCA_DIM
-    int "PCA target dimension"
-    default 128
-    depends on ENCODER_PCA_ENABLE
-
-config ENCODER_PCA_WHITEN
-    bool "Whiten PCA output"
-    default n
-    depends on ENCODER_PCA_ENABLE
-
-config ENCODER_PCA_RANDOM_STATE
-    int "PCA random state"
-    default 42
-    depends on ENCODER_PCA_ENABLE
-
-config ENCODER_FFN_HIDDEN_DIMS
-    string "FFN hidden dimensions"
-    default "256,64"
-    depends on ENCODER_ENABLE
-
-config ENCODER_FFN_ACTIVATION
-    string "FFN activation"
-    default "ReLU"
-    depends on ENCODER_ENABLE
-
-config ENCODER_FFN_DROPOUT
-    string "FFN dropout"
-    default "0.0"
-    depends on ENCODER_ENABLE
-
-config ENCODER_FFN_USE_LAYERNORM
-    bool "Use LayerNorm in FFN"
-    default n
-    depends on ENCODER_ENABLE
-
-config ENCODER_OPTIMIZER
-    string "Optimizer"
-    default "Adam"
-    depends on ENCODER_ENABLE
-
-config ENCODER_LR
-    string "Learning rate"
-    default "0.001"
-    depends on ENCODER_ENABLE
-
-config ENCODER_WEIGHT_DECAY
-    string "Weight decay"
-    default "0.0"
-    depends on ENCODER_ENABLE
-
-config ENCODER_CONVERGENCE_THRESHOLD
-    string "Convergence threshold"
-    default "1e-6"
-    depends on ENCODER_ENABLE
-
-config ENCODER_MAX_EPOCHS
-    int "Max FFN training epochs"
-    default 1000
-    depends on ENCODER_ENABLE
-
-config ENCODER_GRAD_CLIP_NORM
-    string "Gradient clip norm (0 = disabled)"
-    default "1.0"
-    depends on ENCODER_ENABLE
-
-endmenu
-
-menu "Cluster-tied vector"
-    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS
-
-config CLUSTER_TIED
-    bool "Enable cluster-tied vector"
-    default n
-    depends on DESIGNATION_LEARN_DELTAS || DESIGNATION_REINFORCE_DELTAS
-
-config CLUSTER_MAP_PATH
-    string "Path to token_to_cluster.npy"
-    default ""
-    depends on CLUSTER_TIED
-
-config CLUSTER_K
-    int "Number of clusters"
-    default 256
-    depends on CLUSTER_TIED
-
-config CLUSTER_SEED
-    int "Random seed for KMeans"
-    default 42
-    depends on CLUSTER_TIED
-
-config CLUSTER_NORMALIZE
-    bool "L2-normalize embeddings"
-    default y
-    depends on CLUSTER_TIED
-
-endmenu
-
-endmenu
 
 menu "build-clusters target config"
     depends on DESIGNATION_BUILD_CLUSTERS
@@ -1914,34 +1140,34 @@ config CLUSTER_VOCAB_METRIC_SAMPLE_SIZE
 
 endmenu
 
-menu "eval-closed-form-cp target config"
-    depends on DESIGNATION_EVAL_CLOSED_FORM_CP
+menu "evaluate target config"
+    depends on DESIGNATION_EVALUATE
 
-config EVAL_CF_CHECKPOINT_PATH
+config EVALUATE_CHECKPOINT_PATH
     string "Checkpoint path (.pt vector or LoRA adapter dir)"
     default ""
     help
       Path to evaluation checkpoint.
       Supported values:
-        - .pt vector output from transform_vector_matrix_with_tau
-        - .pt vector output from transform_laplacian_smoothing
-        - .pt output from cluster-bias-from-visits (dict with delta)
+        - .pt vector output from log-bias
+        - .pt vector output from laplacian-smoothed-log-bias
+        - .pt output from transform-bias-by-cluster-visits (dict with delta)
         - LoRA adapter checkpoint directory
-      When EVAL_CF_EVAL_CHECKPOINT_ZERO=y and this path is non-empty, the run
+      When EVALUATE_EVAL_CHECKPOINT_ZERO=y and this path is non-empty, the run
       evaluates checkpoint-0 baseline first and then evaluates this checkpoint.
 
-config EVAL_CF_SPLIT
+config EVALUATE_SPLIT
     string "Evaluation split"
     default "valid"
 
-config EVAL_CF_BATCH_SIZE
+config EVALUATE_BATCH_SIZE
     int "Validation generation batch size"
     default 8
     help
       Per-device batch size used for closed-form validation generation.
       Increase this to improve GPU utilization until you approach memory limits.
 
-config EVAL_CF_WORKER_CHUNK_SIZE
+config EVALUATE_WORKER_CHUNK_SIZE
     int "Worker chunk size (problems per task, 0 = auto)"
     default 0
     help
@@ -1949,280 +1175,41 @@ config EVAL_CF_WORKER_CHUNK_SIZE
       multi-GPU mode. Smaller values improve load balancing for uneven
       generation lengths, while larger values reduce dispatch overhead.
 
-config EVAL_CF_EVAL_CHECKPOINT_ZERO
+config EVALUATE_EVAL_CHECKPOINT_ZERO
     bool "Evaluate checkpoint-0 baseline (delta=0)"
     default y
     help
-      When enabled, eval-closed-form-cp always evaluates the zero-bias
+      When enabled, evaluate always evaluates the zero-bias
       (checkpoint-0) validation pass.
-      - If EVAL_CF_CHECKPOINT_PATH is non-empty, checkpoint-0 runs first and the
+      - If EVALUATE_CHECKPOINT_PATH is non-empty, checkpoint-0 runs first and the
         configured checkpoint is evaluated afterward.
-      - If EVAL_CF_CHECKPOINT_PATH is empty, only checkpoint-0 is evaluated.
+      - If EVALUATE_CHECKPOINT_PATH is empty, only checkpoint-0 is evaluated.
       When disabled with a non-empty path, only the configured checkpoint is
       evaluated.
 
-config EVAL_CF_SAVE_GENERATED_ANSWERS
+config EVALUATE_SAVE_GENERATED_ANSWERS
     bool "Save generated answers for each evaluation pass"
     default n
 
-config EVAL_CF_ANSWERS_DIR
+config EVALUATE_ANSWERS_DIR
     string "Relative generated-answers output directory"
     default "predictions"
-    depends on EVAL_CF_SAVE_GENERATED_ANSWERS
+    depends on EVALUATE_SAVE_GENERATED_ANSWERS
 
-config EVAL_CF_PLOT_ENABLE
+config EVALUATE_PLOT_ENABLE
     bool "Enable online plot updates"
     default y
 
-config EVAL_CF_PLOT_DIR
+config EVALUATE_PLOT_DIR
     string "Relative plot output directory"
     default "plots"
-    depends on EVAL_CF_PLOT_ENABLE
+    depends on EVALUATE_PLOT_ENABLE
 
-config EVAL_CF_PDFLATEX_BIN
+config EVALUATE_PDFLATEX_BIN
     string "pdflatex binary"
     default "pdflatex"
-    depends on EVAL_CF_PLOT_ENABLE
+    depends on EVALUATE_PLOT_ENABLE
 
 endmenu
 
-menu "eval-closed-form-cp-dym-ol-opt target config"
-    depends on DESIGNATION_EVAL_CLOSED_FORM_CP_DYM_OL_OPT
 
-config EVAL_CF_DYM_CHECKPOINT_DIR
-    string "Checkpoint directory"
-    default ""
-
-config EVAL_CF_DYM_SPLIT
-    string "Validation split"
-    default "valid"
-
-config EVAL_CF_DYM_MODE_RAW
-    bool "Evaluate raw mode"
-    default y
-
-config EVAL_CF_DYM_MODE_CLUSTER
-    bool "Evaluate cluster mode"
-    default n
-
-config EVAL_CF_DYM_CLUSTER_MAP_PATH
-    string "Cluster map path"
-    default ""
-    depends on EVAL_CF_DYM_MODE_CLUSTER
-
-config EVAL_CF_DYM_MODE_FFN
-    bool "Evaluate FFN mode"
-    default y
-
-config EVAL_CF_DYM_FFN_MAX_EPOCHS
-    int "FFN max epochs"
-    default 1000
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_CONVERGENCE_THRESHOLD
-    string "FFN convergence threshold"
-    default "1e-6"
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_HIDDEN_DIMS
-    string "FFN hidden dims"
-    default "256,64"
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_ACTIVATION
-    string "FFN activation"
-    default "ReLU"
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_DROPOUT
-    string "FFN dropout"
-    default "0.0"
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_USE_LAYERNORM
-    bool "Use LayerNorm in FFN"
-    default n
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_OPTIMIZER
-    string "FFN optimizer"
-    default "Adam"
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_LR
-    string "FFN learning rate"
-    default "0.001"
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_WEIGHT_DECAY
-    string "FFN weight decay"
-    default "0.0"
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_DELTA_L2_COEF
-    string "FFN delta-output L2 coefficient"
-    default "0.0"
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_PCA_ENABLE
-    bool "Enable PCA for FFN"
-    default y
-    depends on EVAL_CF_DYM_MODE_FFN
-
-config EVAL_CF_DYM_FFN_PCA_DIM
-    int "PCA dimension"
-    default 128
-    depends on EVAL_CF_DYM_MODE_FFN && EVAL_CF_DYM_FFN_PCA_ENABLE
-
-config EVAL_CF_DYM_FFN_PCA_WHITEN
-    bool "PCA whiten"
-    default n
-    depends on EVAL_CF_DYM_MODE_FFN && EVAL_CF_DYM_FFN_PCA_ENABLE
-
-config EVAL_CF_DYM_FFN_PCA_RANDOM_STATE
-    int "PCA random state"
-    default 42
-    depends on EVAL_CF_DYM_MODE_FFN && EVAL_CF_DYM_FFN_PCA_ENABLE
-
-config EVAL_CF_DYM_PLOT_ENABLE
-    bool "Enable online plot updates"
-    default y
-
-config EVAL_CF_DYM_PLOT_DIR
-    string "Relative plot output directory"
-    default "plots"
-    depends on EVAL_CF_DYM_PLOT_ENABLE
-
-config EVAL_CF_DYM_PDFLATEX_BIN
-    string "pdflatex binary"
-    default "pdflatex"
-    depends on EVAL_CF_DYM_PLOT_ENABLE
-
-config EVAL_CF_DYM_LOG_SAMPLES
-    bool "Log validation predictions"
-    default y
-
-endmenu
-
-menu "eval-reinforce-cp target config"
-    depends on DESIGNATION_EVAL_REINFORCE_CP
-
-config EVAL_RF_CHECKPOINT_PATHS
-    string "Comma-separated checkpoint paths"
-    default ""
-
-config EVAL_RF_SPLIT
-    string "Validation split"
-    default "valid"
-
-config EVAL_RF_MODE_RAW
-    bool "Evaluate raw mode"
-    default y
-
-config EVAL_RF_MODE_CLUSTER
-    bool "Evaluate cluster mode"
-    default n
-
-config EVAL_RF_CLUSTER_MAP_PATH
-    string "Cluster map path"
-    default ""
-    depends on EVAL_RF_MODE_CLUSTER
-
-config EVAL_RF_MODE_FFN
-    bool "Evaluate FFN mode"
-    default n
-
-config EVAL_RF_FFN_REQUIRE_COMPAT
-    bool "Require FFN compatibility with checkpoint"
-    default y
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_MODE
-    string "FFN fit mode (scratch|warmstart)"
-    default "scratch"
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_MAX_EPOCHS
-    int "FFN max epochs"
-    default 1000
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_CONVERGENCE_THRESHOLD
-    string "FFN convergence threshold"
-    default "1e-6"
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_HIDDEN_DIMS
-    string "FFN hidden dims"
-    default "256,64"
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_ACTIVATION
-    string "FFN activation"
-    default "ReLU"
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_DROPOUT
-    string "FFN dropout"
-    default "0.0"
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_USE_LAYERNORM
-    bool "Use LayerNorm in FFN"
-    default n
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_OPTIMIZER
-    string "FFN optimizer"
-    default "Adam"
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_LR
-    string "FFN learning rate"
-    default "0.001"
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_WEIGHT_DECAY
-    string "FFN weight decay"
-    default "0.0"
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_PCA_ENABLE
-    bool "Enable PCA for FFN"
-    default y
-    depends on EVAL_RF_MODE_FFN
-
-config EVAL_RF_FFN_PCA_DIM
-    int "PCA dimension"
-    default 128
-    depends on EVAL_RF_MODE_FFN && EVAL_RF_FFN_PCA_ENABLE
-
-config EVAL_RF_FFN_PCA_WHITEN
-    bool "PCA whiten"
-    default n
-    depends on EVAL_RF_MODE_FFN && EVAL_RF_FFN_PCA_ENABLE
-
-config EVAL_RF_FFN_PCA_RANDOM_STATE
-    int "PCA random state"
-    default 42
-    depends on EVAL_RF_MODE_FFN && EVAL_RF_FFN_PCA_ENABLE
-
-config EVAL_RF_PLOT_ENABLE
-    bool "Enable online plot updates"
-    default y
-
-config EVAL_RF_PLOT_DIR
-    string "Plot output directory"
-    default "plots"
-    depends on EVAL_RF_PLOT_ENABLE
-
-config EVAL_RF_PDFLATEX_BIN
-    string "pdflatex binary path"
-    default "pdflatex"
-    depends on EVAL_RF_PLOT_ENABLE
-
-config EVAL_RF_LOG_SAMPLES
-    bool "Log validation predictions"
-    default y
-
-endmenu

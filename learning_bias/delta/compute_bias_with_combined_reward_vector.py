@@ -15,7 +15,7 @@ where:
     sparse CSR ``.pt``). ``V`` is the vocabulary size.
 
 The output is a 1D ``torch.Tensor`` of shape ``[V]`` saved as ``.pt`` and is
-directly accepted by ``eval-closed-form-cp`` as a checkpoint vector.
+directly accepted by ``evaluate`` as a checkpoint vector.
 
 Row selection: retain only rows whose problem key is in YAML ``train`` and not
 in YAML ``valid``. This mirrors the matrix-producing pipeline behavior that
@@ -38,7 +38,7 @@ from typing import Any
 import torch
 
 sys.path.insert(0, os.path.dirname(__file__))
-from compute_iwre_from_confirmatory_dataset import (  # noqa: E402
+from confirmatory_row_utils import (  # noqa: E402
     _extract_gen_ids,
     _parse_reward,
     _problem_key_from_row,
@@ -51,7 +51,7 @@ from config_loader import (  # noqa: E402
     load_config,
     require_split_yaml_path,
 )
-from transform_vector_matrix_with_tau import (  # noqa: E402
+from log_bias import (  # noqa: E402
     _compute_weighted_product,
     _load_tensor,
     _output_metadata_path,

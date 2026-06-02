@@ -30,7 +30,7 @@ import torch
 from transformers import AutoTokenizer
 
 sys.path.insert(0, os.path.dirname(__file__))
-from compute_iwre_from_confirmatory_dataset import (  # noqa: E402
+from confirmatory_row_utils import (  # noqa: E402
     EPS,
     ROW_PAYLOAD_KEY,
     _extract_gen_ids,
