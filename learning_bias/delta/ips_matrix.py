@@ -54,7 +54,7 @@ from vocab_size_utils import infer_vocab_size_from_model  # noqa: E402
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
-EXPECTED_DESIGNATION = "calculate_row_token_mass_from_confirmatory_dataset"
+EXPECTED_DESIGNATION = "ips_matrix"
 DEFAULT_MODEL = "meta-llama/Meta-Llama-3.1-8B-Instruct"
 ROW_COMPACT_INDEX_KEY = "__compact_row_index__"
 
@@ -158,24 +158,24 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
             f"This target requires designation {EXPECTED_DESIGNATION!r}, but config has {designation!r}."
         )
 
-    input_jsonl = args.input_jsonl or get_str(cfg, "ROW_MASS_INPUT_JSONL_PATH", "")
-    split_yaml_path_raw = args.split_yaml_path or get_str(cfg, "ROW_MASS_SPLIT_YAML_PATH", "")
-    output_pt = args.output_pt or get_str(cfg, "ROW_MASS_OUTPUT_PT_PATH", "")
+    input_jsonl = args.input_jsonl or get_str(cfg, "IPS_MATRIX_INPUT_JSONL_PATH", "")
+    split_yaml_path_raw = args.split_yaml_path or get_str(cfg, "IPS_MATRIX_SPLIT_YAML_PATH", "")
+    output_pt = args.output_pt or get_str(cfg, "IPS_MATRIX_OUTPUT_PT_PATH", "")
     sampled_positions = (
         int(args.num_sampled_positions)
         if args.num_sampled_positions is not None
-        else get_int(cfg, "ROW_MASS_NUM_SAMPLED_POSITIONS", 0)
+        else get_int(cfg, "IPS_MATRIX_NUM_SAMPLED_POSITIONS", 0)
     )
     model_name = args.model_name or get_str(cfg, "MODEL_NAME_OR_PATH", DEFAULT_MODEL) or DEFAULT_MODEL
-    seed = int(args.seed) if args.seed is not None else get_int(cfg, "ROW_MASS_SEED", 42)
-    batch_size = int(args.batch_size) if args.batch_size is not None else get_int(cfg, "ROW_MASS_BATCH_SIZE", 8)
-    max_rows = int(args.max_rows) if args.max_rows is not None else get_int(cfg, "ROW_MASS_MAX_ROWS", 0)
+    seed = int(args.seed) if args.seed is not None else get_int(cfg, "IPS_MATRIX_SEED", 42)
+    batch_size = int(args.batch_size) if args.batch_size is not None else get_int(cfg, "IPS_MATRIX_BATCH_SIZE", 8)
+    max_rows = int(args.max_rows) if args.max_rows is not None else get_int(cfg, "IPS_MATRIX_MAX_ROWS", 0)
     progress_log_every = (
         int(args.progress_log_every)
         if args.progress_log_every is not None
-        else get_int(cfg, "ROW_MASS_PROGRESS_LOG_EVERY", 200)
+        else get_int(cfg, "IPS_MATRIX_PROGRESS_LOG_EVERY", 200)
     )
-    dtype_name = args.dtype or get_str(cfg, "ROW_MASS_DTYPE", "float16") or "float16"
+    dtype_name = args.dtype or get_str(cfg, "IPS_MATRIX_DTYPE", "float16") or "float16"
     trust_remote_code = (
         bool(args.trust_remote_code)
         if args.trust_remote_code is not None
@@ -184,13 +184,13 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
     model_backend = get_model_backend(cfg) if cfg else "transformers"
     if model_backend == "openai_api":
         raise ValueError(
-            "calculate_row_token_mass_from_confirmatory_dataset is not supported with "
+            "ips_matrix is not supported with "
             "MODEL_BACKEND='openai_api'. This target requires local forward logits over "
             "the full vocabulary. Use MODEL_BACKEND='transformers' (or vllm with local "
             "HF fallback) for this pipeline."
         )
 
-    cfg_devices_raw = get_str(cfg, "ROW_MASS_DEVICES", "").strip() if cfg else ""
+    cfg_devices_raw = get_str(cfg, "IPS_MATRIX_DEVICES", "").strip() if cfg else ""
     if args.devices:
         devices = [d.strip() for d in args.devices.split(",") if d.strip()]
     elif cfg_devices_raw:
@@ -201,14 +201,14 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         devices = ["cuda:0"]
 
     if not input_jsonl:
-        raise ValueError("Missing input JSONL path (use --input-jsonl or ROW_MASS_INPUT_JSONL_PATH in config).")
+        raise ValueError("Missing input JSONL path (use --input-jsonl or IPS_MATRIX_INPUT_JSONL_PATH in config).")
     split_yaml_path = require_split_yaml_path(split_yaml_path_raw)
     if not output_pt:
-        raise ValueError("Missing output path (use --output-pt or ROW_MASS_OUTPUT_PT_PATH in config).")
+        raise ValueError("Missing output path (use --output-pt or IPS_MATRIX_OUTPUT_PT_PATH in config).")
     if sampled_positions <= 0:
-        raise ValueError("ROW_MASS_NUM_SAMPLED_POSITIONS / --num-sampled-positions must be > 0.")
+        raise ValueError("IPS_MATRIX_NUM_SAMPLED_POSITIONS / --num-sampled-positions must be > 0.")
     if batch_size <= 0:
-        raise ValueError("ROW_MASS_BATCH_SIZE / --batch-size must be > 0.")
+        raise ValueError("IPS_MATRIX_BATCH_SIZE / --batch-size must be > 0.")
     if not devices:
         raise ValueError("No devices configured.")
     if max_rows < 0:

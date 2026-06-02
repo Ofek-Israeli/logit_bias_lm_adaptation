@@ -18,7 +18,7 @@ from compute_row_length_vector_from_confirmatory_dataset import (  # noqa: E402
     _resolve_run_args,
     main as row_len_main,
 )
-from compute_row_token_mass_from_confirmatory_dataset import _shard_dataset_with_compact_index  # noqa: E402
+from ips_matrix import _shard_dataset_with_compact_index  # noqa: E402
 
 
 def test_resolve_run_args_reads_row_len_config(tmp_path: Path) -> None:

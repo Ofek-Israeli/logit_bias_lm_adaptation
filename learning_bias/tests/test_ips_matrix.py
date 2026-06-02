@@ -11,7 +11,7 @@ import torch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "delta"))
-from compute_row_token_mass_from_confirmatory_dataset import (  # noqa: E402
+from ips_matrix import (  # noqa: E402
     EXPECTED_DESIGNATION,
     _resolve_run_args,
     _sample_positions_ordered,
@@ -41,16 +41,16 @@ def test_resolve_run_args_reads_row_mass_config(tmp_path: Path) -> None:
     )
     cfg = {
         "DESIGNATION": EXPECTED_DESIGNATION,
-        "ROW_MASS_INPUT_JSONL_PATH": "/tmp/in.jsonl",
-        "ROW_MASS_SPLIT_YAML_PATH": str(split_yaml),
-        "ROW_MASS_NUM_SAMPLED_POSITIONS": "8",
-        "ROW_MASS_OUTPUT_PT_PATH": "/tmp/out.pt",
+        "IPS_MATRIX_INPUT_JSONL_PATH": "/tmp/in.jsonl",
+        "IPS_MATRIX_SPLIT_YAML_PATH": str(split_yaml),
+        "IPS_MATRIX_NUM_SAMPLED_POSITIONS": "8",
+        "IPS_MATRIX_OUTPUT_PT_PATH": "/tmp/out.pt",
         "MODEL_NAME_OR_PATH": "meta-llama/Meta-Llama-3.1-8B-Instruct",
-        "ROW_MASS_DEVICES": "cuda:0,cuda:1",
-        "ROW_MASS_BATCH_SIZE": "4",
-        "ROW_MASS_SEED": "123",
-        "ROW_MASS_MAX_ROWS": "7",
-        "ROW_MASS_DTYPE": "float16",
+        "IPS_MATRIX_DEVICES": "cuda:0,cuda:1",
+        "IPS_MATRIX_BATCH_SIZE": "4",
+        "IPS_MATRIX_SEED": "123",
+        "IPS_MATRIX_MAX_ROWS": "7",
+        "IPS_MATRIX_DTYPE": "float16",
         "TRUST_REMOTE_CODE": "y",
     }
 
@@ -97,7 +97,7 @@ def test_main_writes_sparse_csr_tensor_and_metadata(tmp_path: Path, monkeypatch:
     output_pt = tmp_path / "row_mass.pt"
 
     monkeypatch.setattr(
-        "compute_row_token_mass_from_confirmatory_dataset._load_valid_problem_keys",
+        "ips_matrix._load_valid_problem_keys",
         lambda _p: set(),
     )
 
@@ -111,7 +111,7 @@ def test_main_writes_sparse_csr_tensor_and_metadata(tmp_path: Path, monkeypatch:
         }
 
     monkeypatch.setattr(
-        "compute_row_token_mass_from_confirmatory_dataset._shard_dataset_with_compact_index",
+        "ips_matrix._shard_dataset_with_compact_index",
         _fake_shard_dataset,
     )
 
@@ -133,13 +133,13 @@ def test_main_writes_sparse_csr_tensor_and_metadata(tmp_path: Path, monkeypatch:
             "vocab_size": TEST_VOCAB_SIZE,
         }
 
-    monkeypatch.setattr("compute_row_token_mass_from_confirmatory_dataset._run_score_row_mass", _fake_run_score)
+    monkeypatch.setattr("ips_matrix._run_score_row_mass", _fake_run_score)
 
     monkeypatch.setattr(
         sys,
         "argv",
         [
-            "compute_row_token_mass_from_confirmatory_dataset.py",
+            "ips_matrix.py",
             "--input-jsonl",
             str(input_jsonl),
             "--split-yaml-path",

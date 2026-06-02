@@ -26,7 +26,7 @@ export LB_GPU := $(GPU)
         lm-eval-smoke lm-eval-run lm-eval-inspect-prompts lm-eval-summarize \
         train-lora-split \
         learn-deltas learn-deltas-from-dataset reinforce-deltas build_counterfactual_dataset build-logz-dataset \
-        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d calculate_row_token_mass_from_confirmatory_dataset calculate_p_ns_from_confirmatory_dataset calculate_exp_r_vector calculate_log_zhat_from_confirmatory_dataset calculate_bias_with_combined_reward_vector calculate_confirmatory_k_biases cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
+        calculate_log_z_from_dataset calculate_iwre_from_confirmatory_dataset calculate_A_B_from_confirmatory_dataset calculate_c_d ips_matrix calculate_sample_counts calculate_exp_r_vector calculate_log_zhat_from_confirmatory_dataset calculate_bias_with_combined_reward_vector cluster-bias-from-visits transform_iwre_with_tau transform_A_B_with_tau transform_c_d transform_vector_matrix_with_tau transform_laplacian_smoothing transform_A_B_multi_k_with_tau \
         build_confirmatory_dataset build-q-dataset build_q_dataset \
         build-answer-token-clusters build-vocab-embedding-clusters \
         eval-closed-form-cp eval-closed-form-cp-dym-ol-opt eval-reinforce-cp test \
@@ -44,37 +44,24 @@ export LB_GPU := $(GPU)
 help:
 	@echo "Learning Bias - available targets:"
 	@echo ""
-	@echo "  Configuration:"
-	@echo "    make LB_CONFIG_FILE=configs/targets/<target>.cfg menuconfig  - interactive config for that target"
-	@echo ""
-	@echo ""
-	@echo "  Learning:"
-	@echo "    make train-lora-split LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
-	@echo "        GRPO LoRA train/eval on train/valid/test YAML splits."
-	@echo "        Token caps: LORA_GRPO_MAX_COMPLETION_LENGTH (train) and LORA_EVAL_MAX_NEW_TOKENS (valid/test)."
-	@echo "        If DEVICE has multiple GPUs, defaults to torchrun DDP across them."
-	@echo "        Outputs: run dir under OUTPUT_DIR with checkpoints/, train_log.jsonl, summary files, and config snapshots."
-	@echo ""
-	@echo "    make train-lora-split TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
-	@echo "        Explicit DDP process count override."
-	@echo ""
-	@echo "    make train-lora-split NO_TORCHRUN=1 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
-	@echo "        Force single-process debug run (disables auto-torchrun)."
+	@echo "    make menuconfig LB_CONFIG_FILE=configs/targets/<target>.cfg - interactive config for that target"
 	@echo ""
 	@echo "    make build_confirmatory_dataset LB_CONFIG_FILE=configs/targets/build_confirmatory_dataset.cfg:"
 	@echo "        Generate dataset (outputs + correctness)"
 	@echo "        Outputs: confirmatory JSONL rows (with correctness fields) + metadata/manifests in the configured output path."
 	@echo ""
-	@echo "    make calculate_row_token_mass_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/gsm8k_calculate_row_token_mass_from_confirmatory_dataset.cfg:"
+	@echo "    make ips_matrix LB_CONFIG_FILE=configs/targets/math_ips_matrix.cfg:"
 	@echo "        Calculate per-row token-mass sparse CSR matrix M[i,y] from confirmatory JSONL (supports multi-GPU)"
-	@echo "        Requires ROW_MASS_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
-	@echo "        Outputs: ROW_MASS_OUTPUT_PT_PATH (.pt sparse CSR matrix), companion token-visit map"
+	@echo "        Formula: M[i,y] = sum_{p in S_i} 1[tok_p=y] / pi_0(y | prefix_p)"
+	@echo "        Requires IPS_MATRIX_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo "        Outputs: IPS_MATRIX_OUTPUT_PT_PATH (.pt sparse CSR matrix), companion token-visit map"
 	@echo "                 (<output_stem>.token_visit_counts.npz with token_ids + visit_counts), and sidecar metadata (.metadata.json)."
 	@echo ""
-	@echo "    make calculate_p_ns_from_confirmatory_dataset LB_CONFIG_FILE=configs/targets/pns_calculate_p_ns_from_confirmatory_dataset.cfg:"
-	@echo "        Compute per-row P_n=min(S, len_in_tokens(rollout_n)) from confirmatory JSONL"
-	@echo "        Requires PNS_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
-	@echo "        Outputs: PNS_OUTPUT_JSON_PATH with p_n array and p_total=Sigma_n P_n."
+	@echo "    make calculate_sample_counts LB_CONFIG_FILE=configs/targets/calculate_sample_counts.cfg:"
+	@echo "        Per-row effective IPS sample counts |S_n| from confirmatory JSONL"
+	@echo "        Formula: |S_n| = min(P, len_in_tokens(rollout_n));  P_total = sum_n |S_n|"
+	@echo "        Requires SAMPLE_COUNTS_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
+	@echo "        Outputs: SAMPLE_COUNTS_OUTPUT_JSON_PATH with p_n array and p_total=Sigma_n |S_n|."
 	@echo ""
 	@echo "    make calculate_exp_r_vector LB_CONFIG_FILE=configs/targets/math_calculate_exp_r_vector.cfg:"
 	@echo "        Calculate per-row vector v[i]=exp(r_i) from confirmatory JSONL"
@@ -82,20 +69,7 @@ help:
 	@echo "        Requires ROW_LEN_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded"
 	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND"
 	@echo "        Outputs: ROW_LEN_OUTPUT_PT_PATH (.pt vector) and sidecar metadata (.metadata.json)."
-	@echo ""
-	@echo "    make calculate_bias_with_combined_reward_vector LB_CONFIG_FILE=configs/targets/calculate_bias_with_combined_reward_vector.cfg:"
-	@echo "        Compute closed-form bias vector ln(K + z @ M) on the YAML train subset, where"
-	@echo "        z_i = accuracy(y_i) * (T / LenInTokens(y_i))^omega."
-	@echo "        Requires COMBINED_BIAS_INPUT_JSONL_PATH, COMBINED_BIAS_SPLIT_YAML_PATH, COMBINED_BIAS_MATRIX_PT_PATH."
-	@echo "        Note: this target does not use MODEL_NAME_OR_PATH or MODEL_BACKEND."
-	@echo "        Output: COMBINED_BIAS_OUTPUT_PT_PATH (.pt 1D vector, accepted by eval-closed-form-cp) + sidecar metadata (.metadata.json)."
-	@echo "    make calculate_confirmatory_k_biases LB_CONFIG_FILE=configs/targets/calculate_confirmatory_k_biases.cfg:"
-	@echo "        Compute closed-form k-smoothed logit-bias vectors log(k1+zhat) and log(k2+zhat) from confirmatory artifacts."
-	@echo "        Requires K_BIASES_P_NS_JSON_PATH, K_BIASES_TOKEN_MASS_PT_PATH, K_BIASES_ROW_VECTOR_PT_PATH,"
-	@echo "                 K_BIASES_SPLIT_YAML_PATH, K_BIASES_CONFIRMATORY_JSONL_PATH, K_BIASES_WELL_SUPPORTED_N0,"
-	@echo "                 K_BIASES_Z_EPSILON, K_BIASES_RATIO_DELTA, K_BIASES_OUTPUT_K1_BIAS_PT_PATH, K_BIASES_OUTPUT_K2_BIAS_PT_PATH."
-	@echo "        Prints k1, ratio, k2 to stdout. Outputs two 1D float32 .pt bias tensors accepted by eval-closed-form-cp."
-	@echo ""
+	@echo "
 	@echo "    make cluster-bias-from-visits LB_CONFIG_FILE=configs/targets/cluster_bias_from_visits.cfg:"
 	@echo "        Compute cluster-weighted bias stats from token visit counts + token-to-cluster map."
 	@echo "        Requires token-visit counts NPZ, token-to-cluster NPY, and input bias .pt."
@@ -116,6 +90,18 @@ help:
 	@echo "    make build-answer-token-clusters LB_CONFIG_FILE=configs/targets/build_clusters.cfg:"
 	@echo "        Corpus-answer token clustering"
 	@echo "        Outputs: token_to_cluster.npy, cluster metadata/metrics, and run artifacts under configured output dir."
+	@echo ""
+	@echo ""	@echo "make train-lora-split LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
+	@echo "        GRPO LoRA train/eval on train/valid/test YAML splits."
+	@echo "        Token caps: LORA_GRPO_MAX_COMPLETION_LENGTH (train) and LORA_EVAL_MAX_NEW_TOKENS (valid/test)."
+	@echo "        If DEVICE has multiple GPUs, defaults to torchrun DDP across them."
+	@echo "        Outputs: run dir under OUTPUT_DIR with checkpoints/, train_log.jsonl, summary files, and config snapshots."
+	@echo ""
+	@echo "    make train-lora-split TORCHRUN_NPROC=4 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
+	@echo "        Explicit DDP process count override."
+	@echo ""
+	@echo "    make train-lora-split NO_TORCHRUN=1 LB_CONFIG_FILE=configs/targets/train_lora_split.cfg:"
+	@echo "        Force single-process debug run (disables auto-torchrun)."
 	@echo ""
 	@echo ""
 	@echo "  Checkpoint evaluation:"
@@ -341,23 +327,23 @@ calculate_c_d:
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
 	eval $$CMD
 
-calculate_row_token_mass_from_confirmatory_dataset:
-	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'ROW_MASS_INPUT_JSONL_PATH',''))" )}"; \
-	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'ROW_MASS_NUM_SAMPLED_POSITIONS',0))" )}"; \
-	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'ROW_MASS_OUTPUT_PT_PATH',''))" )}"; \
+ips_matrix:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'IPS_MATRIX_INPUT_JSONL_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'IPS_MATRIX_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'IPS_MATRIX_OUTPUT_PT_PATH',''))" )}"; \
 	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
-		echo "INPUT is required (or set ROW_MASS_INPUT_JSONL_PATH in config)."; \
+		echo "INPUT is required (or set IPS_MATRIX_INPUT_JSONL_PATH in config)."; \
 		exit 1; \
 	fi; \
 	if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
-		echo "S is required and must be > 0 (or set ROW_MASS_NUM_SAMPLED_POSITIONS in config)."; \
+		echo "S is required and must be > 0 (or set IPS_MATRIX_NUM_SAMPLED_POSITIONS in config)."; \
 		exit 1; \
 	fi; \
 	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
-		echo "OUTPUT_PT is required (or set ROW_MASS_OUTPUT_PT_PATH in config)."; \
+		echo "OUTPUT_PT is required (or set IPS_MATRIX_OUTPUT_PT_PATH in config)."; \
 		exit 1; \
 	fi; \
-	CMD="$(PYTHON) delta/compute_row_token_mass_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
+	CMD="$(PYTHON) delta/ips_matrix.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
 	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
 	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
 	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
@@ -366,23 +352,23 @@ calculate_row_token_mass_from_confirmatory_dataset:
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
 	eval $$CMD
 
-calculate_p_ns_from_confirmatory_dataset:
-	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'PNS_INPUT_JSONL_PATH',''))" )}"; \
-	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'PNS_NUM_SAMPLED_POSITIONS',0))" )}"; \
-	OUTPUT_ARG="$${OUTPUT_JSON:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'PNS_OUTPUT_JSON_PATH',''))" )}"; \
+calculate_sample_counts:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'SAMPLE_COUNTS_INPUT_JSONL_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'SAMPLE_COUNTS_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_JSON:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'SAMPLE_COUNTS_OUTPUT_JSON_PATH',''))" )}"; \
 	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
-		echo "INPUT is required (or set PNS_INPUT_JSONL_PATH in config)."; \
+		echo "INPUT is required (or set SAMPLE_COUNTS_INPUT_JSONL_PATH in config)."; \
 		exit 1; \
 	fi; \
 	if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
-		echo "S is required and must be > 0 (or set PNS_NUM_SAMPLED_POSITIONS in config)."; \
+		echo "S is required and must be > 0 (or set SAMPLE_COUNTS_NUM_SAMPLED_POSITIONS in config)."; \
 		exit 1; \
 	fi; \
 	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
-		echo "OUTPUT_JSON is required (or set PNS_OUTPUT_JSON_PATH in config)."; \
+		echo "OUTPUT_JSON is required (or set SAMPLE_COUNTS_OUTPUT_JSON_PATH in config)."; \
 		exit 1; \
 	fi; \
-	CMD="$(PYTHON) delta/compute_p_ns_from_confirmatory_dataset.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-json \"$$OUTPUT_ARG\""; \
+	CMD="$(PYTHON) delta/calculate_sample_counts.py --input-jsonl \"$$INPUT_ARG\" --num-sampled-positions \"$$S_ARG\" --output-json \"$$OUTPUT_ARG\""; \
 	eval $$CMD
 
 calculate_exp_r_vector:
@@ -466,81 +452,6 @@ calculate_log_zhat_from_confirmatory_dataset:
 	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
 	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
 	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
-	eval $$CMD
-
-calculate_confirmatory_k_biases:
-	@P_NS_JSON_ARG="$${P_NS_JSON_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_P_NS_JSON_PATH',''))" )}"; \
-	TOKEN_MASS_ARG="$${TOKEN_MASS_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_TOKEN_MASS_PT_PATH',''))" )}"; \
-	ROW_VECTOR_ARG="$${ROW_VECTOR_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_ROW_VECTOR_PT_PATH',''))" )}"; \
-	SPLIT_YAML_ARG="$${SPLIT_YAML_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_SPLIT_YAML_PATH',''))" )}"; \
-	CONFIRMATORY_JSONL_ARG="$${CONFIRMATORY_JSONL_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_CONFIRMATORY_JSONL_PATH',''))" )}"; \
-	VALIDATION_SPLIT_KEY_ARG="$${VALIDATION_SPLIT_KEY:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_VALIDATION_SPLIT_KEY','valid'))" )}"; \
-	N0_ARG="$${WELL_SUPPORTED_N0:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_WELL_SUPPORTED_N0',''))" )}"; \
-	Z_EPSILON_ARG="$${Z_EPSILON:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_Z_EPSILON',''))" )}"; \
-	RATIO_DELTA_ARG="$${RATIO_DELTA:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_RATIO_DELTA',''))" )}"; \
-	OUTPUT_K1_ARG="$${OUTPUT_K1_BIAS_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_OUTPUT_K1_BIAS_PT_PATH',''))" )}"; \
-	OUTPUT_K2_ARG="$${OUTPUT_K2_BIAS_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_OUTPUT_K2_BIAS_PT_PATH',''))" )}"; \
-	OUTPUT_METADATA_ARG="$${OUTPUT_METADATA_JSON_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_OUTPUT_METADATA_JSON_PATH',''))" )}"; \
-	SEED_ARG="$${VALIDATION_SAMPLE_SEED:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_VALIDATION_SAMPLE_SEED',''))" )}"; \
-	EXTRA_MASK_ARG="$${EXTRA_TOKEN_MASK_PT_PATH:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_EXTRA_TOKEN_MASK_PT_PATH',''))" )}"; \
-	SAMPLED_POS_ARG="$${SAMPLED_POSITIONS_PER_ROLLOUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_SAMPLED_POSITIONS_PER_ROLLOUT',''))" )}"; \
-	K2_TOL_ARG="$${K2_GOLDEN_TOL:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_K2_GOLDEN_TOL',''))" )}"; \
-	K2_MAX_ITERS_ARG="$${K2_GOLDEN_MAX_ITERS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_K2_GOLDEN_MAX_ITERS',''))" )}"; \
-	K2_INITIAL_UPPER_ARG="$${K2_INITIAL_UPPER:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_K2_INITIAL_UPPER',''))" )}"; \
-	K2_BRACKET_EXP_ARG="$${K2_MAX_BRACKET_EXPANSIONS:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_K2_MAX_BRACKET_EXPANSIONS',''))" )}"; \
-	COMPUTE_DTYPE_ARG="$${COMPUTE_DTYPE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_COMPUTE_DTYPE','float64'))" )}"; \
-	DEVICE_ARG="$${DEVICE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'K_BIASES_DEVICE','cpu'))" )}"; \
-	DEBUG_VAR_SCALE_ARG="$${DEBUG_VARIANCE_SCALE:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_bool; cfg=load_config(); print('true' if get_bool(cfg,'K_BIASES_DEBUG_VARIANCE_SCALE',False) else 'false')" )}"; \
-	if [ -z "$$(echo "$$P_NS_JSON_ARG" | tr -d '[:space:]')" ]; then \
-		echo "P_NS_JSON_PATH is required (or set K_BIASES_P_NS_JSON_PATH in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$TOKEN_MASS_ARG" | tr -d '[:space:]')" ]; then \
-		echo "TOKEN_MASS_PT_PATH is required (or set K_BIASES_TOKEN_MASS_PT_PATH in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$ROW_VECTOR_ARG" | tr -d '[:space:]')" ]; then \
-		echo "ROW_VECTOR_PT_PATH is required (or set K_BIASES_ROW_VECTOR_PT_PATH in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$SPLIT_YAML_ARG" | tr -d '[:space:]')" ]; then \
-		echo "SPLIT_YAML_PATH is required (or set K_BIASES_SPLIT_YAML_PATH in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$CONFIRMATORY_JSONL_ARG" | tr -d '[:space:]')" ]; then \
-		echo "CONFIRMATORY_JSONL_PATH is required (or set K_BIASES_CONFIRMATORY_JSONL_PATH in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$N0_ARG" | tr -d '[:space:]')" ]; then \
-		echo "WELL_SUPPORTED_N0 is required (or set K_BIASES_WELL_SUPPORTED_N0 in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$Z_EPSILON_ARG" | tr -d '[:space:]')" ]; then \
-		echo "Z_EPSILON is required (or set K_BIASES_Z_EPSILON in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$RATIO_DELTA_ARG" | tr -d '[:space:]')" ]; then \
-		echo "RATIO_DELTA is required (or set K_BIASES_RATIO_DELTA in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$OUTPUT_K1_ARG" | tr -d '[:space:]')" ]; then \
-		echo "OUTPUT_K1_BIAS_PT_PATH is required (or set K_BIASES_OUTPUT_K1_BIAS_PT_PATH in config)."; \
-		exit 1; \
-	fi; \
-	if [ -z "$$(echo "$$OUTPUT_K2_ARG" | tr -d '[:space:]')" ]; then \
-		echo "OUTPUT_K2_BIAS_PT_PATH is required (or set K_BIASES_OUTPUT_K2_BIAS_PT_PATH in config)."; \
-		exit 1; \
-	fi; \
-	CMD="$(PYTHON) delta/calculate_confirmatory_k_biases.py --p-ns-json \"$$P_NS_JSON_ARG\" --token-mass-pt \"$$TOKEN_MASS_ARG\" --row-vector-pt \"$$ROW_VECTOR_ARG\" --split-yaml-path \"$$SPLIT_YAML_ARG\" --confirmatory-jsonl \"$$CONFIRMATORY_JSONL_ARG\" --validation-split-key \"$$VALIDATION_SPLIT_KEY_ARG\" --well-supported-n0 \"$$N0_ARG\" --z-epsilon \"$$Z_EPSILON_ARG\" --ratio-delta \"$$RATIO_DELTA_ARG\" --output-k1-bias-pt \"$$OUTPUT_K1_ARG\" --output-k2-bias-pt \"$$OUTPUT_K2_ARG\" --compute-dtype \"$$COMPUTE_DTYPE_ARG\" --device \"$$DEVICE_ARG\""; \
-	if [ -n "$$(echo "$$OUTPUT_METADATA_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --output-metadata-json \"$$OUTPUT_METADATA_ARG\""; fi; \
-	if [ -n "$$(echo "$$SEED_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --validation-sample-seed \"$$SEED_ARG\""; fi; \
-	if [ -n "$$(echo "$$EXTRA_MASK_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --extra-token-mask-pt \"$$EXTRA_MASK_ARG\""; fi; \
-	if [ -n "$$(echo "$$SAMPLED_POS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --sampled-positions-per-rollout \"$$SAMPLED_POS_ARG\""; fi; \
-	if [ -n "$$(echo "$$K2_TOL_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k2-golden-tol \"$$K2_TOL_ARG\""; fi; \
-	if [ -n "$$(echo "$$K2_MAX_ITERS_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k2-golden-max-iters \"$$K2_MAX_ITERS_ARG\""; fi; \
-	if [ -n "$$(echo "$$K2_INITIAL_UPPER_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k2-initial-upper \"$$K2_INITIAL_UPPER_ARG\""; fi; \
-	if [ -n "$$(echo "$$K2_BRACKET_EXP_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --k2-max-bracket-expansions \"$$K2_BRACKET_EXP_ARG\""; fi; \
-	if [ -n "$$(echo "$$DEBUG_VAR_SCALE_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --debug-variance-scale \"$$DEBUG_VAR_SCALE_ARG\""; fi; \
 	eval $$CMD
 
 cluster-bias-from-visits:
