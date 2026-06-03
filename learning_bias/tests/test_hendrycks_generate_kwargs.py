@@ -9,15 +9,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "delta"))
 from hendrycks_stop import build_hendrycks_generate_kwargs
 
 
-def test_hendrycks_simple_mode_omits_generate_stop_strings():
+def test_hendrycks_forwards_default_stop_strings():
+    marker = object()
     kwargs = build_hendrycks_generate_kwargs(
-        tokenizer=object(),
+        tokenizer=marker,
         problem={"benchmark": "hendrycks_math"},
         input_ids=torch.zeros((1, 4), dtype=torch.long),
         stop_strings=["Problem:"],
     )
-    assert "stop_strings" not in kwargs
-    assert "tokenizer" not in kwargs
+    assert kwargs["stop_strings"] == ["Problem:"]
+    assert kwargs["tokenizer"] is marker
     assert "stopping_criteria" not in kwargs
 
 
