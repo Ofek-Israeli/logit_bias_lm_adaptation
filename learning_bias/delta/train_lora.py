@@ -358,7 +358,6 @@ def _objective_from_eval_summary(
 
 
 def _make_grpo_objective_reward(
-    strict_mc_final_answer_parsing: bool,
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
@@ -385,7 +384,6 @@ def _make_grpo_objective_reward(
                 comp,
                 sol,
                 problem=problem,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
             out.append(
                 _objective_from_components(
@@ -409,7 +407,6 @@ def _evaluate_correctness(
     batch_size: int,
     max_new_tokens: int,
     force_mc_explanation_then_answer: bool,
-    strict_mc_final_answer_parsing: bool,
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
@@ -473,7 +470,6 @@ def _evaluate_correctness(
                 gen_text,
                 problem["solution"],
                 problem=problem,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
             objective = _objective_from_components(
                 correctness=float(c),
@@ -518,7 +514,6 @@ def _evaluate_correctness_local(
     batch_size: int,
     max_new_tokens: int,
     force_mc_explanation_then_answer: bool,
-    strict_mc_final_answer_parsing: bool,
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
@@ -581,7 +576,6 @@ def _evaluate_correctness_local(
                 gen_text,
                 problem["solution"],
                 problem=problem,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
             objective = _objective_from_components(
                 correctness=float(c),
@@ -616,7 +610,6 @@ def _lora_eval_worker(
     batch_size: int,
     max_new_tokens: int,
     force_mc_explanation_then_answer: bool,
-    strict_mc_final_answer_parsing: bool,
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
@@ -655,7 +648,6 @@ def _lora_eval_worker(
             batch_size=batch_size,
             max_new_tokens=max_new_tokens,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             reward_t=reward_t,
             lambda_correctness=lambda_correctness,
             lambda_length=lambda_length,
@@ -675,7 +667,6 @@ def _evaluate_correctness_all_gpus(
     batch_size: int,
     max_new_tokens: int,
     force_mc_explanation_then_answer: bool,
-    strict_mc_final_answer_parsing: bool,
     reward_t: int,
     lambda_correctness: float,
     lambda_length: float,
@@ -712,7 +703,6 @@ def _evaluate_correctness_all_gpus(
                 batch_size,
                 max_new_tokens,
                 force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing,
                 reward_t,
                 lambda_correctness,
                 lambda_length,
@@ -871,7 +861,6 @@ def main() -> None:
     gradient_checkpointing = get_bool(cfg, "LORA_GRADIENT_CHECKPOINTING", True)
     logging_steps = get_int(cfg, "LORA_LOGGING_STEPS", 10)
     force_mc_explanation_then_answer = get_bool(cfg, "MC_FORCE_EXPLANATION_THEN_ANSWER", True)
-    strict_mc_final_answer_parsing = get_bool(cfg, "MC_STRICT_FINAL_ANSWER_PARSING", True)
     lora_eval_cf_config_path = get_str(cfg, "LORA_EVALUATE_CONFIG_PATH", "").strip()
 
     lora_r = get_int(cfg, "LORA_R", 16)
@@ -1185,7 +1174,6 @@ def main() -> None:
                 batch_size=eval_bs,
                 max_new_tokens=eval_max_new_tokens,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                 reward_t=reward_t,
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
@@ -1207,7 +1195,6 @@ def main() -> None:
                     batch_size=eval_bs,
                     max_new_tokens=eval_max_new_tokens,
                     force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                    strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                     reward_t=reward_t,
                     lambda_correctness=reward_lambda_correctness,
                     lambda_length=reward_lambda_length,
@@ -1231,7 +1218,6 @@ def main() -> None:
                 batch_size=eval_bs,
                 max_new_tokens=eval_max_new_tokens,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                 reward_t=reward_t,
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
@@ -1260,7 +1246,6 @@ def main() -> None:
         return result
 
     reward_fn = _make_grpo_objective_reward(
-        strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
         reward_t=reward_t,
         lambda_correctness=reward_lambda_correctness,
         lambda_length=reward_lambda_length,
@@ -1441,7 +1426,6 @@ def main() -> None:
                 batch_size=eval_bs,
                 max_new_tokens=eval_max_new_tokens,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                 reward_t=reward_t,
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
@@ -1459,7 +1443,6 @@ def main() -> None:
                     batch_size=eval_bs,
                     max_new_tokens=eval_max_new_tokens,
                     force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                    strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                     reward_t=reward_t,
                     lambda_correctness=reward_lambda_correctness,
                     lambda_length=reward_lambda_length,
@@ -1483,7 +1466,6 @@ def main() -> None:
                 batch_size=eval_bs,
                 max_new_tokens=eval_max_new_tokens,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                 reward_t=reward_t,
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,

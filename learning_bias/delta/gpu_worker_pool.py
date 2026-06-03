@@ -129,9 +129,6 @@ def _worker_fn(
                     force_mc_explanation_then_answer=task.get(
                         "force_mc_explanation_then_answer", True
                     ),
-                    strict_mc_final_answer_parsing=task.get(
-                        "strict_mc_final_answer_parsing", True
-                    ),
                 )
                 result_queue.put(
                     {
@@ -247,7 +244,6 @@ class GPUWorkerPool:
         progress_label: str = "",
         progress_log_every_batches: int = 0,
         force_mc_explanation_then_answer: bool = True,
-        strict_mc_final_answer_parsing: bool = True,
         worker_chunk_size: int = 0,
     ) -> dict:
         """Distribute validation across workers and aggregate metrics."""
@@ -321,7 +317,6 @@ class GPUWorkerPool:
                     "progress_label": f"{label} worker={self.devices[worker_idx]} chunk={chunk_idx + 1}/{total_chunks}",
                     "progress_log_every_batches": worker_progress_every,
                     "force_mc_explanation_then_answer": force_mc_explanation_then_answer,
-                    "strict_mc_final_answer_parsing": strict_mc_final_answer_parsing,
                 }
             )
             in_flight_by_worker[worker_idx] = chunk_idx

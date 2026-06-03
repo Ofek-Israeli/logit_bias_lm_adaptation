@@ -36,7 +36,6 @@ def evaluate_validation(
     progress_label: str = "",
     progress_log_every_batches: int = 0,
     force_mc_explanation_then_answer: bool = True,
-    strict_mc_final_answer_parsing: bool = True,
 ) -> dict:
     """Evaluate current bias on validation problems via batched greedy generation.
 
@@ -112,12 +111,10 @@ def evaluate_validation(
                 gen_text,
                 prob["solution"],
                 problem=prob,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
             r = compute_reward(
                 gen_text, prob["solution"], reward_mode, max_length,
                 num_tokens, lambda_correctness, lambda_length, problem=prob,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
             correct += int(c)
             total_reward += r

@@ -8,9 +8,8 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 
-from config_loader import get_hendrycks_extraction_mode, load_config
 from lm_eval.api.metrics import exact_match_hf_evaluate
-from lm_eval.filters.extraction import MultiChoiceRegexFilter, RegexFilter
+from lm_eval.filters.extraction import RegexFilter
 from lm_eval.filters.selection import TakeFirstFilter
 from aime_harness_adapter import get_aime_answer_key
 from lm_eval.tasks.aime.utils import process_results as aime_process_results
@@ -35,17 +34,10 @@ _GSM8K_FLEX_REGEX_FILTER = RegexFilter(
 )
 _GSM8K_TAKE_FIRST_FILTER = TakeFirstFilter()
 _GPQA_STRICT_MATCH_FILTER = RegexFilter(regex_pattern=r"(?<=The answer is )(.*)(?=.)")
-_GPQA_FLEX_EXTRACT_FILTER = MultiChoiceRegexFilter(
-    regex_pattern=r"(\([A-Z]\))",
-    group_select=-1,
-    ignore_case=True,
-    ignore_punctuation=True,
-)
 _GPQA_TAKE_FIRST_FILTER = TakeFirstFilter()
 _HUMANEVAL_BENCHMARKS = {"humaneval", "humaneval_instruct", "humaneval_64"}
 _HENDRYCKS_GENERATE_UNTIL = ("Problem:",)
 _NON_NESTED_DOLLAR_SPAN_RE = re.compile(r"\$([^$]+)\$", flags=re.DOTALL)
-_FINAL_ANSWER_LINE_RE = re.compile(r"Final answer:\s*(.+)", flags=re.IGNORECASE)
 _SUPPORTED_BENCHMARKS = {
     "hendrycks_math",
     "minerva_math",
@@ -83,14 +75,6 @@ def _extract_last_non_nested_dollar_expression(generated: str) -> str | None:
     return candidate or None
 
 
-def _extract_final_answer_line(generated: str) -> str | None:
-    text = str(generated)
-    matches = list(_FINAL_ANSWER_LINE_RE.finditer(text))
-    if not matches:
-        return None
-    candidate = str(matches[-1].group(1)).strip()
-    return candidate or None
-
 
 def _extract_last_boxed_expression(generated: str) -> str | None:
     boxed = hendrycks_last_boxed_only_string(str(generated))
@@ -102,14 +86,6 @@ def _extract_last_boxed_expression(generated: str) -> str | None:
         return None
     return candidate or None
 
-
-@lru_cache(maxsize=1)
-def _resolve_hendrycks_extraction_mode() -> str:
-    try:
-        cfg = load_config()
-        return get_hendrycks_extraction_mode(cfg)
-    except Exception:
-        return "last_dollar_or_last_boxed"
 
 
 @lru_cache(maxsize=1)
@@ -128,7 +104,6 @@ def _compute_gpqa_correctness_lm_eval(
     generated: str,
     gold_solution: str,
     problem: dict | None = None,
-    strict_mc_final_answer_parsing: bool = True,
 ) -> float:
     """Score GPQA with lm-eval's built-in generative filters + exact_match."""
     if not isinstance(problem, dict) or not isinstance(problem.get("choices"), list):
@@ -140,7 +115,7 @@ def _compute_gpqa_correctness_lm_eval(
             if str(choice).strip()
         ]
     }
-    filter_obj = _GPQA_STRICT_MATCH_FILTER if strict_mc_final_answer_parsing else _GPQA_FLEX_EXTRACT_FILTER
+    filter_obj = _GPQA_STRICT_MATCH_FILTER
     pred = _apply_first_filtered_value(filter_obj, generated, doc)
     result = exact_match_hf_evaluate(
         predictions=[pred],
@@ -171,29 +146,19 @@ def _compute_hendrycks_math_correctness_lm_eval(generated: str, gold_solution: s
     candidate = _apply_generate_until_stops(str(generated), _HENDRYCKS_GENERATE_UNTIL).strip()
     if not candidate:
         return 0.0
-    extraction_mode = _resolve_hendrycks_extraction_mode()
-    if extraction_mode == "final_line_then_last_dollar":
-        extracted_line = _extract_final_answer_line(candidate)
-        if extracted_line is not None:
-            pred_answer = extracted_line
-        else:
-            extracted_dollar = _extract_last_non_nested_dollar_expression(candidate)
-            pred_answer = extracted_dollar if extracted_dollar is not None else candidate
-        return float(hendrycks_is_equiv(pred_answer, gold_answer))
-    else:
-        extracted_dollar = _extract_last_non_nested_dollar_expression(candidate)
-        extracted_boxed = _extract_last_boxed_expression(candidate)
-        candidates = []
-        if extracted_dollar is not None:
-            candidates.append(extracted_dollar)
-        if extracted_boxed is not None:
-            candidates.append(extracted_boxed)
-        if not candidates:
-            candidates.append(candidate)
-        for pred_answer in candidates:
-            if hendrycks_is_equiv(pred_answer, gold_answer):
-                return 1.0
-        return 0.0
+    extracted_dollar = _extract_last_non_nested_dollar_expression(candidate)
+    extracted_boxed = _extract_last_boxed_expression(candidate)
+    candidates = []
+    if extracted_dollar is not None:
+        candidates.append(extracted_dollar)
+    if extracted_boxed is not None:
+        candidates.append(extracted_boxed)
+    if not candidates:
+        candidates.append(candidate)
+    for pred_answer in candidates:
+        if hendrycks_is_equiv(pred_answer, gold_answer):
+            return 1.0
+    return 0.0
 
 
 def _compute_minerva_math_correctness_lm_eval(generated: str, gold_solution: str) -> float:
@@ -280,7 +245,6 @@ def compute_correctness(
     generated: str,
     gold_solution: str,
     problem: dict | None = None,
-    strict_mc_final_answer_parsing: bool = True,
 ) -> float:
     """Binary correctness using lm-eval built-ins for all supported tasks."""
     benchmark = str(problem.get("benchmark", "")).lower().strip() if isinstance(problem, dict) else ""
@@ -321,7 +285,6 @@ def compute_correctness(
             generated,
             gold_solution,
             problem=problem,
-            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
         )
     raise ValueError(f"Unreachable benchmark dispatch path: {benchmark!r}")
 
@@ -335,7 +298,6 @@ def compute_reward(
     lambda_correctness: float = 1.0,
     lambda_length: float = 1.0,
     problem: dict | None = None,
-    strict_mc_final_answer_parsing: bool = True,
 ) -> float:
     """Compute reward under the configured mode.
 
@@ -354,7 +316,6 @@ def compute_reward(
         generated,
         gold_solution,
         problem=problem,
-        strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
     )
 
     if mode == "correctness":

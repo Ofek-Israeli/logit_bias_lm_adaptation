@@ -192,7 +192,7 @@ config REWARD_LAMBDA_LENGTH
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
     default n
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_EVALUATE
 
 config MC_FORCE_EXPLANATION_THEN_ANSWER
     bool "Force MC response format: explanation first, answer second"
@@ -211,65 +211,7 @@ config CONFIRMATORY_STORE_EXPLANATION_ONLY
       When building confirmatory datasets, persist only explanation text in
       generated_text (without "Explanation:" prefix or final answer line).
 
-config MC_STRICT_FINAL_ANSWER_PARSING
-    bool "Score MC using strict final answer parsing"
-    default y
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
-    help
-      For MC correctness checks, extract the final answer letter only from
-      explicit answer markers (e.g., "Answer: (B)") and ignore incidental
-      letters in explanation text.
 
-choice
-    prompt "Hendrycks-MATH prompt mode"
-    default HENDRYCKS_PROMPT_MODE_SIMPLE
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
-
-config HENDRYCKS_PROMPT_MODE_SIMPLE
-    bool "Simple prompt: Problem/Answer"
-    help
-      Use:
-        Problem: {question}
-        Answer:
-
-config HENDRYCKS_PROMPT_MODE_FINAL_ANSWER_CONTRACT
-    bool "Final-answer-contract prompt"
-    help
-      Use the verbose instruction prompt ending with an explicit
-      "Final answer: <answer>" line contract.
-
-endchoice
-
-config HENDRYCKS_PROMPT_MODE
-    string "Hendrycks prompt mode string"
-    default "simple_problem_answer" if HENDRYCKS_PROMPT_MODE_SIMPLE
-    default "final_answer_contract" if HENDRYCKS_PROMPT_MODE_FINAL_ANSWER_CONTRACT
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
-
-choice
-    prompt "Hendrycks-MATH extraction mode"
-    default HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
-
-config HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
-    bool "last non-nested $...$ OR last boxed"
-    help
-      Prefer the last non-nested $...$ span from model output; if unavailable,
-      fall back to extracting the last \\boxed{...}.
-
-config HENDRYCKS_EXTRACTION_MODE_FINAL_LINE_THEN_LAST_DOLLAR
-    bool "legacy: final-answer-line then last dollar"
-    help
-      Backward-compatible mode that first uses explicit "Final answer:" lines,
-      then falls back to last non-nested $...$.
-
-endchoice
-
-config HENDRYCKS_EXTRACTION_MODE
-    string "Hendrycks extraction mode string"
-    default "last_dollar_or_last_boxed" if HENDRYCKS_EXTRACTION_MODE_LAST_DOLLAR_OR_LAST_BOXED
-    default "final_line_then_last_dollar" if HENDRYCKS_EXTRACTION_MODE_FINAL_LINE_THEN_LAST_DOLLAR
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
 config RUN_NAME
     string "Run name"
@@ -543,8 +485,19 @@ config IPS_MATRIX_SEED
     default 42
 
 config IPS_MATRIX_MAX_ROWS
-    int "Optional row cap (0 = all)"
+    int "Optional row cap before filtering (0 = all)"
     default 0
+    help
+      Limit how many confirmatory JSONL rows are read from the start of the
+      file before mandatory valid-split exclusion is applied.
+
+      - 0: read the entire JSONL (default).
+      - N > 0: stop after the first N non-blank JSON rows are seen, in file
+        order. Rows mapped to the YAML valid subset are still dropped from
+        those N; the matrix row count can be less than N.
+
+      Useful for smoke tests and partial runs. Override from the shell with
+      make ips_matrix MAX_ROWS=N. Recorded in output metadata as max_rows.
 
 config IPS_MATRIX_DTYPE
     string "Model compute dtype (float16|bfloat16|float32)"
@@ -665,6 +618,17 @@ endmenu
 config ROW_LEN_MAX_ROWS
     int "Optional row cap before filtering (0 = all)"
     default 0
+    help
+      Limit how many confirmatory JSONL rows are read from the start of the
+      file before mandatory valid-split exclusion is applied.
+
+      - 0: read the entire JSONL (default).
+      - N > 0: stop after the first N non-blank JSON rows are seen, in file
+        order. Rows mapped to the YAML valid subset are still dropped from
+        those N; the output vector length can be less than N.
+
+      Useful for smoke tests and partial runs. Override from the shell with
+      make exp-r-vector MAX_ROWS=N. Recorded in output metadata as max_rows.
 
 endmenu
 
@@ -704,6 +668,17 @@ config LOG_BIAS_DTYPE
 config LOG_BIAS_CHUNK_COLS
     int "Dense matmul column chunk size (0 = full width)"
     default 0
+    help
+      Controls peak GPU memory when multiplying the scaled row vector by a
+      dense [N, V] matrix M (product = scaled @ M).
+
+      - 0: one full matmul over all V columns (default).
+      - N > 0: accumulate the product in column slices of width N. Lower
+        peak memory for large vocabularies; slightly more kernel launches.
+
+      Ignored when LOG_BIAS_MATRIX_PT_PATH is sparse CSR (sparse paths use
+      row sharding across devices instead). Override from the shell with
+      make log-bias CHUNK_COLS=N. Recorded in output metadata as chunk_cols.
 
 config LOG_BIAS_EPS
     string "Clamp epsilon for log safety (> 0)"
@@ -779,8 +754,20 @@ config COMBINED_BIAS_DTYPE
     default "float32"
 
 config COMBINED_BIAS_CHUNK_COLS
-    int "Column chunk size for dense matmul (0 = full)"
+    int "Dense matmul column chunk size (0 = full width)"
     default 0
+    help
+      Controls peak GPU memory when multiplying the z row vector by a dense
+      [N, V] matrix M (product = z @ M before ln(K + product)).
+
+      - 0: one full matmul over all V columns (default).
+      - N > 0: accumulate the product in column slices of width N. Lower
+        peak memory for large vocabularies; slightly more kernel launches.
+
+      Ignored when COMBINED_BIAS_MATRIX_PT_PATH is sparse CSR (sparse paths
+      use row sharding across devices instead). Override from the shell with
+      make calculate_bias_with_combined_reward_vector CHUNK_COLS=N. Recorded
+      in output metadata as chunk_cols.
 
 config COMBINED_BIAS_EPS
     string "Positive floor used when clamping the pre-log term"
@@ -789,6 +776,19 @@ config COMBINED_BIAS_EPS
 config COMBINED_BIAS_MAX_ROWS
     int "Optional row cap before filtering (0 = all)"
     default 0
+    help
+      Limit how many confirmatory JSONL rows are read from the start of the
+      file before train/valid split filtering is applied.
+
+      - 0: read the entire JSONL (default).
+      - N > 0: stop after the first N non-blank JSON rows are seen, in file
+        order. Only rows whose problem key is in YAML train (with valid
+        excluded) are kept from those N; the retained row count can be less
+        than N. Row order must still match COMBINED_BIAS_MATRIX_PT_PATH.
+
+      Useful for smoke tests and partial runs. Override from the shell with
+      make calculate_bias_with_combined_reward_vector MAX_ROWS=N. Recorded in
+      output metadata as max_rows.
 
 endmenu
 

@@ -259,26 +259,6 @@ def get_confirmatory_store_explanation_only(cfg: dict[str, str]) -> bool:
     return get_bool(cfg, "CONFIRMATORY_STORE_EXPLANATION_ONLY", True)
 
 
-def get_mc_strict_final_answer_parsing(cfg: dict[str, str]) -> bool:
-    """Whether MC correctness should use strict final-answer parsing."""
-    return get_bool(cfg, "MC_STRICT_FINAL_ANSWER_PARSING", True)
-
-
-def get_hendrycks_prompt_mode(cfg: dict[str, str]) -> str:
-    """Return Hendrycks prompt mode string."""
-    mode = get_str(cfg, "HENDRYCKS_PROMPT_MODE", "simple_problem_answer").strip().lower()
-    if mode in {"simple_problem_answer", "final_answer_contract"}:
-        return mode
-    return "simple_problem_answer"
-
-
-def get_hendrycks_extraction_mode(cfg: dict[str, str]) -> str:
-    """Return Hendrycks extraction mode string."""
-    mode = get_str(cfg, "HENDRYCKS_EXTRACTION_MODE", "last_dollar_or_last_boxed").strip().lower()
-    if mode in {"last_dollar_or_last_boxed", "final_line_then_last_dollar"}:
-        return mode
-    return "last_dollar_or_last_boxed"
-
 
 def get_reward_mode(cfg: dict[str, str]) -> str:
     """Derive reward mode string from Kconfig choice symbols."""

@@ -31,28 +31,25 @@ Run all `make` commands from this directory (`cd learning_bias`).
 
 ## Installation
 
+**Platform:** Linux with NVIDIA CUDA only.
+
 From the repository root:
 
 ```bash
-# Linux / NVIDIA CUDA
 bash learning_bias/install_requirements.sh
-
-# Apple Silicon macOS
-bash learning_bias/install_macos_apple_silicon.sh
 ```
 
 If your default `python3` is older than 3.10, pin Python 3.11 for install and `make`:
 
 ```bash
-PYTHON=python3.11 bash learning_bias/install_macos_apple_silicon.sh
+PYTHON=python3.11 bash learning_bias/install_requirements.sh
 cd learning_bias
 PYTHON=python3.11 make print-config
 ```
 
 Notes:
 
-- Both install scripts install `lm_eval` editable with `[hf,math,ifeval]` and then `learning_bias/requirements.txt`.
-- `requirements-macos-apple-silicon.txt` excludes CUDA/RAPIDS/vLLM packages not used on typical macOS setups.
+- The install script installs `lm_eval` editable with `[hf,math,ifeval]` and then `learning_bias/requirements.txt`.
 - `jsonlines`, `pyyaml`, and `kconfiglib` are required for confirmatory targets.
 
 ---
@@ -152,13 +149,15 @@ make train-lora NO_TORCHRUN=1 LB_CONFIG_FILE=configs/lora_configs/math_lora.cfg
 
 ### Learning — confirmatory matrix/vector math
 
-These targets read confirmatory JSONL and do **not** use `MODEL_NAME_OR_PATH` or `MODEL_BACKEND`. Rows mapped to the YAML `valid` split are always excluded (filter by problem key).
+These targets read confirmatory JSONL and do **not** use `MODEL_NAME_OR_PATH` or `MODEL_BACKEND`.
+
+> **Validation masking (mandatory):** Every target in this section ignores rows whose problem key maps to the YAML `valid` split — the exclusion is not optional and cannot be disabled. `ips_matrix`, `sample-counts`, and `exp-r-vector` drop all `valid` rows; `calculate_bias_with_combined_reward_vector` keeps only `train` rows with `valid` explicitly subtracted (`train` minus `valid`). This keeps the validation set held out so it can be used cleanly by `evaluate`. Each target requires a split YAML path (`*_SPLIT_YAML_PATH`) and records the number of dropped rows (`rows_filtered_by_valid_split`) and the valid-key count in its `.metadata.json`. When chaining these targets, build `M` and the row vector from the **same** split YAML so their row filters match.
 
 #### `make ips_matrix`
 
 Computes sparse row-token mass matrix `M[i,y]` from confirmatory JSONL.
 
-- Requires `IPS_MATRIX_SPLIT_YAML_PATH`
+- Requires `IPS_MATRIX_SPLIT_YAML_PATH` (used to mask the `valid` split — rows in `valid` are always dropped)
 - **Outputs:** `IPS_MATRIX_OUTPUT_PT_PATH` (`.pt`, sparse CSR), `<output_stem>.token_visit_counts.npz`, `.metadata.json`
 - Prints `sum_sampled_positions` (`Σ_n |S_n|`) to stdout, with
 
@@ -174,7 +173,7 @@ Computes sparse row-token mass matrix `M[i,y]` from confirmatory JSONL.
 
 Computes per-row effective IPS sample counts `|S_n| = min(P, len_in_tokens(rollout_n))`.
 
-- Requires `SAMPLE_COUNTS_SPLIT_YAML_PATH`
+- Requires `SAMPLE_COUNTS_SPLIT_YAML_PATH` (used to mask the `valid` split — rows in `valid` are always dropped)
 - **Output:** `SAMPLE_COUNTS_OUTPUT_JSON_PATH` with `p_n`, `p_total`, `num_rows_matrix_n`
 - **Note:** `ips_matrix` also prints aggregate `sum_sampled_positions` (`Σ_n |S_n|`). Use `sample-counts` when you need the full per-row `p_n` array.
 
@@ -190,17 +189,17 @@ Computes per-row vector `v[i]` from confirmatory JSONL (`delta/exp_r_vector.py`)
 | `exp_corr` | `exp(corr(y_i))` with binary corr ∈ {0, 1} |
 | `corr_binary` | `corr(y_i)` (binary 0/1) |
 
-- Requires `ROW_LEN_SPLIT_YAML_PATH`
+- Requires `ROW_LEN_SPLIT_YAML_PATH` (used to mask the `valid` split — rows in `valid` are always dropped)
 - **Output:** `ROW_LEN_OUTPUT_PT_PATH` (`.pt`) + `.metadata.json`
 
 #### `make calculate_bias_with_combined_reward_vector`
 
-Single-step closed-form bias on YAML `train` (excluding `valid`); alternative to `exp-r-vector` → `log-bias`:
+Single-step closed-form bias on the YAML `train` subset with the `valid` split masked out (keeps `train` minus `valid`); alternative to `exp-r-vector` → `log-bias`:
 
 - `z_i = accuracy(y_i) · (T / LenInTokens(y_i))^ω`
 - `delta = ln(K + z @ M)` (component-wise)
 
-Requires `COMBINED_BIAS_INPUT_JSONL_PATH`, `COMBINED_BIAS_SPLIT_YAML_PATH`, `COMBINED_BIAS_MATRIX_PT_PATH`. Matrix `M` must be built with the same row filter. Output `.pt` is accepted directly by `evaluate`.
+Requires `COMBINED_BIAS_INPUT_JSONL_PATH`, `COMBINED_BIAS_SPLIT_YAML_PATH` (defining both `train` and `valid`), `COMBINED_BIAS_MATRIX_PT_PATH`. Matrix `M` must be built with the same row filter (same split YAML), so its rows also exclude `valid`. Output `.pt` is accepted directly by `evaluate`.
 
 ### Learning — transforms
 
@@ -323,6 +322,8 @@ python3 eval/dataset_index_manifest.py --task minerva_math --split test
 ```
 
 Index lists (`CONFIG_CP_EVAL_VAL_INDICES`, `CONFIG_TEST_INDICES`) are comma-separated (e.g. `"0,3,7,18,22,41"`). Negative, duplicate, and out-of-range indices are rejected.
+
+**Validation set is held out during bias construction.** The closed-form math targets — `ips_matrix`, `sample-counts`, `exp-r-vector`, and `calculate_bias_with_combined_reward_vector` — always mask rows belonging to the YAML `valid` split (by problem key) and cannot be configured to include them. This guarantees the bias vector is never fit on validation data, so the held-out `valid` split stays clean for `evaluate`. See [Learning — confirmatory matrix/vector math](#learning--confirmatory-matrixvector-math) for per-target details.
 
 ### Reward modes
 

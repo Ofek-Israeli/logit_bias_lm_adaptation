@@ -7,7 +7,6 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "delta"))
 from hendrycks_stop import build_hendrycks_generate_kwargs
-from minerva_prompt import HENDRYCKS_FINAL_ANSWER_STOP
 
 
 def test_hendrycks_simple_mode_omits_generate_stop_strings():
@@ -20,18 +19,6 @@ def test_hendrycks_simple_mode_omits_generate_stop_strings():
     assert "stop_strings" not in kwargs
     assert "tokenizer" not in kwargs
     assert "stopping_criteria" not in kwargs
-
-
-def test_hendrycks_contract_mode_uses_stopping_criteria_only():
-    kwargs = build_hendrycks_generate_kwargs(
-        tokenizer=object(),
-        problem={"benchmark": "hendrycks_math"},
-        input_ids=torch.zeros((2, 5), dtype=torch.long),
-        stop_strings=[HENDRYCKS_FINAL_ANSWER_STOP],
-    )
-    assert "stopping_criteria" in kwargs
-    assert "stop_strings" not in kwargs
-    assert "tokenizer" not in kwargs
 
 
 def test_non_hendrycks_preserves_stop_strings():

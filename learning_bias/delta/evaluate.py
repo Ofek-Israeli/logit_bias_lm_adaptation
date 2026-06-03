@@ -22,7 +22,6 @@ from checkpoint_utils import save_metadata
 from config_loader import (
     get_bool,
     get_mc_force_explanation_then_answer,
-    get_mc_strict_final_answer_parsing,
     get_devices,
     get_float,
     get_int,
@@ -39,7 +38,6 @@ from config_loader import (
 from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from model_load_utils import load_causal_lm, load_openai_compatible_client
-from reinforce_common import center_delta
 from reward import compute_correctness, compute_reward
 from val_evaluator import evaluate_validation
 
@@ -86,7 +84,6 @@ def _evaluate_lora_adapter_validation(
     collect_predictions: bool,
     progress_log_every_batches: int,
     force_mc_explanation_then_answer: bool,
-    strict_mc_final_answer_parsing: bool,
     progress_label: str,
 ) -> dict[str, Any]:
     device = devices[0] if devices else ("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -122,7 +119,6 @@ def _evaluate_lora_adapter_validation(
                 progress_label=progress_label,
                 progress_log_every_batches=progress_log_every_batches,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                 worker_chunk_size=eval_cf_worker_chunk_size,
             )
         finally:
@@ -160,7 +156,6 @@ def _evaluate_lora_adapter_validation(
             progress_label=progress_label,
             progress_log_every_batches=progress_log_every_batches,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
         )
     finally:
         del model
@@ -185,7 +180,6 @@ def _evaluate_validation_api_only(
     lambda_l: float,
     eval_cf_batch_size: int,
     force_mc_explanation_then_answer: bool,
-    strict_mc_final_answer_parsing: bool,
     collect_predictions: bool,
     progress_label: str,
     progress_log_every_batches: int,
@@ -234,7 +228,6 @@ def _evaluate_validation_api_only(
                 gen_text,
                 problem["solution"],
                 problem=problem,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
             r = compute_reward(
                 gen_text,
@@ -245,7 +238,6 @@ def _evaluate_validation_api_only(
                 lambda_c,
                 lambda_l,
                 problem=problem,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
             correct += int(c)
             total_reward += float(r)
@@ -378,14 +370,12 @@ def run_evaluate(
     split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
     split = split_override or get_str(cfg, "EVALUATE_SPLIT", "valid")
     max_length = get_int(cfg, "DELTA_MAX_LENGTH", 512)
-    mean_zero = get_bool(cfg, "DELTA_MEAN_ZERO", False)
     lambda_c = get_float(cfg, "REWARD_LAMBDA_CORRECTNESS", 1.0)
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     eval_cf_batch_size = get_int(cfg, "EVALUATE_BATCH_SIZE", 8)
     eval_cf_worker_chunk_size = get_int(cfg, "EVALUATE_WORKER_CHUNK_SIZE", 0)
     force_mc_explanation_then_answer = get_mc_force_explanation_then_answer(cfg)
-    strict_mc_final_answer_parsing = get_mc_strict_final_answer_parsing(cfg)
     if eval_cf_batch_size <= 0:
         raise ValueError(f"EVALUATE_BATCH_SIZE must be > 0, got {eval_cf_batch_size}")
     if eval_cf_worker_chunk_size < 0:
@@ -464,7 +454,6 @@ def run_evaluate(
             lambda_l=lambda_l,
             eval_cf_batch_size=eval_cf_batch_size,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             collect_predictions=save_generated_answers,
             progress_label="baseline/checkpoint_0",
             progress_log_every_batches=progress_every,
@@ -509,7 +498,6 @@ def run_evaluate(
                 "api_only_mode": True,
                 "eval_checkpoint_zero": True,
                 "save_generated_answers": save_generated_answers,
-                "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
                 "timestamp": timestamp,
             },
         )
@@ -538,7 +526,6 @@ def run_evaluate(
                 collect_predictions=save_generated_answers,
                 progress_log_every_batches=progress_every,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
                 progress_label="baseline/checkpoint_0",
             )
             baseline_row = {
@@ -571,12 +558,11 @@ def run_evaluate(
             lambda_c=lambda_c,
             lambda_l=lambda_l,
             eval_cf_batch_size=eval_cf_batch_size,
-            eval_cf_worker_chunk_size=eval_cf_worker_chunk_size,
-            collect_predictions=save_generated_answers,
-            progress_log_every_batches=progress_every,
-            force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-            strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
-            progress_label="lora_adapter_eval",
+                eval_cf_worker_chunk_size=eval_cf_worker_chunk_size,
+                collect_predictions=save_generated_answers,
+                progress_log_every_batches=progress_every,
+                force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                progress_label="lora_adapter_eval",
         )
         lora_row: dict[str, Any] = {
             "checkpoint": str(cp),
@@ -622,7 +608,6 @@ def run_evaluate(
                 "eval_checkpoint_zero": eval_checkpoint_zero,
                 "eval_zero_only": baseline_only_eval,
                 "save_generated_answers": save_generated_answers,
-                "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
                 "eval_backend": "lora_adapter",
                 "timestamp": timestamp,
             },
@@ -681,8 +666,6 @@ def run_evaluate(
             target_vocab_size=runtime_vocab_size,
             head_name="delta",
         )
-        if mean_zero:
-            vector_bias = center_delta(vector_bias)
 
     use_pool = len(devices) > 1 and all(d.startswith("cuda:") for d in devices)
     model = None
@@ -725,7 +708,6 @@ def run_evaluate(
                 progress_label=label,
                 progress_log_every_batches=progress_every,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
         else:
             if model is None:
@@ -745,7 +727,6 @@ def run_evaluate(
                 progress_label=label,
                 progress_log_every_batches=progress_every,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
-                strict_mc_final_answer_parsing=strict_mc_final_answer_parsing,
             )
         if save_generated_answers and "predictions" in result:
             safe_label = _label_to_filename(label)
@@ -825,7 +806,6 @@ def run_evaluate(
                 "LoRA adapter checkpoint directory",
             ],
             "save_generated_answers": save_generated_answers,
-            "mc_strict_final_answer_parsing": strict_mc_final_answer_parsing,
             "timestamp": timestamp,
         },
     )
