@@ -7,8 +7,6 @@ import random
 import re
 from pathlib import Path
 
-import jsonlines
-import pandas as pd
 import yaml
 
 log = logging.getLogger(__name__)
@@ -19,60 +17,6 @@ def load_dataset(*args, **kwargs):
     from datasets import load_dataset as _hf_load_dataset
 
     return _hf_load_dataset(*args, **kwargs)
-
-
-def parse_index_string(s: str) -> list[int]:
-    """Parse a comma-separated string of 0-based indices.
-
-    Validates: non-negative, no duplicates, no malformed tokens.
-    """
-    if not s or not s.strip():
-        raise ValueError("Index string is empty.")
-
-    indices: list[int] = []
-    seen: set[int] = set()
-    for token in s.split(","):
-        token = token.strip()
-        if not token:
-            continue
-        try:
-            idx = int(token)
-        except ValueError:
-            raise ValueError(f"Malformed index token: {token!r}")
-        if idx < 0:
-            raise ValueError(f"Negative index not allowed: {idx}")
-        if idx in seen:
-            raise ValueError(f"Duplicate index: {idx}")
-        seen.add(idx)
-        indices.append(idx)
-
-    if not indices:
-        raise ValueError("No valid indices found in string.")
-    return indices
-
-
-def load_manifest(manifest_path: str | Path) -> pd.DataFrame:
-    """Load a JSONL manifest into a DataFrame."""
-    records = []
-    with jsonlines.open(str(manifest_path)) as reader:
-        for obj in reader:
-            records.append(obj)
-    return pd.DataFrame(records)
-
-
-def load_subset(
-    manifest_path: str | Path, indices: list[int]
-) -> pd.DataFrame:
-    """Select rows from a manifest by 0-based indices."""
-    df = load_manifest(manifest_path)
-    max_idx = len(df) - 1
-    for idx in indices:
-        if idx > max_idx:
-            raise ValueError(
-                f"Index {idx} out of range [0, {max_idx}] "
-                f"(manifest has {len(df)} records)."
-            )
-    return df.loc[df["index"].isin(indices)].reset_index(drop=True)
 
 
 HENDRYCKS_MATH_SUBJECTS = [

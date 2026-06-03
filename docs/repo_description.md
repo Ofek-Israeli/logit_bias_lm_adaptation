@@ -19,7 +19,7 @@ Checkpoints produced by the learning-bias scripts are evaluated with the same pr
 ## 2. Repository Layout (High Level)
 
 - **`lm_eval/`** — Core evaluation library: tasks, models, API, evaluator.
-- **`learning_bias/`** — Delta-learning workflow: `Kconfig`, `configs/` (preset `.cfg` files under `configs/targets/` and `configs/lora_configs/`), `delta/` (Python scripts for confirmatory dataset generation, matrix/vector math, bias transforms, clustering, LoRA training, evaluation), `eval/` (utilities such as `dataset_index_manifest.py`), `scripts/` (e.g. `verify_config_propagation.py`). Make targets are in `learning_bias/Makefile`.
+- **`learning_bias/`** — Delta-learning workflow: `Kconfig`, `configs/` (preset `.cfg` files under `configs/targets/` and `configs/lora_configs/`), `delta/` (Python scripts for confirmatory dataset generation, matrix/vector math, bias transforms, clustering, LoRA training, evaluation), `scripts/` (e.g. `verify_config_propagation.py`). Make targets are in `learning_bias/Makefile`.
 - **`docs/`** — User-facing documentation (CLI, config files, API, new task/model guides, derivations, repo description).
 - **`templates/`** — Templates for new tasks and other boilerplate.
 - **`scripts/`** — Utility scripts (e.g. dataset manifests, cleaning).

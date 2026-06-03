@@ -933,10 +933,6 @@ config TEST_SPLIT
     string "Evaluation split"
     default "test"
 
-config TEST_INDICES
-    string "Fallback indices when YAML unavailable"
-    default ""
-
 endmenu
 
 
