@@ -297,7 +297,7 @@ def _shard_dataset_with_compact_index(
     }
 
 
-def _prepare_log_probs(
+def _prepare_log_probs_raw_logits(
     *,
     items: list[RowMassWorkItem],
     tokenizer,
@@ -305,6 +305,11 @@ def _prepare_log_probs(
     pad_token_id: int,
     device: str,
 ) -> tuple[torch.Tensor, list[int]]:
+    """Forward the batch of prompt+rollout sequences and return raw float logits.
+
+    Returns ``(logits[B, L, V], prompt_lens)``. Callers that need probabilities
+    apply ``log_softmax`` themselves (optionally after adding a bias vector).
+    """
     prompts = [it.prompt_text for it in items]
     prompt_batch = tokenizer(
         prompts,
@@ -338,7 +343,24 @@ def _prepare_log_probs(
     else:
         with torch.no_grad():
             logits = model(input_ids=input_ids, attention_mask=attention_mask).logits
-    logits = logits.float()
+    return logits.float(), prompt_lens
+
+
+def _prepare_log_probs(
+    *,
+    items: list[RowMassWorkItem],
+    tokenizer,
+    model,
+    pad_token_id: int,
+    device: str,
+) -> tuple[torch.Tensor, list[int]]:
+    logits, prompt_lens = _prepare_log_probs_raw_logits(
+        items=items,
+        tokenizer=tokenizer,
+        model=model,
+        pad_token_id=pad_token_id,
+        device=device,
+    )
     log_probs = torch.log_softmax(logits, dim=-1)
     return log_probs, prompt_lens
 

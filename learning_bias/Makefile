@@ -25,7 +25,7 @@ export LB_GPU := $(GPU)
 .PHONY: help menuconfig olddefconfig defconfig print-config verify-config \
         train-lora confirmatory-dataset \
         ips_matrix sample-counts exp-r-vector calculate_bias_with_combined_reward_vector \
-        log-bias laplacian-smoothed-log-bias transform-bias-by-cluster-visits \
+        log-bias laplacian-smoothed-log-bias transform-bias-by-cluster-visits logprob-shift \
         build-clusters build-vocab-embedding-clusters \
         evaluate test
 
@@ -90,6 +90,13 @@ help:
 	@echo "        Requires token-visit counts NPZ, token-to-cluster NPY, and input bias .pt."
 	@echo "        Optional outputs: OUTPUT_BIAS_PT=..., OUTPUT_JSON=..., OUTPUT_CSV=..."
 	@echo "        Always prints JSON summary to stdout (clusters + diagnostics), even when file outputs are omitted."
+	@echo ""
+	@echo "    make logprob-shift LB_CONFIG_FILE=configs/targets/math_logprob_shift.cfg [INPUT=... BIAS_PT=... OUTPUT_PT=... S=... MODEL_NAME=... SEED=... BATCH_SIZE=... MAX_ROWS=... DTYPE=... DEVICES=...]:"
+	@echo "        Per-token realized-token bias-induced log-probability shift vector from confirmatory JSONL + a bias vector."
+	@echo "        Per sampled position uses only the realized token y_t: Delta = log softmax(z+bias)[y_t] - log softmax(z)[y_t]."
+	@echo "        Output S_hat[a] = mean of Delta over sampled positions where y_t==a (unvisited tokens = 0)."
+	@echo "        Requires LOGPROB_SHIFT_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded (multi-GPU)."
+	@echo "        Outputs: LOGPROB_SHIFT_OUTPUT_PT_PATH (.pt 1D [vocab_size] vector) + sidecar metadata (.metadata.json)."
 	@echo ""
 	@echo "  Cluster builders:"
 	@echo "    make build-clusters LB_CONFIG_FILE=configs/targets/build_clusters.cfg:"
@@ -191,6 +198,7 @@ DTYPE ?=
 DEVICES ?=
 INPUT ?=
 S ?=
+BIAS_PT ?=
 
 ips_matrix:
 	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'IPS_MATRIX_INPUT_JSONL_PATH',''))" )}"; \
@@ -415,6 +423,36 @@ laplacian-smoothed-log-bias:
 	}; \
 	CMD="$(PYTHON) delta/laplacian_smoothed_log_bias.py --vector-pt \"$$VECTOR_ARG\" --matrix-pt \"$$MATRIX_ARG\" --tau \"$$TAU_ARG\" --lambda-smooth \"$$LAMBDA_ARG\" --confidence-mode \"$$C_MODE_ARG\" --top-r \"$$TOP_R_ARG\" --eps \"$$EPS_ARG\" --max-iters \"$$MAX_ITERS_ARG\" --rtol \"$$RTOL_ARG\" --atol \"$$ATOL_ARG\" --dtype \"$$DTYPE_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
 	if [ -n "$$(echo "$$DEVICES_ARG" | tr -d '[:space:]')" ]; then CMD="$$CMD --devices \"$$DEVICES_ARG\""; fi; \
+	eval $$CMD
+
+logprob-shift:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOGPROB_SHIFT_INPUT_JSONL_PATH',''))" )}"; \
+	BIAS_ARG="$${BIAS_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOGPROB_SHIFT_BIAS_PT_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'LOGPROB_SHIFT_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'LOGPROB_SHIFT_OUTPUT_PT_PATH',''))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set LOGPROB_SHIFT_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$BIAS_ARG" | tr -d '[:space:]')" ]; then \
+		echo "BIAS_PT is required (or set LOGPROB_SHIFT_BIAS_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
+		echo "S is required and must be > 0 (or set LOGPROB_SHIFT_NUM_SAMPLED_POSITIONS in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set LOGPROB_SHIFT_OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/logprob_shift.py --input-jsonl \"$$INPUT_ARG\" --bias-pt \"$$BIAS_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\""; \
+	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
+	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
+	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
+	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
+	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
+	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
 	eval $$CMD
 
 # ---------------------------------------------------------------------------

@@ -20,6 +20,13 @@ REQUIRED_BY_DESIGNATION: dict[str, list[str]] = {
     "build-clusters": ["MODEL_NAME_OR_PATH", "DEVICE", "CLUSTER_K"],
     "build-vocab-clusters": ["MODEL_NAME_OR_PATH", "DEVICE", "CLUSTER_VOCAB_K"],
     "evaluate": ["MODEL_NAME_OR_PATH", "DEVICE", "EVALUATE_CHECKPOINT_PATH"],
+    "logprob-shift": [
+        "MODEL_NAME_OR_PATH",
+        "LOGPROB_SHIFT_INPUT_JSONL_PATH",
+        "LOGPROB_SHIFT_BIAS_PT_PATH",
+        "LOGPROB_SHIFT_SPLIT_YAML_PATH",
+        "LOGPROB_SHIFT_OUTPUT_PT_PATH",
+    ],
 }
 
 
