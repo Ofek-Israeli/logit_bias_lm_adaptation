@@ -97,6 +97,7 @@ Generates confirmatory JSONL rows with model outputs and correctness fields.
 
 - **Uses model:** yes
 - **Output:** confirmatory JSONL + metadata/manifests
+- **Optional decode-time bias:** set `CONFIRMATORY_DATASET_BIAS_PT_PATH` to a 1D `.pt` vector (plain tensor or a dict with a `delta`/`bias` key) to generate from a biased policy. The vector is added to the model logits at each decode step; shorter vectors are zero-padded to vocab size. Leave empty for unbiased generation (default). The metadata records `bias_pt_path` and `biased_generation`.
 
 ### `make ips_matrix`
 
@@ -265,6 +266,35 @@ make relative-intervention-score ... PHI_FUNCTION=tanh PHI_GAMMA=0.01
 ```
 
 **Output:** `REL_INTERVENTION_SCORE_OUTPUT_PT_PATH` (`.pt`, 1D `[vocab_size]` float32 vector) + `.metadata.json` (includes `phi_function`, `phi_gamma`, `c_rel` (null for `sign`/`tanh`), `reference_weight_sum`, `num_nonzero_reference_tokens`, `score_min/max/mean`, `score_num_positive/negative/zero`, `reference_set_mode`, `top_k`, `top_p`, `total_sampled_positions`).
+
+### `make win-intervention-score`
+
+Computes a per-token **one-sided win-mass** intervention score (`delta/win_intervention_score.py`) measuring how often the KL-derived pairwise advantage `delta_hat[y] - delta_hat[A]` is positive against plausible competitors `A` drawn from the averaged base-policy reference distribution:
+
+```
+indicator: S_win[y]     = E_{contexts, A~nu}[ 1{delta_hat[y] > delta_hat[A]} ]
+sigmoid:   S_softwin[y] = E_{contexts, A~nu}[ sigmoid((delta_hat[y] - delta_hat[A]) / gamma) ]
+```
+
+with the averaged competitor distribution `ref_weight[a] = (1 / total_sampled_positions) * sum_{i,t} nu_{i,t}(a)`.
+
+**KL derivation.** From KL-regularized RL, `pi_tau^*(y | x, y_<t) prop pi_0(y | x, y_<t) * Z(x, y_<t, y)`, so the KL-optimal pairwise log-odds improvement of `y` over `a` is `log Z(x, y_<t, y) - log Z(x, y_<t, a)`. Under the fixed-bias approximation `log Z(x, y_<t, y) ~ delta_hat[y] + c(x, y_<t)`, the context constant cancels, giving `pairwise_advantage(y, a) ~ delta_hat[y] - delta_hat[a]`. The win score is the competitor mass for which this advantage is positive.
+
+- This is **one-sided win mass** (it does NOT subtract losses); values are in `[0, 1]`. Indicator ties contribute `0`; sigmoid ties contribute `0.5`.
+- The confirmatory dataset only **supplies contexts**; it may have been generated under `pi_0` or `pi_delta`.
+- The reference set `K_h` and weights `nu_h` are always computed from the **base-model logits** `z`: `full_vocab` (`nu_h = softmax(z)`), `top_k`, or `nucleus` (each restricted and renormalized).
+- `WIN_FUNCTION`: `indicator` or `sigmoid` (`SIGMOID_GAMMA`). The indicator score uses sorted cumulative reference weights (no `[V, V]` matrix); the sigmoid score is computed in vocabulary chunks of `SCORE_CHUNK_SIZE`.
+- Requires `WIN_INTERVENTION_SCORE_SPLIT_YAML_PATH`; rows mapped to the YAML `valid` subset are always excluded.
+- Bias input accepts a 1D tensor or a dict with a `delta`/`bias` key; vectors shorter than the model vocab are zero-padded, longer vectors are rejected.
+- Multi-GPU when `DEVICES` (or `WIN_INTERVENTION_SCORE_DEVICES`) lists several CUDA devices; emits per-worker progress logs. `POSITION_CHUNK>0` bounds peak memory by slicing the reference-set softmax over sampled positions.
+
+```bash
+make win-intervention-score LB_CONFIG_FILE=configs/targets/math_win_intervention_score.cfg
+make win-intervention-score INPUT=... BIAS_PT=... OUTPUT_PT=... S=128 WIN_FUNCTION=indicator REFERENCE_SET_MODE=top_k TOP_K=50 SPLIT_YAML=... DEVICES=cuda:0,cuda:1 BATCH_SIZE=8 DTYPE=float16
+make win-intervention-score ... WIN_FUNCTION=sigmoid SIGMOID_GAMMA=0.001 SCORE_CHUNK_SIZE=256
+```
+
+**Output:** `WIN_INTERVENTION_SCORE_OUTPUT_PT_PATH` (`.pt`, 1D `[vocab_size]` float32 vector) + `.metadata.json` (includes `win_function`, `sigmoid_gamma`, `score_chunk_size`, `reference_weight_sum`, `num_nonzero_reference_tokens`, `score_min/max/mean`, `score_num_gt_zero/eq_zero/lt_zero`, `score_num_above_half`, `reference_set_mode`, `top_k`, `top_p`, `total_sampled_positions`). Sigmoid scores are positive by construction, so `score_num_above_half` is the useful promotion count.
 
 ### `make evaluate`
 

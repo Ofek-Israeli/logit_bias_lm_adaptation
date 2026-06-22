@@ -26,7 +26,7 @@ export LB_GPU := $(GPU)
         train-lora confirmatory-dataset \
         ips_matrix sample-counts exp-r-vector calculate_bias_with_combined_reward_vector \
         log-bias laplacian-smoothed-log-bias transform-bias-by-cluster-visits logprob-shift \
-        bias-advantage relative-intervention-score \
+        bias-advantage relative-intervention-score win-intervention-score \
         build-clusters build-vocab-embedding-clusters \
         evaluate test
 
@@ -112,6 +112,13 @@ help:
 	@echo "        Reference distribution nu over K_h: full_vocab | top_k | nucleus (computed from base-model logits)."
 	@echo "        Requires REL_INTERVENTION_SCORE_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded (multi-GPU)."
 	@echo "        Outputs: REL_INTERVENTION_SCORE_OUTPUT_PT_PATH (.pt 1D [vocab_size] vector) + sidecar metadata (.metadata.json)."
+	@echo ""
+	@echo "    make win-intervention-score LB_CONFIG_FILE=configs/targets/math_win_intervention_score.cfg [INPUT=... BIAS_PT=... OUTPUT_PT=... S=... REFERENCE_SET_MODE=full_vocab|top_k|nucleus TOP_K=... TOP_P=... WIN_FUNCTION=indicator|sigmoid SIGMOID_GAMMA=... SCORE_CHUNK_SIZE=... SPLIT_YAML=... MODEL_NAME=... SEED=... BATCH_SIZE=... MAX_ROWS=... DTYPE=... DEVICES=... POSITION_CHUNK=...]:"
+	@echo "        One-sided win-mass score S_win[y] = E_{contexts, A~nu}[1{delta_hat[y] > delta_hat[A]}] (indicator) or sigmoid((delta_hat[y]-delta_hat[A])/gamma) (sigmoid)."
+	@echo "        Values in [0,1]; indicator ties -> 0, sigmoid ties -> 0.5. WIN_FUNCTION=indicator|sigmoid, SIGMOID_GAMMA=gamma."
+	@echo "        Reference distribution nu over K_h: full_vocab | top_k | nucleus (computed from base-model logits)."
+	@echo "        Requires WIN_INTERVENTION_SCORE_SPLIT_YAML_PATH; rows mapped to YAML valid subset are always excluded (multi-GPU)."
+	@echo "        Outputs: WIN_INTERVENTION_SCORE_OUTPUT_PT_PATH (.pt 1D [vocab_size] vector) + sidecar metadata (.metadata.json)."
 	@echo ""
 	@echo "  Cluster builders:"
 	@echo "    make build-clusters LB_CONFIG_FILE=configs/targets/build_clusters.cfg:"
@@ -532,6 +539,48 @@ relative-intervention-score:
 	if [ -n "$(strip $(TOP_P))" ]; then CMD="$$CMD --top-p \"$(TOP_P)\""; fi; \
 	if [ -n "$(strip $(PHI_FUNCTION))" ]; then CMD="$$CMD --phi-function \"$(PHI_FUNCTION)\""; fi; \
 	if [ -n "$(strip $(PHI_GAMMA))" ]; then CMD="$$CMD --phi-gamma \"$(PHI_GAMMA)\""; fi; \
+	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
+	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
+	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
+	if [ -n "$(strip $(MAX_ROWS))" ]; then CMD="$$CMD --max-rows \"$(MAX_ROWS)\""; fi; \
+	if [ -n "$(strip $(DTYPE))" ]; then CMD="$$CMD --dtype \"$(DTYPE)\""; fi; \
+	if [ -n "$(strip $(DEVICES))" ]; then CMD="$$CMD --devices \"$(DEVICES)\""; fi; \
+	if [ -n "$(strip $(POSITION_CHUNK))" ]; then CMD="$$CMD --position-chunk \"$(POSITION_CHUNK)\""; fi; \
+	eval $$CMD
+
+win-intervention-score:
+	@INPUT_ARG="$${INPUT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'WIN_INTERVENTION_SCORE_INPUT_JSONL_PATH',''))" )}"; \
+	BIAS_ARG="$${BIAS_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'WIN_INTERVENTION_SCORE_BIAS_PT_PATH',''))" )}"; \
+	S_ARG="$${S:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_int; cfg=load_config(); print(get_int(cfg,'WIN_INTERVENTION_SCORE_NUM_SAMPLED_POSITIONS',0))" )}"; \
+	OUTPUT_ARG="$${OUTPUT_PT:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'WIN_INTERVENTION_SCORE_OUTPUT_PT_PATH',''))" )}"; \
+	SPLIT_YAML_ARG="$${SPLIT_YAML:-$$( $(PYTHON) -c "import sys; sys.path.insert(0,'delta'); from config_loader import load_config,get_str; cfg=load_config(); print(get_str(cfg,'WIN_INTERVENTION_SCORE_SPLIT_YAML_PATH',''))" )}"; \
+	if [ -z "$$(echo "$$INPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "INPUT is required (or set WIN_INTERVENTION_SCORE_INPUT_JSONL_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$BIAS_ARG" | tr -d '[:space:]')" ]; then \
+		echo "BIAS_PT is required (or set WIN_INTERVENTION_SCORE_BIAS_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$S_ARG" | tr -d '[:space:]')" ] || [ "$$S_ARG" = "0" ]; then \
+		echo "S is required and must be > 0 (or set WIN_INTERVENTION_SCORE_NUM_SAMPLED_POSITIONS in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$OUTPUT_ARG" | tr -d '[:space:]')" ]; then \
+		echo "OUTPUT_PT is required (or set WIN_INTERVENTION_SCORE_OUTPUT_PT_PATH in config)."; \
+		exit 1; \
+	fi; \
+	if [ -z "$$(echo "$$SPLIT_YAML_ARG" | tr -d '[:space:]')" ]; then \
+		echo "SPLIT_YAML is required (or set WIN_INTERVENTION_SCORE_SPLIT_YAML_PATH in config)."; \
+		exit 1; \
+	fi; \
+	CMD="$(PYTHON) delta/win_intervention_score.py --input-jsonl \"$$INPUT_ARG\" --bias-pt \"$$BIAS_ARG\" --num-sampled-positions \"$$S_ARG\" --output-pt \"$$OUTPUT_ARG\" --split-yaml-path \"$$SPLIT_YAML_ARG\""; \
+	if [ -n "$(strip $(REFERENCE_SET_MODE))" ]; then CMD="$$CMD --reference-set-mode \"$(REFERENCE_SET_MODE)\""; fi; \
+	if [ -n "$(strip $(TOP_K))" ]; then CMD="$$CMD --top-k \"$(TOP_K)\""; fi; \
+	if [ -n "$(strip $(TOP_P))" ]; then CMD="$$CMD --top-p \"$(TOP_P)\""; fi; \
+	if [ -n "$(strip $(WIN_FUNCTION))" ]; then CMD="$$CMD --win-function \"$(WIN_FUNCTION)\""; fi; \
+	if [ -n "$(strip $(SIGMOID_GAMMA))" ]; then CMD="$$CMD --sigmoid-gamma \"$(SIGMOID_GAMMA)\""; fi; \
+	if [ -n "$(strip $(SCORE_CHUNK_SIZE))" ]; then CMD="$$CMD --score-chunk-size \"$(SCORE_CHUNK_SIZE)\""; fi; \
 	if [ -n "$(strip $(MODEL_NAME))" ]; then CMD="$$CMD --model-name \"$(MODEL_NAME)\""; fi; \
 	if [ -n "$(strip $(SEED))" ]; then CMD="$$CMD --seed \"$(SEED)\""; fi; \
 	if [ -n "$(strip $(BATCH_SIZE))" ]; then CMD="$$CMD --batch-size \"$(BATCH_SIZE)\""; fi; \
