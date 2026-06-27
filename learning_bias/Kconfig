@@ -36,6 +36,9 @@ config DESIGNATION_TRANSFORM_BIAS_BY_CLUSTER_VISITS
 config DESIGNATION_LAPLACIAN_SMOOTHED_LOG_BIAS
     bool "laplacian-smoothed-log-bias"
 
+config DESIGNATION_LOGPROB_SHIFT
+    bool "logprob-shift"
+
 config DESIGNATION_BUILD_CLUSTERS
     bool "build-clusters"
 
@@ -61,6 +64,7 @@ config DESIGNATION
     default "calculate_bias_with_combined_reward_vector" if DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
     default "transform-bias-by-cluster-visits" if DESIGNATION_TRANSFORM_BIAS_BY_CLUSTER_VISITS
     default "laplacian-smoothed-log-bias" if DESIGNATION_LAPLACIAN_SMOOTHED_LOG_BIAS
+    default "logprob-shift" if DESIGNATION_LOGPROB_SHIFT
     default "build-clusters" if DESIGNATION_BUILD_CLUSTERS
     default "build-vocab-clusters" if DESIGNATION_BUILD_VOCAB_CLUSTERS
     default "evaluate" if DESIGNATION_EVALUATE
@@ -83,7 +87,7 @@ config MODEL_NAME_OR_PATH
 config DEVICE
     string "Device list"
     default "cuda:0"
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_LOGPROB_SHIFT
     help
       Comma-separated device list. Examples: "cuda:0", "cuda:0,cuda:1",
       or "cpu". All designated targets parse this setting for device usage.
@@ -157,14 +161,14 @@ config OUTPUT_DIR
 config SPLIT_YAML_PATH
     string "Split YAML path"
     default "train_valid_test.yaml"
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_LOGPROB_SHIFT
     help
       YAML file defining train/valid/test/cluster subsets.
 
 config DELTA_MAX_LENGTH
     int "Max generation length"
     default 512
-    depends on !DESIGNATION_TRAIN_LORA && !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_TRAIN_LORA && !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_LOGPROB_SHIFT
 
 choice
     prompt "Reward mode"
@@ -192,12 +196,12 @@ config REWARD_LAMBDA_LENGTH
 config DELTA_MEAN_ZERO
     bool "Enforce mean-zero deltas"
     default n
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_EVALUATE
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_EVALUATE && !DESIGNATION_LOGPROB_SHIFT
 
 config MC_FORCE_EXPLANATION_THEN_ANSWER
     bool "Force MC response format: explanation first, answer second"
     default y
-    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
+    depends on !DESIGNATION_IPS_MATRIX && !DESIGNATION_SAMPLE_COUNTS && !DESIGNATION_EXP_R_VECTOR && !DESIGNATION_LOG_BIAS && !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR && !DESIGNATION_LOGPROB_SHIFT
     help
       For multiple-choice tasks (for example GPQA), append response-format
       instructions so the model writes explanation text first and a final
@@ -415,6 +419,15 @@ config CONFIRMATORY_DATASET_OUTPUT_JSONL_PATH
       confirmatory-dataset writes/appends to this file directly.
       If relative, resolved under OUTPUT_DIR.
 
+config CONFIRMATORY_DATASET_BIAS_PT_PATH
+    string "Optional decode-time logit bias vector (.pt)"
+    default ""
+    help
+      If set, a 1D bias vector loaded from this .pt file is added to the
+      model logits during generation (decode-time biased policy). Accepts a
+      plain 1D tensor or a dict containing a delta/bias key. Shorter vectors
+      are zero-padded to vocab size. Empty means no bias (default behavior).
+
 config CONFIRMATORY_DATASET_OVERWRITE
     bool "Overwrite existing confirmatory dataset directory"
     default n
@@ -500,6 +513,91 @@ config IPS_MATRIX_MAX_ROWS
       make ips_matrix MAX_ROWS=N. Recorded in output metadata as max_rows.
 
 config IPS_MATRIX_DTYPE
+    string "Model compute dtype (float16|bfloat16|float32)"
+    default "float16"
+
+endmenu
+
+menu "logprob-shift target config"
+    depends on DESIGNATION_LOGPROB_SHIFT
+
+config LOGPROB_SHIFT_INPUT_JSONL_PATH
+    string "Input confirmatory JSONL path"
+    default ""
+    help
+      Absolute or relative path to confirmatory dataset JSONL rows.
+
+config LOGPROB_SHIFT_BIAS_PT_PATH
+    string "Input bias vector path (.pt)"
+    default ""
+    help
+      Path to the bias vector (.pt). Accepts a 1D tensor or a dict with a
+      delta/bias key. Vectors shorter than the model vocab are zero-padded;
+      longer vectors are rejected.
+
+config LOGPROB_SHIFT_SPLIT_YAML_PATH
+    string "Split YAML path (required for mandatory valid exclusion)"
+    default ""
+    help
+      Absolute or relative path to split YAML. Rows in
+      LOGPROB_SHIFT_INPUT_JSONL_PATH that map to the YAML valid subset are
+      always excluded.
+
+config LOGPROB_SHIFT_NUM_SAMPLED_POSITIONS
+    int "Sampled positions per trajectory (P)"
+    default 128
+    range 1 2147483647
+
+config LOGPROB_SHIFT_OUTPUT_PT_PATH
+    string "Output per-token shift vector path (.pt)"
+    default ""
+
+config LOGPROB_SHIFT_DEVICES
+    string "Device list override for logprob-shift target"
+    default ""
+    help
+      Optional comma-separated device list override for this target only.
+      Example: "cuda:0,cuda:1,cuda:2,cuda:3". If empty, DEVICE is used.
+
+config LOGPROB_SHIFT_BATCH_SIZE
+    int "Per-worker batch size"
+    default 4
+
+config LOGPROB_SHIFT_POSITION_CHUNK
+    int "Sampled positions per log-softmax slice (0 = all at once)"
+    default 0
+    help
+      Controls peak GPU memory when computing the full-vocabulary
+      log-softmax difference at sampled positions.
+
+      - 0: process all sampled positions in a forward batch at once.
+      - N > 0: process them in slices of N positions. Lower peak memory for
+        large vocabularies; slightly more kernel launches.
+
+config LOGPROB_SHIFT_PROGRESS_LOG_EVERY
+    int "Worker progress logging interval (rows, 0 disables)"
+    default 50
+
+config LOGPROB_SHIFT_SEED
+    int "Random seed"
+    default 42
+
+config LOGPROB_SHIFT_MAX_ROWS
+    int "Optional row cap before filtering (0 = all)"
+    default 0
+    help
+      Limit how many confirmatory JSONL rows are read from the start of the
+      file before mandatory valid-split exclusion is applied.
+
+      - 0: read the entire JSONL (default).
+      - N > 0: stop after the first N non-blank JSON rows are seen, in file
+        order. Rows mapped to the YAML valid subset are still dropped from
+        those N.
+
+      Useful for smoke tests and partial runs. Override from the shell with
+      make logprob-shift MAX_ROWS=N. Recorded in output metadata as max_rows.
+
+config LOGPROB_SHIFT_DTYPE
     string "Model compute dtype (float16|bfloat16|float32)"
     default "float16"
 

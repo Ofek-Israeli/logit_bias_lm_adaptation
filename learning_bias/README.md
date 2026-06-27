@@ -97,6 +97,7 @@ Generates confirmatory JSONL rows with model outputs and correctness fields.
 
 - **Uses model:** yes
 - **Output:** confirmatory JSONL + metadata/manifests
+- **Optional decode-time bias:** set `CONFIRMATORY_DATASET_BIAS_PT_PATH` to a 1D `.pt` vector (plain tensor or a dict with a `delta`/`bias` key) to generate from a biased policy. The vector is added to the model logits at each decode step; shorter vectors are zero-padded to vocab size. Leave empty for unbiased generation (default). The metadata records `bias_pt_path` and `biased_generation`.
 
 ### `make ips_matrix`
 
@@ -170,6 +171,33 @@ make laplacian-smoothed-log-bias \
 
 **Output:** `OUTPUT_PT` (`.pt` smoothed bias vector) + `.metadata.json`
 
+### `make logprob-shift`
+
+Computes a per-token **bias-induced log-probability shift** vector from a confirmatory JSONL and a bias vector (`delta/logprob_shift.py`). For each retained rollout `k` it samples `|T_k| = min(len(rollout_k), P)` positions. At each sampled position `t` it looks only at the **realized token** `y_t` that actually occupies that position and measures how the bias changes its next-token log-probability:
+
+```
+Delta_{k,t} = log q_b(y_t | h_{k,t}) − log p_0(y_t | h_{k,t})
+```
+
+where `q_b = softmax(z + bias)`, `p_0 = softmax(z)`, and `z` are the base-model logits at history `h_{k,t}`. The output is a per-token mean over occurrences:
+
+```
+S_hat[a] = mean of Delta_{k,t} over all sampled positions where y_t == a
+```
+
+Tokens never realized at a sampled position are left at `0`. (The per-token log-probability still uses the full-vocabulary `log_softmax`, so the partition term is included; only the realized token's entry is kept.)
+
+- Requires `LOGPROB_SHIFT_SPLIT_YAML_PATH`; rows mapped to the YAML `valid` subset are always excluded.
+- Bias input accepts a 1D tensor or a dict with a `delta`/`bias` key; vectors shorter than the model vocab are zero-padded, longer vectors are rejected.
+- Multi-GPU when `DEVICES` (or `LOGPROB_SHIFT_DEVICES`) lists several CUDA devices; emits per-worker progress logs. `POSITION_CHUNK>0` bounds peak memory by slicing the full-vocab log-softmax over sampled positions.
+
+```bash
+make logprob-shift LB_CONFIG_FILE=configs/targets/math_logprob_shift.cfg
+make logprob-shift INPUT=... BIAS_PT=... OUTPUT_PT=... S=128 DEVICES=cuda:0,cuda:1 BATCH_SIZE=4 DTYPE=float16
+```
+
+**Output:** `LOGPROB_SHIFT_OUTPUT_PT_PATH` (`.pt`, 1D `[vocab_size]` float32 vector) + `.metadata.json`.
+
 ### `make evaluate`
 
 Evaluates one checkpoint on a configured split. Accepted `.pt` inputs:
@@ -199,7 +227,7 @@ Split YAML files live under `dataset_splits/`:
 
 GPQA and some models are gated on HuggingFace — accept dataset terms and run `huggingface-cli login` before jobs that need them.
 
-**Valid-split holdout (bias construction):** Targets `ips_matrix`, `sample-counts`, `exp-r-vector`, and `calculate_bias_with_combined_reward_vector` each take a split YAML (`*_SPLIT_YAML_PATH`) and never use confirmatory rows whose problem key is listed under `valid` in that file—the exclusion is mandatory. `ips_matrix`, `sample-counts`, and `exp-r-vector` drop those rows; `calculate_bias_with_combined_reward_vector` uses YAML `train` minus `valid`. Sidecar `.metadata.json` records `rows_filtered_by_valid_split` and valid-key counts. Use the same split YAML when chaining matrix and vector steps so row sets match; reserve `valid` for `evaluate`.
+**Valid-split holdout (bias construction):** Targets `ips_matrix`, `sample-counts`, `exp-r-vector`, `calculate_bias_with_combined_reward_vector`, and `logprob-shift` each take a split YAML (`*_SPLIT_YAML_PATH`) and never use confirmatory rows whose problem key is listed under `valid` in that file—the exclusion is mandatory. `ips_matrix`, `sample-counts`, `exp-r-vector`, and `logprob-shift` drop those rows; `calculate_bias_with_combined_reward_vector` uses YAML `train` minus `valid`. Sidecar `.metadata.json` records `rows_filtered_by_valid_split` and valid-key counts. Use the same split YAML when chaining matrix and vector steps so row sets match; reserve `valid` for `evaluate`.
 
 
 

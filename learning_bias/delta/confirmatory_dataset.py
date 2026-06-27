@@ -40,8 +40,10 @@ from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from model_load_utils import load_causal_lm
+from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness
 from response_format import extract_explanation_only, extract_final_answer_letter
+from transform_bias_by_cluster_visits import load_bias_vector
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -86,6 +88,20 @@ def _build_generation_config(max_length: int, temperature: float) -> GenerationC
     if temperature <= 0.0:
         return GenerationConfig(max_new_tokens=max_length, do_sample=False, temperature=1.0)
     return GenerationConfig(max_new_tokens=max_length, do_sample=True, temperature=temperature)
+
+
+def _load_bias_tensor(bias_pt_path: str, device: str) -> torch.Tensor | None:
+    """Load an optional decode-time logit bias vector onto ``device``.
+
+    Returns None when no path is configured. The vector is loaded as a 1D
+    float tensor; zero-padding to vocab size is handled by BiasLogitsProcessor.
+    """
+    if not bias_pt_path.strip():
+        return None
+    bias_np = load_bias_vector(bias_pt_path)
+    if bias_np.ndim != 1:
+        raise ValueError(f"Confirmatory-dataset bias vector must be 1D, got shape={bias_np.shape}")
+    return torch.from_numpy(np.ascontiguousarray(bias_np)).to(torch.float32).to(device)
 
 
 def _write_rows_if_needed(fp, rows: list[dict], *, count: int, rows_since_flush: int) -> tuple[int, int]:
@@ -254,6 +270,7 @@ def _generate_rows_for_problem(
     force_mc_explanation_then_answer: bool,
     confirmatory_store_explanation_only: bool,
     sample_ids_to_generate: list[int] | None = None,
+    bias: torch.Tensor | None = None,
 ) -> list[dict]:
     prompt_text = build_prompt(
         prob["problem"],
@@ -288,6 +305,8 @@ def _generate_rows_for_problem(
                 input_ids=input_ids,
                 stop_strings=stop_strings,
             )
+            if bias is not None:
+                extra_generate_kwargs["logits_processor"] = [BiasLogitsProcessor(bias)]
             outputs = model.generate(
                 input_ids=input_ids,
                 attention_mask=attention_mask,
@@ -345,6 +364,7 @@ def _worker_loop(
     force_mc_explanation_then_answer: bool,
     confirmatory_store_explanation_only: bool,
     model_backend: str,
+    bias_pt_path: str,
 ) -> None:
     try:
         tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
@@ -359,6 +379,7 @@ def _worker_loop(
             tokenizer=tokenizer,
         )
         model.eval()
+        bias = _load_bias_tensor(bias_pt_path, device)
         while True:
             item = task_queue.get()
             if item is None:
@@ -377,6 +398,7 @@ def _worker_loop(
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                 confirmatory_store_explanation_only=confirmatory_store_explanation_only,
                 sample_ids_to_generate=sample_ids_to_generate,
+                bias=bias,
             )
             result_queue.put(("ok", int(task_idx), rows))
     except Exception as exc:
@@ -406,6 +428,7 @@ def main() -> None:
     generation_batch_size = get_int(cfg, "CONFIRMATORY_DATASET_BATCH_SIZE", 8)
     q_dataset_output_dir = get_str(cfg, "CONFIRMATORY_DATASET_OUTPUT_DIR", "")
     q_dataset_output_jsonl_path = get_str(cfg, "CONFIRMATORY_DATASET_OUTPUT_JSONL_PATH", "")
+    bias_pt_path = get_str(cfg, "CONFIRMATORY_DATASET_BIAS_PT_PATH", "")
     allow_overwrite = get_bool(cfg, "CONFIRMATORY_DATASET_OVERWRITE", False)
     allow_resume = get_bool(cfg, "CONFIRMATORY_DATASET_RESUME", True)
     seed = get_int(cfg, "DELTA_SEED", 42)
@@ -481,6 +504,10 @@ def main() -> None:
     else:
         log.info("confirmatory-dataset: correctness scoring in main process")
     log.info("confirmatory-dataset: writing outputs online to %s", outputs_path)
+    if bias_pt_path.strip():
+        log.info("confirmatory-dataset: applying decode-time logit bias from %s", bias_pt_path)
+    else:
+        log.info("confirmatory-dataset: no decode-time logit bias (unbiased generation)")
 
     total_rows = int(existing_rows)
     rows_written_this_run = 0
@@ -502,6 +529,7 @@ def main() -> None:
                 tokenizer=tokenizer,
             )
             model.eval()
+            bias = _load_bias_tensor(bias_pt_path, device)
             for completed_idx, (i, prob, sample_ids_to_generate) in enumerate(generation_tasks, start=1):
                 rows = _generate_rows_for_problem(
                     problem_index=i,
@@ -516,6 +544,7 @@ def main() -> None:
                     force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                     confirmatory_store_explanation_only=confirmatory_store_explanation_only,
                     sample_ids_to_generate=sample_ids_to_generate,
+                    bias=bias,
                 )
                 rows, num_correct, num_score_errors = _score_rows_for_problem(prob=prob, rows=rows)
                 rows_written_this_run += len(rows)
@@ -553,6 +582,7 @@ def main() -> None:
                         "force_mc_explanation_then_answer": force_mc_explanation_then_answer,
                         "confirmatory_store_explanation_only": confirmatory_store_explanation_only,
                         "model_backend": model_backend,
+                        "bias_pt_path": bias_pt_path,
                     },
                 )
                 p.start()
@@ -708,6 +738,8 @@ def main() -> None:
                 "correctness": correctness,
                 "q_dataset_scorer_workers": int(scorer_workers),
                 "num_scoring_errors": int(total_score_errors),
+                "bias_pt_path": bias_pt_path or None,
+                "biased_generation": bool(bias_pt_path.strip()),
             },
             f,
             indent=2,
@@ -726,6 +758,8 @@ def main() -> None:
                 "correctness": correctness,
                 "q_dataset_scorer_workers": int(scorer_workers),
                 "num_scoring_errors": int(total_score_errors),
+                "bias_pt_path": bias_pt_path or None,
+                "biased_generation": bool(bias_pt_path.strip()),
             },
             f,
             indent=2,
