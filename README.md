@@ -32,7 +32,7 @@ Many organizations want to adapt language models for internal, domain-specific u
 Starting from a KL-regularized reinforcement-learning objective, we characterize when a *fixed* logit-bias vector can approximate the optimal prefix-dependent correction, and derive a closed-form inverse-propensity estimator from rollouts, rewards, and token probabilities. At decode time the policy is simply:
 
 $$
-q(y \mid x, y_{<t}) \propto \mathrm{softmax}(\ell_t + \delta)
+q(y_t \mid x, y_{1:t-1}) \propto \mathrm{softmax}(\ell_t + \delta)
 $$
 
 where $\ell_t$ are the base model's logits and $\delta$ is the learned bias (see the diagram above). The vector is constructed once, offline, and reused for every input; the model's weights never change.
