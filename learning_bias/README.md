@@ -149,17 +149,25 @@ make log-bias VECTOR_PT=... MATRIX_PT=... TAU=0.7 K=0.0 OUTPUT_PT=... DEVICES=cu
 
 ### `make laplacian-smoothed-log-bias`
 
-Laplacian-smoothed bias from row-level vector `v` and token-incidence matrix `M`:
+Produces a bias vector like `log-bias`, but **denoised**: the raw closed-form bias is unreliable for rarely-seen tokens (few observations means high-variance estimates), which can add noise at decode time. This target regularizes the bias so that tokens which behave similarly receive similar bias values, trading a little fidelity to the raw estimate for lower variance and a smoother, more robust vector.
 
-1. `z = v^(1/tau) @ M`
-2. `delta_raw = log(eps + z)`, center
-3. Build token graph `W = M^T M` (symmetrized), Laplacian `L = D - W`
-4. Solve `(C + lambda * L) * delta = C * delta_raw`
+**Idea.** Two tokens are treated as "related" when they tend to appear in the same rollouts/rows of the incidence matrix `M`. The target builds a graph over tokens from these co-occurrences and then solves for a bias that (a) stays close to the raw per-token estimate and (b) does not vary sharply between related tokens. Rare tokens are effectively pulled toward the values of the well-observed tokens they co-occur with, instead of being left with noisy estimates.
+
+Concretely, from a row-level vector `v` and token-incidence matrix `M`:
+
+1. `z = v^(1/tau) @ M` — aggregate row rewards onto tokens (same starting point as `log-bias`)
+2. `delta_raw = log(eps + z)`, then center — the raw, unsmoothed per-token bias
+3. `W = M^T M` (symmetrized) is the token co-occurrence graph; `L = D - W` is its Laplacian, which measures how much the bias changes between connected tokens
+4. Solve `(C + lambda * L) * delta = C * delta_raw` — the smoothed bias `delta` that balances staying near `delta_raw` against penalizing sharp differences across the graph
 5. Center final `delta`
 
-- `C_MODE=all_ones` or `sqrt_token_count`
-- `TOP_R>0` sparsifies the graph (top-r neighbors per token)
-- Multi-GPU conjugate gradient when multiple CUDA devices are provided
+Parameters that shape the result:
+
+- **`LAMBDA`** — smoothing strength. `0` reproduces the raw bias; larger values smooth more aggressively (bias values of related tokens are pulled closer together).
+- **`C_MODE`** — per-token confidence `C`, i.e. how strongly each token trusts its own raw estimate versus its neighbors. `all_ones` treats every token equally; `sqrt_token_count` gives frequently-observed tokens more confidence (they are smoothed less), so smoothing is concentrated on rare, noisy tokens.
+- **`TOP_R`** — keep only each token's top-`r` strongest neighbors when building the graph (`0` = keep all). This sparsifies `W` for tractability and memory on large vocabularies.
+- **`TAU`** — same temperature as `log-bias`, applied to `v` before aggregation.
+- Multi-GPU conjugate gradient is used when multiple CUDA devices are provided (the solve in step 4 is iterative).
 
 ```bash
 make laplacian-smoothed-log-bias \
