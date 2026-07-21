@@ -1,261 +1,111 @@
-# learning_bias
+<div align="center">
 
-Operator guide for learning and evaluating **decode-time token bias vectors** for LLMs, built on top of [lm-evaluation-harness](README_upstream.md).
+# Frustratingly Simple Black-Box Adaptation of Language Models via Logit Bias
 
-> **Where the code lives:** the learning-bias project is in the [`learning_bias/`](learning_bias/) directory. Unless stated otherwise, all paths and `make` commands below are relative to `learning_bias/`, so run `cd learning_bias` first.
+**Adapt a frozen LLM to your task by learning a single logit-bias vector — no weight updates, no gradients, no model access.**
 
-## Project layout
+[![Paper](https://img.shields.io/badge/Paper-arXiv%3AXXXX.XXXXX-b31b1b?style=for-the-badge)](https://arxiv.org/abs/XXXX.XXXXX)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Built on lm-eval-harness](https://img.shields.io/badge/built%20on-lm--evaluation--harness-8A2BE2?style=for-the-badge)](README_upstream.md)
+[![License](https://img.shields.io/badge/License-TBD-lightgrey?style=for-the-badge)](#license)
 
-All paths below are relative to the `learning_bias/` directory.
+[Motivation](#motivation) · [Method](#method) · [Install](#installation) · [Pipeline](#the-pipeline) · [Reproducing results](#reproducing-results) · [Citation](#citation)
+
+</div>
+
+<p align="center">
+  <img src="assets/method.png" alt="Logit-bias steering: a fixed vector delta is added to the frozen LM's logits at every decoding step, before softmax and sampling." width="760">
+</p>
+
+---
+
+## TL;DR
+
+We adapt a frozen language model by adding a single, context-independent **logit-bias vector $\delta$** to its logits at every decoding step. The vector is learned in **closed form** from rollouts, rewards, and token probabilities — no fine-tuning, no gradients, and only API-level access to the model. On mathematical and reasoning benchmarks this simple decoding-time intervention improves over the base model while using far fewer trainable parameters than conventional fine-tuning.
+
+## Motivation
+
+Many organizations want to adapt language models for internal, domain-specific use — both to improve task performance and to keep sensitive data private. In practice the usual routes are painful: fine-tuning open-source models is operationally challenging, and prompt optimization is ad hoc. We study what is achievable with a **minimal, API-level control**: the ability to bias the model's logits with a user-defined vector.
+
+## Method
+
+Starting from a KL-regularized reinforcement-learning objective, we characterize when a *fixed* logit-bias vector can approximate the optimal prefix-dependent correction, and derive a closed-form inverse-propensity estimator from rollouts, rewards, and token probabilities. At decode time the policy is simply:
+
+$$q(y \mid x, y_{<t}) \;\propto\; \mathrm{softmax}\big(\ell_t + \delta\big)$$
+
+where $\ell_t$ are the base model's logits and $\delta$ is the learned bias (see the diagram above). The vector is constructed once, offline, and reused for every input; the model's weights never change.
+
+## Repository layout
+
+This repository is a fork of [EleutherAI's lm-evaluation-harness](README_upstream.md) with a self-contained research stack for learning logit biases:
 
 | Path | Role |
 |------|------|
-| `Kconfig` | All configurable options (designation-gated) |
-| `Makefile` | Main entry points (`make <target>`) |
-| `delta/` | Dataset building, bias computation, learning, evaluation scripts |
-| `configs/targets/` | Ready-to-run target config templates |
-| `configs/lora_configs/` | LoRA/GRPO training configs |
-| `dataset_splits/` | Train/valid/test YAML split definitions |
-| `answer_token_clusters/` | Precomputed token-to-cluster maps |
-| `scripts/` | Utilities (config verification, GPU sweep, etc.) |
-
-Run all `make` commands from the `learning_bias/` directory (`cd learning_bias`).
-
----
+| [`learning_bias/`](learning_bias/) | Build, learn, and evaluate logit-bias vectors (Kconfig + Make). **Start here.** |
+| [`lm_eval/`](lm_eval/) | The upstream harness (tasks, models, CLI), used for generation and grading. |
+| [`README_upstream.md`](README_upstream.md) | The original lm-evaluation-harness README. |
 
 ## Installation
 
-**Platform:** Linux with NVIDIA CUDA only.
-
-From the repository root:
+**Platform:** Linux with NVIDIA CUDA. From the repository root:
 
 ```bash
 bash learning_bias/install_requirements.sh
-```
-
-If your default `python3` is older than 3.10, pin Python 3.11 for install and `make`:
-
-```bash
-PYTHON=python3.11 bash learning_bias/install_requirements.sh
 cd learning_bias
-PYTHON=python3.11 make print-config
 ```
 
-Notes:
+This installs `lm_eval` (editable) with the `[hf,math,ifeval]` extras plus `learning_bias/requirements.txt`. If your default `python3` is older than 3.10, pin 3.11: `PYTHON=python3.11 bash learning_bias/install_requirements.sh`.
 
-- The install script installs `lm_eval` editable with `[hf,math,ifeval]` and then `learning_bias/requirements.txt`.
-- `jsonlines`, `pyyaml`, and `kconfiglib` are required for confirmatory targets.
+## The pipeline
 
----
+The closed-form vector is built from confirmatory rollouts and applied at decode time:
 
-## Configuration
-
-This project uses **Kconfig** for run configuration. The `Makefile` connects targets to a config file via `LB_CONFIG_FILE`.
-
-Core pattern:
-
-1. Choose a template under `configs/targets/`.
-2. Edit it interactively with `menuconfig`.
-3. Run the target with the same `LB_CONFIG_FILE`.
-
-```bash
-make LB_CONFIG_FILE=configs/targets/evaluate.cfg menuconfig
-make evaluate LB_CONFIG_FILE=configs/targets/evaluate.cfg
+```mermaid
+flowchart LR
+  A["confirmatory-dataset<br/>rollouts + rewards"] --> B["ips_matrix<br/>token-mass M"]
+  A --> C["exp-r-vector<br/>row reward v"]
+  B --> D["log-bias<br/>delta = ln(K + v^(1/tau) . M)"]
+  C --> D
+  D --> E["evaluate<br/>benchmark with delta"]
 ```
-
-`menuconfig` launches the Kconfig TUI, writes resolved values into `LB_CONFIG_FILE`, and shows only options relevant to the selected **designation** (target mode).
-
-The default designation is **`train-lora`**. `make defconfig` seeds `.config` from [`configs/default.config`](learning_bias/configs/default.config), which sets `CONFIG_DESIGNATION="train-lora"`. For any other target, start from a matching template under `configs/targets/` (or `configs/lora_configs/` for LoRA runs) rather than editing the default in place.
-
-Many targets also accept command-line overrides (`make ... KEY=VALUE`).
-
-Run `make help` for a quick target summary.
-
-**Legacy config files:** `configs/targets/baseline.cfg` and `configs/targets/mass_matrix.cfg` are not wired to any Make target (`baseline` was removed; `mass_matrix.cfg` is an empty placeholder). For zero-bias evaluation, use [`configs/targets/evaluate.cfg`](learning_bias/configs/targets/evaluate.cfg) with `CONFIG_EVALUATE_EVAL_CHECKPOINT_ZERO=y` (see **evaluate** below). The standalone script `delta/run_baseline.py` is likewise unmaintained — prefer `make evaluate`.
-
-| Target | Description |
-|--------|-------------|
-| `make defconfig` | Create `.config` from `configs/default.config` if missing |
-| `make menuconfig` | Interactive Kconfig editor (use with `LB_CONFIG_FILE=...`) |
-| `make olddefconfig` | Apply defaults to unset symbols in an existing config |
-| `make print-config` | Print all resolved config values |
-| `make verify-config` | Validate config propagation |
-
----
-
-## Make targets
-
-Pass `LB_CONFIG_FILE=configs/targets/<name>.cfg` (e.g. `math_exp_r_vector.cfg`; variants include `math_*`, `qwen3_*`, `gemma_*`, `gpqa_*`, `gsm8k_*`). Example confirmatory pipeline:
 
 ```bash
 make confirmatory-dataset LB_CONFIG_FILE=configs/targets/confirmatory_dataset.cfg
-make ips_matrix          LB_CONFIG_FILE=configs/targets/math_ips_matrix.cfg
-make exp-r-vector        LB_CONFIG_FILE=configs/targets/math_exp_r_vector.cfg
-make log-bias            LB_CONFIG_FILE=configs/targets/log_bias.cfg
-make evaluate            LB_CONFIG_FILE=configs/targets/evaluate.cfg
-make test                LB_CONFIG_FILE=configs/targets/evaluate.cfg
+make ips_matrix           LB_CONFIG_FILE=configs/targets/math_ips_matrix.cfg
+make exp-r-vector         LB_CONFIG_FILE=configs/targets/math_exp_r_vector.cfg
+make log-bias             LB_CONFIG_FILE=configs/targets/log_bias.cfg
+make evaluate             LB_CONFIG_FILE=configs/targets/evaluate.cfg
 ```
 
-### `make confirmatory-dataset`
+> [!NOTE]
+> This is the short tour. The full operator reference — every `make` target, reward modes, Laplacian smoothing, log-prob shift, checkpoint evaluation, model backends, and troubleshooting — lives in **[`learning_bias/README.md`](learning_bias/README.md)**.
 
-Generates confirmatory JSONL rows with model outputs and correctness fields.
+## Reproducing results
 
-- **Uses model:** yes
-- **Output:** confirmatory JSONL + metadata/manifests
-- **Optional decode-time bias:** set `CONFIRMATORY_DATASET_BIAS_PT_PATH` to a 1D `.pt` vector (plain tensor or a dict with a `delta`/`bias` key) to generate from a biased policy. The vector is added to the model logits at each decode step; shorter vectors are zero-padded to vocab size. Leave empty for unbiased generation (default). The metadata records `bias_pt_path` and `biased_generation`.
+The method is evaluated on mathematical and reasoning benchmarks (MATH / `minerva_math`, GPQA, GSM8K, AIME). Train/valid/test splits are defined under [`learning_bias/dataset_splits/`](learning_bias/dataset_splits/); use the same split YAML when chaining the matrix and vector steps so the row sets match, and reserve the `valid` split for `make evaluate`.
 
-### `make ips_matrix`
+<!-- Optional: add a results plot here, e.g. <img src="assets/results.png" width="640"> -->
 
-Computes sparse row-token mass matrix `M[i,y]` from confirmatory JSONL.
+## Citation
 
-- Requires `IPS_MATRIX_SPLIT_YAML_PATH`
-- **Outputs:** `IPS_MATRIX_OUTPUT_PT_PATH` (`.pt`, sparse CSR), `<output_stem>.token_visit_counts.npz`, `.metadata.json`
-- Prints `sum_sampled_positions` (`Σ_n |S_n|`) to stdout, with
+If you use this work, please cite:
 
-  ```
-  |S_n| = min(P, LenInTokens(rollout_n)),   Σ_n |S_n| = Σ_{n=1}^{N} |S_n|
-  ```
-
-  (`P` = sampled-positions cap from config; `N` = retained rows.)
-
-**Paper note:** `Σ_n |S_n|` generalizes the paper's `N · P` normalization. This target writes the unnormalized matrix M (it does not divide by `Σ_n |S_n|`). Dividing by `Σ_n |S_n|` is equivalent in log-space up to an additive constant; when tuning smoothing `k` from the paper, scale it as `Σ_n |S_n| · k`.
-
-### `make exp-r-vector`
-
-Computes per-row vector `v[i]` from confirmatory JSONL (`delta/exp_r_vector.py`). Select one formula in Kconfig under **Reward mode**; the `.pt` output stores row values directly (for log-form modes, `v[i] = exp(r_i)`).
-
-| Kconfig mode    | Row value `v[i]`                           |
-|-----------------|--------------------------------------------|
-| `length_gap`    | `T - LenInTokens(y_i)`                     |
-| `t_over_length` | `T / LenInTokens(y_i)`                     |
-| `exp_corr`      | `exp(corr(y_i))` with binary corr ∈ {0, 1} |
-| `corr_binary`   | `corr(y_i)` (binary 0/1)                   |
-
-- Requires `ROW_LEN_SPLIT_YAML_PATH`
-- **Output:** `ROW_LEN_OUTPUT_PT_PATH` (`.pt`) + `.metadata.json`
-
-
-### `make log-bias`
-
-```
-scaled  = vector^(1/tau)     (component-wise)
-product = scaled @ matrix
-output  = ln(K + product)
+```bibtex
+@misc{cohen2026logitbias,
+  title         = {Frustratingly Simple Black-Box Adaptation of Language Models via Logit Bias},
+  author        = {Cohen, Ofek I. and Shani, Lior and Rosenberg, Aviv and Samanta, Ankur and Wagner, Tal and Efroni, Yonathan},
+  year          = {2026},
+  eprint        = {XXXX.XXXXX},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.LG},
+  url           = {https://arxiv.org/abs/XXXX.XXXXX}
+}
 ```
 
-Typical inputs: row vector from `exp-r-vector`, IPS matrix from `ips_matrix`. Supports dense or sparse CSR matrices; multi-GPU when `DEVICES` is set.
+## Acknowledgments
 
-```bash
-make log-bias LB_CONFIG_FILE=configs/targets/log_bias.cfg
-make log-bias VECTOR_PT=... MATRIX_PT=... TAU=0.7 K=0.0 OUTPUT_PT=... DEVICES=cuda:0,cuda:1 DTYPE=float32 CHUNK_COLS=0
-```
+Built on top of [EleutherAI's lm-evaluation-harness](README_upstream.md); see that README for general backend, task, and CLI usage.
 
-**Output:** `OUTPUT_PT` (`.pt` vector) + `.metadata.json`
+## License
 
-### `make laplacian-smoothed-log-bias`
-
-Laplacian-smoothed bias from row-level vector `v` and token-incidence matrix `M`:
-
-1. `z = v^(1/tau) @ M`
-2. `delta_raw = log(eps + z)`, center
-3. Build token graph `W = M^T M` (symmetrized), Laplacian `L = D - W`
-4. Solve `(C + lambda * L) * delta = C * delta_raw`
-5. Center final `delta`
-
-- `C_MODE=all_ones` or `sqrt_token_count`
-- `TOP_R>0` sparsifies the graph (top-r neighbors per token)
-- Multi-GPU conjugate gradient when multiple CUDA devices are provided
-
-```bash
-make laplacian-smoothed-log-bias \
-  LB_CONFIG_FILE=configs/targets/laplacian_smoothed_log_bias.cfg
-make laplacian-smoothed-log-bias \
-  VECTOR_PT=... MATRIX_PT=... TAU=0.7 LAMBDA=0.1 \
-  C_MODE=sqrt_token_count TOP_R=128 OUTPUT_PT=...
-```
-
-**Output:** `OUTPUT_PT` (`.pt` smoothed bias vector) + `.metadata.json`
-
-### `make logprob-shift`
-
-Computes a per-token **bias-induced log-probability shift** vector from a confirmatory JSONL and a bias vector (`delta/logprob_shift.py`). For each retained rollout `k` it samples `|T_k| = min(len(rollout_k), P)` positions. At each sampled position `t` it looks only at the **realized token** `y_t` that actually occupies that position and measures how the bias changes its next-token log-probability:
-
-```
-Delta_{k,t} = log q_b(y_t | h_{k,t}) − log p_0(y_t | h_{k,t})
-```
-
-where `q_b = softmax(z + bias)`, `p_0 = softmax(z)`, and `z` are the base-model logits at history `h_{k,t}`. The output is a per-token mean over occurrences:
-
-```
-S_hat[a] = mean of Delta_{k,t} over all sampled positions where y_t == a
-```
-
-Tokens never realized at a sampled position are left at `0`. (The per-token log-probability still uses the full-vocabulary `log_softmax`, so the partition term is included; only the realized token's entry is kept.)
-
-- Requires `LOGPROB_SHIFT_SPLIT_YAML_PATH`; rows mapped to the YAML `valid` subset are always excluded.
-- Bias input accepts a 1D tensor or a dict with a `delta`/`bias` key; vectors shorter than the model vocab are zero-padded, longer vectors are rejected.
-- Multi-GPU when `DEVICES` (or `LOGPROB_SHIFT_DEVICES`) lists several CUDA devices; emits per-worker progress logs. `POSITION_CHUNK>0` bounds peak memory by slicing the full-vocab log-softmax over sampled positions.
-
-```bash
-make logprob-shift LB_CONFIG_FILE=configs/targets/math_logprob_shift.cfg
-make logprob-shift INPUT=... BIAS_PT=... OUTPUT_PT=... S=128 DEVICES=cuda:0,cuda:1 BATCH_SIZE=4 DTYPE=float16
-```
-
-**Output:** `LOGPROB_SHIFT_OUTPUT_PT_PATH` (`.pt`, 1D `[vocab_size]` float32 vector) + `.metadata.json`.
-
-### `make evaluate`
-
-Evaluates one checkpoint on a configured split. Accepted `.pt` inputs:
-
-- `log-bias` or `laplacian-smoothed-log-bias` output
-- `calculate_bias_with_combined_reward_vector` output
-- `transform-bias-by-cluster-visits` output
-- LoRA adapter checkpoint directory
-
-Runtime overrides: `CHECKPOINT=...`, `SPLIT=...`, `BATCH_SIZE=...`, `WORKER_CHUNK_SIZE=...`
-
-Performance tuning (multi-GPU): raise `BATCH_SIZE` to the VRAM limit, then try `WORKER_CHUNK_SIZE` as multiples of `BATCH_SIZE` (`0` = auto).
-
-Zero-bias baseline via `CONFIG_EVALUATE_EVAL_CHECKPOINT_ZERO=y`: `y` + checkpoint path → zero-bias run then checkpoint; `y` + empty path → zero-bias only; `n` + path → checkpoint only.
-
-**Outputs:** eval run dir with `train_log.jsonl`, `summary.csv`, `summary.json`, `metadata.json`, `best_checkpoint.txt`, optional prediction JSONL
-
-## Shared concepts
-
-### Benchmarks and splits
-
-Split YAML files live under `dataset_splits/`:
-
-- `hendrycks_math_train_valid_test.yaml`
-- `gsm8k_train_valid_test.yaml`
-- `gpqa_train_valid_test.yaml`
-
-GPQA and some models are gated on HuggingFace — accept dataset terms and run `huggingface-cli login` before jobs that need them.
-
-**Valid-split holdout (bias construction):** Targets `ips_matrix`, `sample-counts`, `exp-r-vector`, `calculate_bias_with_combined_reward_vector`, and `logprob-shift` each take a split YAML (`*_SPLIT_YAML_PATH`) and never use confirmatory rows whose problem key is listed under `valid` in that file—the exclusion is mandatory. `ips_matrix`, `sample-counts`, `exp-r-vector`, and `logprob-shift` drop those rows; `calculate_bias_with_combined_reward_vector` uses YAML `train` minus `valid`. Sidecar `.metadata.json` records `rows_filtered_by_valid_split` and valid-key counts. Use the same split YAML when chaining matrix and vector steps so row sets match; reserve `valid` for `evaluate`.
-
-
-
-### Model backends
-
-- `CONFIG_MODEL_BACKEND="transformers"` (default)
-- `CONFIG_MODEL_BACKEND="vllm"` — set `CONFIG_VLLM_BASE_URL`, optional `CONFIG_VLLM_SERVED_MODEL_NAME` and `CONFIG_VLLM_API_KEY`
-
-Generation uses the vLLM endpoint where supported; forward-logits paths fall back to transformers transparently.
-
-Recommended for `mistralai/Mistral-7B-Instruct-v0.3`: transformers backend, `CONFIG_TRUST_REMOTE_CODE=n`.
-
-
-## Troubleshooting
-
-| Symptom | Fix |
-|---------|-----|
-| `lm-eval: command not found` | Install parent repo: `pip install -e ".[hf,math]"` from repo root |
-| All scores = 0 | Enable chat template in Kconfig for instruct models (`--apply_chat_template`) |
-| `.config` not found | Run `make defconfig` |
-| GPQA / gated model access errors | Accept HF terms and `huggingface-cli login` |
-| OOM | Lower batch size or max generation length |
-
-
-
-For general lm-evaluation-harness usage (backends, tasks, CLI), see the [upstream harness README](README_upstream.md).
+License to be determined. The upstream lm-evaluation-harness is MIT-licensed.
