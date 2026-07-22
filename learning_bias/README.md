@@ -66,7 +66,7 @@ Many targets also accept command-line overrides (`make ... KEY=VALUE`).
 
 Run `make help` for a quick target summary.
 
-**Legacy config files:** `configs/targets/baseline.cfg` and `configs/targets/mass_matrix.cfg` are not wired to any Make target (`baseline` was removed; `mass_matrix.cfg` is an empty placeholder). For zero-bias evaluation, use [`configs/targets/evaluate.cfg`](configs/targets/evaluate.cfg) with `CONFIG_EVALUATE_EVAL_CHECKPOINT_ZERO=y` (see **evaluate** below). The standalone script `delta/run_baseline.py` is likewise unmaintained — prefer `make evaluate`.
+**Zero-bias baseline:** the standalone `baseline` target/config and `delta/run_baseline.py` have been removed. For an unmodified-model (zero logit bias) pass, use [`configs/targets/evaluate.cfg`](configs/targets/evaluate.cfg) with `CONFIG_EVALUATE_EVAL_CHECKPOINT_ZERO=y` (see **evaluate** below).
 
 | Target | Description |
 |--------|-------------|

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
-import joblib
 import numpy as np
 import torch
 from sklearn.decomposition import PCA
@@ -64,39 +61,6 @@ def fit_pca(
     return pca
 
 
-def save_pca(pca: PCA, path: str | Path) -> None:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(pca, str(path))
-
-
-def load_pca(path: str | Path) -> PCA:
-    return joblib.load(str(path))
-
-
 def reduce_embeddings(pca: PCA, embeddings: np.ndarray) -> np.ndarray:
     """Apply PCA transform. Returns [vocab_size, k]."""
     return pca.transform(embeddings)
-
-
-def extract_and_reduce(
-    model_name: str,
-    pca_enable: bool = True,
-    pca_dim: int = 128,
-    pca_whiten: bool = False,
-    pca_random_state: int = 42,
-    device: str = "cpu",
-    trust_remote_code: bool = True,
-    source: str = "input_embedding",
-    model_device_map: str | None = None,
-) -> tuple[np.ndarray, PCA | None, np.ndarray]:
-    """Extract embeddings and optionally PCA-reduce.
-
-    Returns (reduced_or_raw, pca_or_None, raw_embeddings).
-    """
-    raw = extract_embeddings(model_name, device, trust_remote_code, source, model_device_map)
-    if pca_enable:
-        pca = fit_pca(raw, pca_dim, pca_whiten, pca_random_state)
-        reduced = reduce_embeddings(pca, raw)
-        return reduced, pca, raw
-    return raw, None, raw

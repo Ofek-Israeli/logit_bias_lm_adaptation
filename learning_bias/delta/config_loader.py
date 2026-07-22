@@ -113,24 +113,6 @@ def verify_resume_split_yaml_matches(
     return existing
 
 
-def verify_resume_split_yaml_matches_from_checkpoint(
-    checkpoint_path: str | Path,
-    split_yaml_path: str,
-    filename: str = "split_used.yaml",
-) -> Path:
-    """Ensure checkpoint-based resume uses the exact same split YAML.
-
-    Expects checkpoints to live under ``<run_dir>/checkpoints/``.
-    """
-    cp = Path(checkpoint_path).resolve()
-    if cp.parent.name != "checkpoints":
-        raise ValueError(
-            f"Checkpoint path must be under a 'checkpoints' directory to verify split compatibility: {cp}"
-        )
-    run_dir = cp.parent.parent
-    return verify_resume_split_yaml_matches(run_dir, split_yaml_path, filename=filename)
-
-
 def load_config(
     kconfig_path: str | None = None,
     config_path: str | None = None,
@@ -265,7 +247,3 @@ def get_reward_mode(cfg: dict[str, str]) -> str:
     if get_bool(cfg, "REWARD_MODE_CORRECTNESS_LENGTH", False):
         return "correctness - length/max_length"
     return "correctness"
-
-
-def get_encoder_c_min(cfg: dict[str, str]) -> int:
-    return get_int(cfg, "ENCODER_C_MIN", 1)

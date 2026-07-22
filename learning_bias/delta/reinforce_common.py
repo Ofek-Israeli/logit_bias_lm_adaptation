@@ -1,4 +1,4 @@
-"""Shared REINFORCE utilities: trajectory sampling, reward, prompt loading, bias export."""
+"""Shared REINFORCE utilities: trajectory sampling, reward, prompt loading."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import os
 import sys
 from dataclasses import dataclass
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from transformers import GenerationConfig, LogitsProcessor, LogitsProcessorList
@@ -171,13 +170,3 @@ def sample_trajectories(
         ))
 
     return results
-
-
-def center_delta(delta: torch.Tensor) -> torch.Tensor:
-    """Subtract mean for hard mean-zero reparameterization."""
-    return delta - delta.mean()
-
-
-def export_bias_vector(bias: torch.Tensor, path: str) -> None:
-    """Save bias vector in canonical token order as numpy."""
-    np.save(path, bias.detach().cpu().numpy())
