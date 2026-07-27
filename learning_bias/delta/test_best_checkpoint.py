@@ -22,6 +22,8 @@ from transformers import AutoTokenizer, GenerationConfig, LogitsProcessorList
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
 from config_loader import (
+    get_apply_chat_template,
+    get_math_scorer,
     get_bool,
     get_float,
     get_int,
@@ -38,6 +40,11 @@ from dataset_subset import load_problems_from_yaml
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from model_load_utils import load_causal_lm
+from prompt_encoding import (
+    chat_template_eos_token_ids,
+    chat_template_stop_strings,
+    encode_prompt_ids,
+)
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness, compute_reward
 from verify_vllm_delta_processor import verify_processor
@@ -88,6 +95,8 @@ def main() -> None:
     lambda_l = get_float(cfg, "REWARD_LAMBDA_LENGTH", 1.0)
     output_dir = get_str(cfg, "OUTPUT_DIR", "outputs")
     split_yaml = require_split_yaml_path(get_str(cfg, "SPLIT_YAML_PATH", ""))
+    apply_chat_template = get_apply_chat_template(cfg)
+    math_scorer = get_math_scorer(cfg)
 
     test_split = get_str(cfg, "TEST_SPLIT", "test")
 
@@ -146,6 +155,14 @@ def main() -> None:
 
     hf_proc = BiasLogitsProcessor(processor.delta.to(device))
     gen_config = GenerationConfig(max_new_tokens=max_length, do_sample=False)
+    # Under a chat template the model ends a turn with a special token rather than
+    # the harness stop strings; halt on the model's eos and the turn-end marker.
+    chat_stop_strings: list[str] = []
+    if apply_chat_template:
+        eos_ids = chat_template_eos_token_ids(tokenizer, model)
+        if eos_ids:
+            gen_config.eos_token_id = eos_ids
+        chat_stop_strings = chat_template_stop_strings(tokenizer, model)
 
     predictions = []
     correct = 0
@@ -154,7 +171,12 @@ def main() -> None:
     for problem in problems:
         prompt = build_prompt(problem["problem"], problem)
         stop_strings = get_stop_strings_for_prompt(prompt, problem)
-        ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
+        stop_strings = stop_strings + [s for s in chat_stop_strings if s not in stop_strings]
+        ids = torch.tensor(
+            [encode_prompt_ids(tokenizer, prompt, apply_chat_template=apply_chat_template)],
+            dtype=torch.long,
+            device=device,
+        )
 
         with torch.no_grad():
             extra_generate_kwargs = build_hendrycks_generate_kwargs(
@@ -172,7 +194,9 @@ def main() -> None:
         gen_ids = out[0, ids.shape[1]:]
         gen_text = tokenizer.decode(gen_ids, skip_special_tokens=True)
         num_tokens = gen_ids.shape[0]
-        c = compute_correctness(gen_text, problem["solution"], problem=problem)
+        c = compute_correctness(
+            gen_text, problem["solution"], problem=problem, math_scorer=math_scorer
+        )
         r = compute_reward(
             gen_text,
             problem["solution"],
@@ -182,6 +206,7 @@ def main() -> None:
             lambda_c,
             lambda_l,
             problem=problem,
+            math_scorer=math_scorer,
         )
         correct += c
         total_reward += r
@@ -217,7 +242,12 @@ def main() -> None:
         for problem in problems:
             prompt = build_prompt(problem["problem"], problem)
             stop_strings = get_stop_strings_for_prompt(prompt, problem)
-            ids = tokenizer.encode(prompt, return_tensors="pt").to(device)
+            stop_strings = stop_strings + [s for s in chat_stop_strings if s not in stop_strings]
+            ids = torch.tensor(
+                [encode_prompt_ids(tokenizer, prompt, apply_chat_template=apply_chat_template)],
+                dtype=torch.long,
+                device=device,
+            )
             with torch.no_grad():
                 extra_generate_kwargs = build_hendrycks_generate_kwargs(
                     tokenizer=tokenizer,
@@ -234,7 +264,9 @@ def main() -> None:
             gen_ids_lz = out[0, ids.shape[1]:]
             gen_text_lz = tokenizer.decode(gen_ids_lz, skip_special_tokens=True)
             num_tok_lz = gen_ids_lz.shape[0]
-            c_lz = compute_correctness(gen_text_lz, problem["solution"], problem=problem)
+            c_lz = compute_correctness(
+                gen_text_lz, problem["solution"], problem=problem, math_scorer=math_scorer
+            )
             r_lz = compute_reward(
                 gen_text_lz,
                 problem["solution"],
@@ -244,6 +276,7 @@ def main() -> None:
                 lambda_c,
                 lambda_l,
                 problem=problem,
+                math_scorer=math_scorer,
             )
             logz_correct += c_lz
             logz_total_reward += r_lz
@@ -266,6 +299,8 @@ def main() -> None:
         "split_yaml": split_yaml,
         "reward_mode": reward_mode,
         "max_length": max_length,
+        "apply_chat_template": bool(apply_chat_template),
+        "math_scorer": math_scorer,
         "timestamp": timestamp,
     })
 

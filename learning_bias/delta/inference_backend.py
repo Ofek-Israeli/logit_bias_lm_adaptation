@@ -38,7 +38,8 @@ class VllmGenerationClient:
     def generate_texts(
         self,
         *,
-        prompts: list[str],
+        prompts: list[str] | None = None,
+        prompt_token_ids: list[list[int]] | None = None,
         max_new_tokens: int,
         temperature: float,
         top_p: float | None = None,
@@ -46,6 +47,7 @@ class VllmGenerationClient:
     ) -> list[str]:
         results = self.generate_results(
             prompts=prompts,
+            prompt_token_ids=prompt_token_ids,
             max_new_tokens=max_new_tokens,
             temperature=temperature,
             top_p=top_p,
@@ -56,15 +58,23 @@ class VllmGenerationClient:
     def generate_results(
         self,
         *,
-        prompts: list[str],
+        prompts: list[str] | None = None,
+        prompt_token_ids: list[list[int]] | None = None,
         max_new_tokens: int,
         temperature: float,
         top_p: float | None = None,
         stop: list[str] | None = None,
     ) -> list[GenerationResult]:
+        # Prefer token-id prompts (OpenAI/vLLM accept an array of token-id arrays)
+        # so the server conditions on the exact ids the caller tokenized, rather
+        # than a decode->re-tokenize round-trip that can change the prefix (e.g.
+        # add or drop a BOS). Callers with no local tokenizer still pass text.
+        if (prompts is None) == (prompt_token_ids is None):
+            raise ValueError("Provide exactly one of prompts or prompt_token_ids.")
+        num_prompts = len(prompts) if prompts is not None else len(prompt_token_ids)
         payload: dict[str, Any] = {
             "model": self.cfg.served_model_name,
-            "prompt": prompts,
+            "prompt": prompts if prompts is not None else prompt_token_ids,
             "max_tokens": int(max_new_tokens),
             "temperature": float(temperature),
         }
@@ -104,7 +114,7 @@ class VllmGenerationClient:
                 text=str(ch.get("text", "")),
                 completion_tokens=completion_tokens_per_choice,
             )
-        return [by_index.get(i, GenerationResult(text="")) for i in range(len(prompts))]
+        return [by_index.get(i, GenerationResult(text="")) for i in range(num_prompts)]
 
 
 def _extract_stop_strings(extra_generate_kwargs: dict[str, Any]) -> list[str]:
@@ -134,7 +144,11 @@ def vllm_generate_from_input_ids(
     if input_ids.ndim != 2:
         raise ValueError(f"Expected 2D input_ids, got shape={tuple(input_ids.shape)}")
 
-    prompt_texts: list[str] = []
+    # Send the exact prompt token ids (not decoded text) so the server conditions
+    # on the identical prefix the caller built. Decoding to text and letting the
+    # server re-tokenize can silently add or drop special tokens (e.g. BOS), which
+    # is the tokenization-drift class of bug this backend must avoid.
+    prompt_token_ids: list[list[int]] = []
     prompt_rows: list[torch.Tensor] = []
     for i in range(int(input_ids.shape[0])):
         row = input_ids[i]
@@ -142,7 +156,7 @@ def vllm_generate_from_input_ids(
             mask = attention_mask[i].bool()
             row = row[mask]
         prompt_rows.append(row.detach().cpu())
-        prompt_texts.append(tokenizer.decode(row.tolist(), skip_special_tokens=False))
+        prompt_token_ids.append([int(x) for x in row.tolist()])
 
     max_new_tokens = int(_generation_config_value(generation_config, "max_new_tokens", 128))
     temperature = float(_generation_config_value(generation_config, "temperature", 1.0))
@@ -150,13 +164,19 @@ def vllm_generate_from_input_ids(
     stop = _extract_stop_strings(extra_generate_kwargs)
 
     gen_texts = vllm_client.generate_texts(
-        prompts=prompt_texts,
+        prompt_token_ids=prompt_token_ids,
         max_new_tokens=max_new_tokens,
         temperature=temperature,
         top_p=top_p,
         stop=stop,
     )
 
+    # NOTE: the completion is returned as text and re-encoded here, so these ids
+    # are NOT guaranteed to equal the tokens the server actually sampled
+    # (decode->encode is not the identity). Callers that feed the propensity /
+    # log-prob scoring pipeline must therefore record exact_token_ids=False for
+    # vLLM-generated rollouts; the scoring guard rejects them (see
+    # confirmatory_dataset.py and ips_matrix._prepare_log_probs_raw_logits).
     rows: list[torch.Tensor] = []
     for prompt_row, gen_text in zip(prompt_rows, gen_texts):
         gen_ids = tokenizer.encode(str(gen_text), add_special_tokens=False)

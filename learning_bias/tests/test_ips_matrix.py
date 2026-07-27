@@ -183,6 +183,10 @@ def test_main_writes_sparse_csr_tensor_and_metadata(tmp_path: Path, monkeypatch:
     assert metadata["num_rows_matrix_n"] == 2
     assert metadata["sparse_layout"] == "sparse_csr"
     assert metadata["nnz"] == 2
+    # Provenance for the prompt-encoding fix. The stub input JSONL row carries no
+    # prompt_num_tokens, so the drift check is recorded as skipped.
+    assert metadata["prompt_add_special_tokens"] is True
+    assert metadata["prompt_length_check"] == "skipped_legacy"
 
     token_visit_counts_path = output_pt.with_suffix("").with_name(output_pt.stem + ".token_visit_counts.npz")
     with np.load(token_visit_counts_path) as data:

@@ -1,6 +1,9 @@
 """Reward functions for delta/encoder/REINFORCE learning.
 
-All benchmark scoring delegates to lm-evaluation-harness built-ins.
+Benchmark scoring delegates to lm-evaluation-harness built-ins. The exception is
+MATH answer extraction: lm-eval's extractors are coupled to the prompts they ship
+with, so a "flex" variant is offered for free-form chain-of-thought output. Gold
+extraction and equivalence still come from lm-eval in every case.
 """
 
 from __future__ import annotations
@@ -27,6 +30,11 @@ from lm_eval.tasks.minerva_math.utils import (
 )
 
 SUPPORTED_REWARD_MODES = {"correctness", "correctness - length/max_length"}
+# MATH answer-extraction variants. "lm_eval" keeps the harness-comparable
+# extraction; "flex" additionally reads trailing equations and prose answers.
+# Only affects the MATH benchmarks; other tasks ignore it.
+SUPPORTED_MATH_SCORERS = {"lm_eval", "flex"}
+DEFAULT_MATH_SCORER = "lm_eval"
 GSM8K_EXACT_MATCH_REGEXES_TO_IGNORE = [",", r"\$", r"(?s).*#### ", r"\.$"]
 _GSM8K_FLEX_REGEX_FILTER = RegexFilter(
     regex_pattern=r"(-?[$0-9.,]{2,})|(-?[0-9]+)",
@@ -38,6 +46,13 @@ _GPQA_TAKE_FIRST_FILTER = TakeFirstFilter()
 _HUMANEVAL_BENCHMARKS = {"humaneval", "humaneval_instruct", "humaneval_64"}
 _HENDRYCKS_GENERATE_UNTIL = ("Problem:",)
 _NON_NESTED_DOLLAR_SPAN_RE = re.compile(r"\$([^$]+)\$", flags=re.DOTALL)
+_MATH_BENCHMARKS = {"hendrycks_math", "minerva_math"}
+_FLEX_ANSWER_CUE_RE = re.compile(
+    r"(?i)(?:the\s+(?:final\s+)?answer\s+is|final\s+answer\s*[:=]|"
+    r"answer\s*[:=]|therefore,?)\s*(?P<answer>[^\n]{1,160}?)\s*\.?\s*$"
+)
+_FLEX_CUE_WINDOW = 400
+_FLEX_LATEX_WRAPPERS = (("\\(", "\\)"), ("\\[", "\\]"))
 _SUPPORTED_BENCHMARKS = {
     "hendrycks_math",
     "minerva_math",
@@ -161,6 +176,116 @@ def _compute_hendrycks_math_correctness_lm_eval(generated: str, gold_solution: s
     return 0.0
 
 
+def _flex_strip_wrappers(text: str) -> str:
+    """Peel ``$...$``, ``\\(...\\)``, ``\\[...\\]`` and ``\\boxed{...}`` off a candidate."""
+    out = str(text).strip()
+    for _ in range(4):
+        before = out
+        if out.count("$") == 2 and out.startswith("$") and out.endswith("$"):
+            out = out[1:-1].strip()
+        for left, right in _FLEX_LATEX_WRAPPERS:
+            if (
+                out.startswith(left)
+                and out.endswith(right)
+                and len(out) > len(left) + len(right)
+            ):
+                out = out[len(left) : -len(right)].strip()
+        boxed_inner = _extract_last_boxed_expression(out)
+        if boxed_inner is not None:
+            out = boxed_inner.strip()
+        if out == before:
+            break
+    return out.rstrip(".,;:").strip()
+
+
+def _flex_strip_orphan_closer(text: str) -> str:
+    """Drop a closing math delimiter orphaned by splitting inside one."""
+    out = text.strip()
+    for closer, opener in (("\\]", "\\["), ("\\)", "\\("), ("$", "$")):
+        while out.endswith(closer) and opener not in out[: -len(closer)]:
+            out = out[: -len(closer)].strip()
+    return out
+
+
+def _flex_equation_rhs(candidate: str) -> str | None:
+    """Right-hand side of a trailing equation, e.g. ``a+b=-3+3=0`` -> ``0``.
+
+    Only split on a bare ``=``; comparison operators (``\\geq``, ``\\le``, ``\\neq``,
+    ``!=``, ``<=``, ``>=``) state a bound rather than the value, and taking their
+    right side would credit the bound as the answer.
+    """
+    if "=" not in candidate:
+        return None
+    head, _, tail = candidate.rpartition("=")
+    if head.endswith(("<", ">", "!", "\\le", "\\ge", "\\ne", "\\leq", "\\geq", "\\neq")):
+        return None
+    return _flex_strip_wrappers(_flex_strip_orphan_closer(tail)) or None
+
+
+def _flex_prose_answer(text: str) -> str | None:
+    match = _FLEX_ANSWER_CUE_RE.search(text[-_FLEX_CUE_WINDOW:])
+    if match is None:
+        return None
+    return _flex_strip_wrappers(match.group("answer")) or None
+
+
+def _flex_candidates(generated: str) -> list[str]:
+    """Ordered, de-duplicated answer candidates for the flex MATH scorer."""
+    text = _apply_generate_until_stops(str(generated), _HENDRYCKS_GENERATE_UNTIL).strip()
+    if not text:
+        return []
+
+    extracted_dollar = _extract_last_non_nested_dollar_expression(text)
+    extracted_boxed = _extract_last_boxed_expression(text)
+
+    # Mirror the lm-eval-compatible scorer's candidate set first, so flex can
+    # never reject a rollout that scorer accepts.
+    widened: list[str | None] = [
+        c for c in (extracted_dollar, extracted_boxed) if c is not None
+    ] or [text]
+    widened.append(_flex_prose_answer(text))
+    widened += [_flex_equation_rhs(c) for c in widened if c is not None]
+    widened += [_flex_strip_wrappers(c) for c in widened if c is not None]
+
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for candidate in widened:
+        if candidate is None:
+            continue
+        value = candidate.strip()
+        if value and value not in seen:
+            seen.add(value)
+            ordered.append(value)
+    return ordered
+
+
+def _compute_math_correctness_flex(generated: str, gold_solution: str) -> float:
+    """Score MATH against free-form output, reusing lm-eval gold/equivalence.
+
+    lm-eval's MATH extractors are coupled to the prompts they ship with: the
+    hendrycks_math task slices from the first ``$`` to the last ``$`` (written for a
+    terse ``Answer: $X$`` completion) and minerva_math regexes for its 4-shot
+    "The final answer is ..." phrasing. Chat-template CoT satisfies neither, and
+    instead ends in a trailing equation (``$a+b=-3+3=0$``) or prose ("The answer
+    is 0"), so a correct answer is scored wrong purely on format.
+
+    This widens the candidate set only; gold extraction and equivalence remain
+    lm-eval's. It is a superset of ``_compute_hendrycks_math_correctness_lm_eval``
+    by construction (see ``_flex_candidates``).
+    """
+    gold_boxed = hendrycks_last_boxed_only_string(str(gold_solution))
+    if gold_boxed is None:
+        return 0.0
+    try:
+        gold_answer = hendrycks_remove_boxed(gold_boxed)
+    except Exception:
+        return 0.0
+    for pred_answer in _flex_candidates(generated):
+        if hendrycks_is_equiv(pred_answer, gold_answer):
+            return 1.0
+    return 0.0
+
+
 def _compute_minerva_math_correctness_lm_eval(generated: str, gold_solution: str) -> float:
     """Score Minerva MATH with lm-eval minerva_math.process_results."""
     boxed = last_boxed_only_string(str(gold_solution))
@@ -245,14 +370,25 @@ def compute_correctness(
     generated: str,
     gold_solution: str,
     problem: dict | None = None,
+    math_scorer: str = DEFAULT_MATH_SCORER,
 ) -> float:
-    """Binary correctness using lm-eval built-ins for all supported tasks."""
+    """Binary correctness using lm-eval built-ins for all supported tasks.
+
+    ``math_scorer`` selects the MATH answer-extraction variant and is ignored for
+    non-MATH benchmarks; see SUPPORTED_MATH_SCORERS.
+    """
     benchmark = str(problem.get("benchmark", "")).lower().strip() if isinstance(problem, dict) else ""
     if benchmark not in _SUPPORTED_BENCHMARKS:
         raise ValueError(
             f"Unsupported or missing benchmark for compute_correctness: {benchmark!r}. "
             f"Supported benchmarks: {sorted(_SUPPORTED_BENCHMARKS)}"
         )
+    if math_scorer not in SUPPORTED_MATH_SCORERS:
+        raise ValueError(
+            f"Unknown math_scorer: {math_scorer!r}. Supported: {sorted(SUPPORTED_MATH_SCORERS)}"
+        )
+    if math_scorer == "flex" and benchmark in _MATH_BENCHMARKS:
+        return _compute_math_correctness_flex(generated, gold_solution)
 
     if benchmark in _HUMANEVAL_BENCHMARKS:
         return _compute_humaneval_correctness_lm_eval(generated, gold_solution, problem=problem)
@@ -298,6 +434,7 @@ def compute_reward(
     lambda_correctness: float = 1.0,
     lambda_length: float = 1.0,
     problem: dict | None = None,
+    math_scorer: str = DEFAULT_MATH_SCORER,
 ) -> float:
     """Compute reward under the configured mode.
 
@@ -316,6 +453,7 @@ def compute_reward(
         generated,
         gold_solution,
         problem=problem,
+        math_scorer=math_scorer,
     )
 
     if mode == "correctness":

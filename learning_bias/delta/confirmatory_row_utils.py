@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,51 @@ import torch
 ROW_INDEX_KEY = "__row_index__"
 ROW_PAYLOAD_KEY = "__row_payload__"
 EPS = 1e-12
+
+
+def input_jsonl_has_prompt_num_tokens(input_jsonl: str | Path) -> bool:
+    """Return True if the first data row records ``prompt_num_tokens``.
+
+    Confirmatory datasets written after the prompt-encoding fix record the prompt
+    token count per row, which lets scoring passes assert their re-tokenization
+    matches the generation-time prefix. Legacy datasets predate the field. Because
+    every row in a dataset is produced by the same writer, the first non-empty row
+    is a reliable indicator for the whole file.
+    """
+    path = Path(input_jsonl)
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                return False
+            return isinstance(obj, dict) and obj.get("prompt_num_tokens") is not None
+    return False
+
+
+def input_jsonl_has_exact_token_ids(input_jsonl: str | Path) -> bool:
+    """Return True if the first data row records ``exact_token_ids``.
+
+    Confirmatory datasets written after the vLLM-provenance fix record whether the
+    stored token ids are the exact sampled tokens (transformers) or re-encoded from
+    text (vLLM). The scoring passes use this to reject un-scoreable rollouts. Legacy
+    datasets predate the field; the first non-empty row indicates the whole file.
+    """
+    path = Path(input_jsonl)
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                return False
+            return isinstance(obj, dict) and obj.get("exact_token_ids") is not None
+    return False
 
 
 def _coerce_bool(value: Any) -> bool:

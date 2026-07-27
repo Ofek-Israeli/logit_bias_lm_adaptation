@@ -99,6 +99,42 @@ config TRUST_REMOTE_CODE
     default y
     depends on !DESIGNATION_CALCULATE_BIAS_WITH_COMBINED_REWARD_VECTOR
 
+config APPLY_CHAT_TEMPLATE
+    bool "Apply the model's native chat template to prompts"
+    default n
+    depends on DESIGNATION_TRAIN_LORA || DESIGNATION_CONFIRMATORY_DATASET || DESIGNATION_IPS_MATRIX || DESIGNATION_LOGPROB_SHIFT || DESIGNATION_EVALUATE || DESIGNATION_TEST
+    help
+      Wrap each generative prompt as a single user turn and render it through
+      tokenizer.apply_chat_template(add_generation_prompt=True) before
+      tokenization. This evaluates instruct models in the format they were
+      trained for. The setting must match between generation and the
+      propensity/scoring passes; the recorded prompt_num_tokens guard and the
+      per-row apply_chat_template flag enforce this. Requires a tokenizer that
+      defines a chat_template. Default n preserves the plain-prompt behavior.
+
+config MATH_SCORER_FLEX
+    bool "Use flexible MATH answer extraction"
+    default n
+    depends on DESIGNATION_TRAIN_LORA || DESIGNATION_CONFIRMATORY_DATASET || DESIGNATION_EVALUATE || DESIGNATION_TEST
+    help
+      Score Hendrycks/Minerva MATH with extraction that also reads a trailing
+      equation ("$a+b=-3+3=0$" -> 0) and a prose answer ("The answer is 0"),
+      instead of requiring the final $...$ or \boxed{} to be the answer itself.
+
+      lm-eval's MATH extractors are coupled to the prompts they ship with: the
+      hendrycks_math task slices from the first $ to the last $, and minerva_math
+      regexes for its 4-shot "The final answer is ..." phrasing. Free-form
+      chain-of-thought (notably under APPLY_CHAT_TEMPLATE) satisfies neither, so
+      correct answers are scored wrong purely on format.
+
+      Gold extraction and equivalence still come from lm-eval, and the candidate
+      set is a superset of the default scorer's, so this can only ever move a row
+      from incorrect to correct. It is not comparable to published lm-eval
+      numbers; the selected scorer is recorded in output metadata as math_scorer.
+
+      Ignored for non-MATH benchmarks. Default n preserves harness-comparable
+      scoring.
+
 choice
     prompt "Model backend"
     default MODEL_BACKEND_TRANSFORMERS

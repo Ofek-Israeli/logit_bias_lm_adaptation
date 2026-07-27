@@ -37,8 +37,11 @@ from confirmatory_row_utils import (  # noqa: E402
     _load_valid_problem_keys,
     _problem_key_from_row,
     _torch_dtype_from_name,
+    input_jsonl_has_exact_token_ids,
+    input_jsonl_has_prompt_num_tokens,
 )
 from config_loader import (  # noqa: E402
+    get_apply_chat_template,
     get_designation,
     get_devices,
     get_int,
@@ -49,6 +52,7 @@ from config_loader import (  # noqa: E402
     validate_runtime_config,
 )
 from model_load_utils import load_causal_lm  # noqa: E402
+from prompt_encoding import encode_prompt_ids, special_tokens_for  # noqa: E402
 from vocab_size_utils import infer_vocab_size_from_model  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -58,6 +62,16 @@ EXPECTED_DESIGNATION = "ips_matrix"
 DEFAULT_MODEL = "meta-llama/Meta-Llama-3.1-8B-Instruct"
 ROW_COMPACT_INDEX_KEY = "__compact_row_index__"
 
+# Warn at most once per worker process when a dataset predates prompt_num_tokens
+# and the prompt-length drift check has to be skipped.
+_WARNED_MISSING_PROMPT_LEN = False
+# Warn at most once per worker process when a dataset predates the per-row
+# apply_chat_template flag and the template-consistency check has to be skipped.
+_WARNED_MISSING_APPLY_CHAT_TEMPLATE = False
+# Warn at most once per worker process when a dataset predates the per-row
+# exact_token_ids flag and the exact-token provenance check has to be skipped.
+_WARNED_MISSING_EXACT_TOKEN_IDS = False
+
 
 @dataclass
 class RowMassWorkItem:
@@ -65,6 +79,16 @@ class RowMassWorkItem:
     prompt_text: str
     gen_ids: list[int]
     sampled_positions: list[int]
+    # Prompt token count recorded at generation time (None for legacy datasets).
+    prompt_num_tokens: int | None = None
+    # Whether the chat template was applied at generation time (None for legacy
+    # datasets). Must match the scoring flag; enforced in the log-prob pass.
+    apply_chat_template: bool | None = None
+    # Whether gen_ids are the exact sampled tokens (True) or re-encoded from text
+    # (False, e.g. the vLLM backend). None for legacy datasets predating the flag.
+    # exact_token_ids=False is rejected by the log-prob pass: pi_0 must be scored
+    # for the tokens that were actually sampled.
+    exact_token_ids: bool | None = None
 
 
 def _parse_args() -> argparse.Namespace:
@@ -134,6 +158,16 @@ def _build_work_item(
     prompt_text = str(obj.get("prompt_text", ""))
     if not prompt_text:
         raise ValueError(f"Missing prompt_text at compact_row_index={compact_row_index}.")
+    recorded_prompt_len = obj.get("prompt_num_tokens")
+    prompt_num_tokens = int(recorded_prompt_len) if recorded_prompt_len is not None else None
+    recorded_apply_chat_template = obj.get("apply_chat_template")
+    apply_chat_template = (
+        bool(recorded_apply_chat_template) if recorded_apply_chat_template is not None else None
+    )
+    recorded_exact_token_ids = obj.get("exact_token_ids")
+    exact_token_ids = (
+        bool(recorded_exact_token_ids) if recorded_exact_token_ids is not None else None
+    )
     gen_ids = _extract_gen_ids(obj, row_index=compact_row_index, vocab_size=vocab_size)
     sampled = _sample_positions_ordered(
         len(gen_ids),
@@ -148,6 +182,9 @@ def _build_work_item(
         prompt_text=prompt_text,
         gen_ids=gen_ids,
         sampled_positions=sampled,
+        prompt_num_tokens=prompt_num_tokens,
+        apply_chat_template=apply_chat_template,
+        exact_token_ids=exact_token_ids,
     )
 
 
@@ -181,6 +218,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         if args.trust_remote_code is not None
         else get_str(cfg, "TRUST_REMOTE_CODE", "y") == "y"
     )
+    apply_chat_template = get_apply_chat_template(cfg) if cfg else False
     model_backend = get_model_backend(cfg) if cfg else "transformers"
     if model_backend == "openai_api":
         raise ValueError(
@@ -230,6 +268,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         "dtype": _torch_dtype_from_name(dtype_name),
         "devices": devices,
         "trust_remote_code": bool(trust_remote_code),
+        "apply_chat_template": bool(apply_chat_template),
         "model_backend": str(model_backend),
     }
 
@@ -304,26 +343,84 @@ def _prepare_log_probs_raw_logits(
     model,
     pad_token_id: int,
     device: str,
+    apply_chat_template: bool,
 ) -> tuple[torch.Tensor, list[int]]:
     """Forward the batch of prompt+rollout sequences and return raw float logits.
 
     Returns ``(logits[B, L, V], prompt_lens)``. Callers that need probabilities
     apply ``log_softmax`` themselves (optionally after adding a bias vector).
     """
-    prompts = [it.prompt_text for it in items]
-    prompt_batch = tokenizer(
-        prompts,
-        add_special_tokens=False,
-        return_attention_mask=False,
-        padding=False,
-    )["input_ids"]
-
+    global _WARNED_MISSING_PROMPT_LEN, _WARNED_MISSING_APPLY_CHAT_TEMPLATE
+    global _WARNED_MISSING_EXACT_TOKEN_IDS
     seqs: list[list[int]] = []
     prompt_lens: list[int] = []
-    for prompt_ids, item in zip(prompt_batch, items):
+    for item in items:
+        # pi_0 must be evaluated at the tokens that were actually sampled. Rollouts
+        # whose ids were re-encoded from text (e.g. the vLLM backend) are not the
+        # sampled tokens, so scoring them would silently mis-estimate pi_0. Fail
+        # loudly; legacy datasets predate the flag and only get a one-time warning.
+        recorded_exact = item.exact_token_ids
+        if recorded_exact is not None:
+            if not bool(recorded_exact):
+                raise ValueError(
+                    "exact_token_ids=False at compact_row_index="
+                    f"{item.compact_row_index}: this rollout's token ids were "
+                    "re-encoded from text (e.g. the vLLM backend) and are not the "
+                    "tokens actually sampled, so pi_0 cannot be estimated for them. "
+                    "Regenerate the confirmatory dataset with the transformers "
+                    "backend (MODEL_BACKEND=transformers)."
+                )
+        elif not _WARNED_MISSING_EXACT_TOKEN_IDS:
+            _WARNED_MISSING_EXACT_TOKEN_IDS = True
+            log.warning(
+                "Confirmatory rows do not record exact_token_ids; skipping the "
+                "exact-token provenance check. Regenerate the dataset to enable it."
+            )
+        # A template mismatch changes the prefix the tokens were sampled under, so
+        # fail loudly rather than silently mis-estimating pi_0. Legacy datasets
+        # predate the per-row flag; skip the check (with a one-time warning).
+        recorded_tpl = item.apply_chat_template
+        if recorded_tpl is not None:
+            if bool(recorded_tpl) != bool(apply_chat_template):
+                raise ValueError(
+                    "apply_chat_template mismatch at compact_row_index="
+                    f"{item.compact_row_index}: dataset row recorded "
+                    f"apply_chat_template={bool(recorded_tpl)} but this scoring pass uses "
+                    f"apply_chat_template={bool(apply_chat_template)}. Generation and scoring "
+                    "must wrap prompts identically (see prompt_encoding.format_prompt)."
+                )
+        elif not _WARNED_MISSING_APPLY_CHAT_TEMPLATE:
+            _WARNED_MISSING_APPLY_CHAT_TEMPLATE = True
+            log.warning(
+                "Confirmatory rows do not record apply_chat_template; skipping the "
+                "template-consistency check. Regenerate the dataset to enable it."
+            )
+        # Tokenize via the shared helper so the prompt prefix (including any BOS or
+        # chat-template headers) is byte-identical to the one the tokens were
+        # sampled under at generation time. A raw re-tokenization with the wrong
+        # add_special_tokens / template would estimate pi_0 at the wrong prefix.
+        prompt_ids = encode_prompt_ids(
+            tokenizer, item.prompt_text, apply_chat_template=apply_chat_template
+        )
         if not prompt_ids:
             raise ValueError(f"Empty prompt tokenization at compact_row_index={item.compact_row_index}")
-        full_ids = [int(x) for x in prompt_ids] + [int(x) for x in item.gen_ids]
+        recorded = item.prompt_num_tokens
+        if recorded is not None:
+            if len(prompt_ids) != int(recorded):
+                raise ValueError(
+                    "Prompt tokenization drift at compact_row_index="
+                    f"{item.compact_row_index}: re-tokenized prompt has {len(prompt_ids)} "
+                    f"tokens but the dataset recorded prompt_num_tokens={int(recorded)}. "
+                    "Generation and scoring must tokenize prompts identically "
+                    "(see prompt_encoding.encode_prompt_ids)."
+                )
+        elif not _WARNED_MISSING_PROMPT_LEN:
+            _WARNED_MISSING_PROMPT_LEN = True
+            log.warning(
+                "Confirmatory rows do not record prompt_num_tokens; skipping the "
+                "prompt-length drift check. Regenerate the dataset to enable it."
+            )
+        full_ids = prompt_ids + [int(x) for x in item.gen_ids]
         seqs.append(full_ids)
         prompt_lens.append(len(prompt_ids))
 
@@ -353,6 +450,7 @@ def _prepare_log_probs(
     model,
     pad_token_id: int,
     device: str,
+    apply_chat_template: bool,
 ) -> tuple[torch.Tensor, list[int]]:
     logits, prompt_lens = _prepare_log_probs_raw_logits(
         items=items,
@@ -360,6 +458,7 @@ def _prepare_log_probs(
         model=model,
         pad_token_id=pad_token_id,
         device=device,
+        apply_chat_template=apply_chat_template,
     )
     log_probs = torch.log_softmax(logits, dim=-1)
     return log_probs, prompt_lens
@@ -375,6 +474,7 @@ def _score_batch_row_mass(
     row_index_accum: list[int],
     token_id_accum: list[int],
     value_accum: list[float],
+    apply_chat_template: bool,
 ) -> tuple[int, int]:
     log_probs, prompt_lens = _prepare_log_probs(
         items=items,
@@ -382,6 +482,7 @@ def _score_batch_row_mass(
         model=model,
         pad_token_id=pad_token_id,
         device=device,
+        apply_chat_template=apply_chat_template,
     )
 
     used_positions = 0
@@ -433,6 +534,7 @@ def _worker_score_row_mass(
     seed: int,
     dtype_name: str,
     model_backend: str,
+    apply_chat_template: bool,
     expected_rows: int,
     progress_log_every: int,
     worker_output_npz: str,
@@ -521,6 +623,7 @@ def _worker_score_row_mass(
                                 row_index_accum=row_index_accum,
                                 token_id_accum=token_id_accum,
                                 value_accum=value_accum,
+                                apply_chat_template=apply_chat_template,
                             )
                             used_positions += u
                             clamped_positions += c
@@ -562,6 +665,7 @@ def _worker_score_row_mass(
                             row_index_accum=row_index_accum,
                             token_id_accum=token_id_accum,
                             value_accum=value_accum,
+                            apply_chat_template=apply_chat_template,
                         )
                         used_positions += u
                         clamped_positions += c
@@ -657,6 +761,7 @@ def _run_score_row_mass(
                 "seed": int(resolved["seed"]),
                 "dtype_name": str(resolved["dtype_name"]),
                 "model_backend": str(resolved["model_backend"]),
+                "apply_chat_template": bool(resolved["apply_chat_template"]),
                 "expected_rows": int(per_worker_rows[i]),
                 "progress_log_every": int(resolved["progress_log_every"]),
                 "worker_output_npz": str(worker_output_files[i]),
@@ -947,6 +1052,14 @@ def main() -> None:
         "token_visit_counts_npz_path": str(token_visit_counts_path),
         "model_name_or_path": str(resolved["model_name"]),
         "trust_remote_code": bool(resolved["trust_remote_code"]),
+        "apply_chat_template": bool(resolved["apply_chat_template"]),
+        "prompt_add_special_tokens": bool(special_tokens_for(resolved["apply_chat_template"])),
+        "prompt_length_check": (
+            "verified" if input_jsonl_has_prompt_num_tokens(input_jsonl) else "skipped_legacy"
+        ),
+        "exact_token_ids_check": (
+            "verified" if input_jsonl_has_exact_token_ids(input_jsonl) else "skipped_legacy"
+        ),
         "devices": list(devices),
         "dtype": str(resolved["dtype_name"]),
         "seed": int(resolved["seed"]),

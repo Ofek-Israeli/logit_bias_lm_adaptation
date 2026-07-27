@@ -30,6 +30,8 @@ from trl import GRPOConfig, GRPOTrainer
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import compute_checkpoint_schedule, save_metadata
 from config_loader import (
+    get_apply_chat_template,
+    get_math_scorer,
     get_bool,
     get_devices,
     get_float,
@@ -47,7 +49,13 @@ from evaluate import run_evaluate
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from model_load_utils import load_causal_lm
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
-from reward import compute_correctness
+from prompt_encoding import (
+    chat_template_eos_token_ids,
+    chat_template_stop_strings,
+    format_prompt,
+    special_tokens_for,
+)
+from reward import DEFAULT_MATH_SCORER, compute_correctness
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -293,8 +301,18 @@ def _build_grpo_train_rows(
     tokenizer,
     problems: list[dict],
     force_mc_explanation_then_answer: bool,
+    apply_chat_template: bool = False,
 ) -> list[dict]:
-    """One row per problem: prompt + columns forwarded to the GRPO reward."""
+    """One row per problem: prompt + columns forwarded to the GRPO reward.
+
+    When ``apply_chat_template`` is set, each row's ``prompt`` is a single-turn
+    conversational message list; TRL renders it with the tokenizer's chat template
+    (``add_generation_prompt=True``) at rollout time, matching the eval path. The
+    conversational path is used rather than a pre-rendered string because TRL
+    tokenizes plain-string prompts with ``add_special_tokens=True`` (line ~1779 of
+    trl/trainer/grpo_trainer.py), which would double the BOS; ``apply_chat_template``
+    (tokenize=True) instead encodes with ``add_special_tokens=False``.
+    """
     rows: list[dict] = []
     skipped_empty = 0
     for problem in problems:
@@ -307,8 +325,17 @@ def _build_grpo_train_rows(
             problem,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
         )
-        prompt_ids = tokenizer(prompt_raw, truncation=False, add_special_tokens=False)["input_ids"]
-        prompt = tokenizer.decode(prompt_ids, skip_special_tokens=True)
+        if apply_chat_template:
+            # Conversational prompt; TRL applies the template internally so the
+            # training prefix matches the eval/scoring prefix byte-for-byte.
+            prompt: Any = [{"role": "user", "content": prompt_raw}]
+        else:
+            # Text round-trip to normalize whitespace, not a scoring/conditioning path:
+            # TRL/GRPO re-tokenizes `prompt` itself downstream, and skip_special_tokens
+            # would strip any BOS anyway, so add_special_tokens=False is intentional here
+            # (unlike the propensity passes, which must keep the BOS -- see prompt_encoding).
+            prompt_ids = tokenizer(prompt_raw, truncation=False, add_special_tokens=False)["input_ids"]
+            prompt = tokenizer.decode(prompt_ids, skip_special_tokens=True)
         rows.append(
             {
                 "prompt": prompt,
@@ -357,6 +384,22 @@ def _objective_from_eval_summary(
     )
 
 
+def _completion_to_text(completion: Any) -> str:
+    """Normalize a GRPO completion to plain text.
+
+    TRL yields string completions for plain-string prompts and conversational
+    completions (``[{"role": "assistant", "content": ...}]``) when prompts are
+    conversational (the ``apply_chat_template`` path). Both must score identically.
+    """
+    if isinstance(completion, str):
+        return completion
+    if isinstance(completion, list):
+        return "".join(
+            str(msg.get("content", "")) for msg in completion if isinstance(msg, dict)
+        )
+    return str(completion)
+
+
 def _make_grpo_objective_reward(
     reward_t: int,
     lambda_correctness: float,
@@ -381,9 +424,10 @@ def _make_grpo_objective_reward(
             problem = json.loads(pj)
             num_tokens = len(comp_ids)
             correctness = compute_correctness(
-                comp,
+                _completion_to_text(comp),
                 sol,
                 problem=problem,
+                math_scorer=math_scorer,
             )
             out.append(
                 _objective_from_components(
@@ -411,10 +455,15 @@ def _evaluate_correctness(
     lambda_correctness: float,
     lambda_length: float,
     objective_mode: str,
+    apply_chat_template: bool = False,
+    math_scorer: str = DEFAULT_MATH_SCORER,
 ) -> dict[str, float]:
     rank, world = _get_rank_world()
     shard = problems[rank::max(world, 1)]
     device = next(model.parameters()).device
+    # Under a chat template, halt on the model's turn-end eos / marker.
+    chat_eos_ids = chat_template_eos_token_ids(tokenizer, model) if apply_chat_template else []
+    chat_stops = chat_template_stop_strings(tokenizer, model) if apply_chat_template else []
 
     orig_padding_side = tokenizer.padding_side
     tokenizer.padding_side = "left"
@@ -427,7 +476,7 @@ def _evaluate_correctness(
     local_objective_sum = 0.0
     for i in range(0, len(shard), max(batch_size, 1)):
         batch = shard[i : i + max(batch_size, 1)]
-        prompts = [
+        raw_prompts = [
             build_prompt(
                 p["problem"],
                 p,
@@ -435,14 +484,20 @@ def _evaluate_correctness(
             )
             for p in batch
         ]
-        if not prompts:
+        if not raw_prompts:
             continue
-        stop_strings = get_stop_strings_for_prompt(prompts[0], batch[0])
+        prompts = [
+            format_prompt(tokenizer, rp, apply_chat_template=apply_chat_template)
+            for rp in raw_prompts
+        ]
+        stop_strings = get_stop_strings_for_prompt(raw_prompts[0], batch[0])
+        stop_strings = stop_strings + [s for s in chat_stops if s not in stop_strings]
         encoded = tokenizer(
             prompts,
             return_tensors="pt",
             padding=True,
             truncation=False,
+            add_special_tokens=special_tokens_for(apply_chat_template),
         ).to(device)
         with torch.no_grad():
             extra_generate_kwargs = build_hendrycks_generate_kwargs(
@@ -451,6 +506,8 @@ def _evaluate_correctness(
                 input_ids=encoded["input_ids"],
                 stop_strings=stop_strings,
             )
+            if chat_eos_ids:
+                extra_generate_kwargs["eos_token_id"] = chat_eos_ids
             out = model.generate(
                 **encoded,
                 max_new_tokens=max_new_tokens,
@@ -470,6 +527,7 @@ def _evaluate_correctness(
                 gen_text,
                 problem["solution"],
                 problem=problem,
+                math_scorer=math_scorer,
             )
             objective = _objective_from_components(
                 correctness=float(c),
@@ -518,9 +576,14 @@ def _evaluate_correctness_local(
     lambda_correctness: float,
     lambda_length: float,
     objective_mode: str,
+    apply_chat_template: bool = False,
+    math_scorer: str = DEFAULT_MATH_SCORER,
 ) -> dict[str, float]:
     """Evaluate correctness on a local problem shard (no distributed collectives)."""
     device = next(model.parameters()).device
+    # Under a chat template, halt on the model's turn-end eos / marker.
+    chat_eos_ids = chat_template_eos_token_ids(tokenizer, model) if apply_chat_template else []
+    chat_stops = chat_template_stop_strings(tokenizer, model) if apply_chat_template else []
 
     orig_padding_side = tokenizer.padding_side
     tokenizer.padding_side = "left"
@@ -533,7 +596,7 @@ def _evaluate_correctness_local(
     local_objective_sum = 0.0
     for i in range(0, len(problems), max(batch_size, 1)):
         batch = problems[i : i + max(batch_size, 1)]
-        prompts = [
+        raw_prompts = [
             build_prompt(
                 p["problem"],
                 p,
@@ -541,14 +604,20 @@ def _evaluate_correctness_local(
             )
             for p in batch
         ]
-        if not prompts:
+        if not raw_prompts:
             continue
-        stop_strings = get_stop_strings_for_prompt(prompts[0], batch[0])
+        prompts = [
+            format_prompt(tokenizer, rp, apply_chat_template=apply_chat_template)
+            for rp in raw_prompts
+        ]
+        stop_strings = get_stop_strings_for_prompt(raw_prompts[0], batch[0])
+        stop_strings = stop_strings + [s for s in chat_stops if s not in stop_strings]
         encoded = tokenizer(
             prompts,
             return_tensors="pt",
             padding=True,
             truncation=False,
+            add_special_tokens=special_tokens_for(apply_chat_template),
         ).to(device)
         with torch.no_grad():
             extra_generate_kwargs = build_hendrycks_generate_kwargs(
@@ -557,6 +626,8 @@ def _evaluate_correctness_local(
                 input_ids=encoded["input_ids"],
                 stop_strings=stop_strings,
             )
+            if chat_eos_ids:
+                extra_generate_kwargs["eos_token_id"] = chat_eos_ids
             out = model.generate(
                 **encoded,
                 max_new_tokens=max_new_tokens,
@@ -576,6 +647,7 @@ def _evaluate_correctness_local(
                 gen_text,
                 problem["solution"],
                 problem=problem,
+                math_scorer=math_scorer,
             )
             objective = _objective_from_components(
                 correctness=float(c),
@@ -614,6 +686,8 @@ def _lora_eval_worker(
     lambda_correctness: float,
     lambda_length: float,
     objective_mode: str,
+    apply_chat_template: bool,
+    math_scorer: str,
     dtype_name: str,
     result_queue: mp.Queue,
 ) -> None:
@@ -652,6 +726,8 @@ def _lora_eval_worker(
             lambda_correctness=lambda_correctness,
             lambda_length=lambda_length,
             objective_mode=objective_mode,
+            apply_chat_template=apply_chat_template,
+            math_scorer=math_scorer,
         )
         result_queue.put({"status": "ok", "metrics": metrics})
     except Exception as exc:  # pragma: no cover - surfaced to parent process
@@ -672,6 +748,8 @@ def _evaluate_correctness_all_gpus(
     lambda_length: float,
     objective_mode: str,
     torch_dtype,
+    apply_chat_template: bool = False,
+    math_scorer: str = DEFAULT_MATH_SCORER,
 ) -> dict[str, float]:
     """Evaluate adapter checkpoint by sharding examples across all configured GPUs."""
     if not devices:
@@ -707,6 +785,8 @@ def _evaluate_correctness_all_gpus(
                 lambda_correctness,
                 lambda_length,
                 objective_mode,
+                apply_chat_template,
+                math_scorer,
                 dtype_name,
                 queue,
             ),
@@ -861,6 +941,8 @@ def main() -> None:
     gradient_checkpointing = get_bool(cfg, "LORA_GRADIENT_CHECKPOINTING", True)
     logging_steps = get_int(cfg, "LORA_LOGGING_STEPS", 10)
     force_mc_explanation_then_answer = get_bool(cfg, "MC_FORCE_EXPLANATION_THEN_ANSWER", True)
+    apply_chat_template = get_apply_chat_template(cfg)
+    math_scorer = get_math_scorer(cfg)
     lora_eval_cf_config_path = get_str(cfg, "LORA_EVALUATE_CONFIG_PATH", "").strip()
 
     lora_r = get_int(cfg, "LORA_R", 16)
@@ -987,6 +1069,7 @@ def main() -> None:
         tokenizer=tokenizer,
         problems=train_problems,
         force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+        apply_chat_template=apply_chat_template,
     )
     train_dataset = Dataset.from_list(train_rows)
 
@@ -1133,6 +1216,7 @@ def main() -> None:
                         "DEVICE": ",".join(device_list),
                         "DELTA_MAX_LENGTH": eval_max_new_tokens,
                         "EVALUATE_EVAL_CHECKPOINT_ZERO": False,
+                        "APPLY_CHAT_TEMPLATE": apply_chat_template,
                         "OUTPUT_DIR": str(run_dir / "evaluate_from_lora"),
                     },
                 )
@@ -1178,6 +1262,8 @@ def main() -> None:
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
                 objective_mode=objective_mode,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
             )
         elif len(eval_devices) >= 1:
             if is_main:
@@ -1200,6 +1286,8 @@ def main() -> None:
                     lambda_length=reward_lambda_length,
                     objective_mode=objective_mode,
                     torch_dtype=dtype,
+                    apply_chat_template=apply_chat_template,
+                    math_scorer=math_scorer,
                 )
             else:
                 metrics = {
@@ -1222,6 +1310,8 @@ def main() -> None:
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
                 objective_mode=objective_mode,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
             )
         model.train()
         result = {
@@ -1385,6 +1475,7 @@ def main() -> None:
                         "DEVICE": ",".join(device_list),
                         "DELTA_MAX_LENGTH": eval_max_new_tokens,
                         "EVALUATE_EVAL_CHECKPOINT_ZERO": False,
+                        "APPLY_CHAT_TEMPLATE": apply_chat_template,
                         "OUTPUT_DIR": str(run_dir / "evaluate_from_lora"),
                     },
                 )
@@ -1430,6 +1521,8 @@ def main() -> None:
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
                 objective_mode=objective_mode,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
             )
         elif len(eval_devices) >= 1:
             if is_main:
@@ -1448,6 +1541,8 @@ def main() -> None:
                     lambda_length=reward_lambda_length,
                     objective_mode=objective_mode,
                     torch_dtype=dtype,
+                    apply_chat_template=apply_chat_template,
+                    math_scorer=math_scorer,
                 )
             else:
                 test_metrics = {
@@ -1470,6 +1565,8 @@ def main() -> None:
                 lambda_correctness=reward_lambda_correctness,
                 lambda_length=reward_lambda_length,
                 objective_mode=objective_mode,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
             )
 
         if is_main:
@@ -1503,6 +1600,8 @@ def main() -> None:
                     "grpo_objective_mode": objective_mode,
                     "grpo_effective_batch": effective_batch,
                     "grpo_beta": GRPO_BETA,
+                    "apply_chat_template": bool(apply_chat_template),
+                    "math_scorer": math_scorer,
                     "ddp_world_size": world_size,
                     "model_name": model_name,
                     "devices": device_list,

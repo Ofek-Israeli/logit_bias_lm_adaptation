@@ -13,7 +13,7 @@ from transformers import GenerationConfig, LogitsProcessor, LogitsProcessorList
 sys.path.insert(0, os.path.dirname(__file__))
 from minerva_prompt import STOP_STRING, build_prompt, get_stop_strings_for_prompt
 from hendrycks_stop import build_hendrycks_generate_kwargs
-from reward import compute_correctness, compute_reward
+from reward import DEFAULT_MATH_SCORER, compute_correctness, compute_reward
 
 
 class BiasLogitsProcessor(LogitsProcessor):
@@ -65,6 +65,7 @@ def sample_trajectories(
     lambda_length: float = 1.0,
     stop_strings: list[str] | None = None,
     problem: dict | None = None,
+    math_scorer: str = DEFAULT_MATH_SCORER,
 ) -> list[TrajectoryResult]:
     """Sample N trajectories from the biased policy for a single prompt.
 
@@ -151,12 +152,15 @@ def sample_trajectories(
 
         gen_text = tokenizer.decode(gen_ids.tolist(), skip_special_tokens=True)
 
-        corr = compute_correctness(gen_text, gold_solution, problem=problem)
+        corr = compute_correctness(
+            gen_text, gold_solution, problem=problem, math_scorer=math_scorer
+        )
         rew = compute_reward(
             gen_text, gold_solution, reward_mode,
             max_length_for_reward, num_tokens,
             lambda_correctness, lambda_length,
             problem=problem,
+            math_scorer=math_scorer,
         )
 
         results.append(TrajectoryResult(

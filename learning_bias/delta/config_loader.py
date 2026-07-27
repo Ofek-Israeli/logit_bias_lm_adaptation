@@ -241,6 +241,22 @@ def get_confirmatory_store_explanation_only(cfg: dict[str, str]) -> bool:
     return get_bool(cfg, "CONFIRMATORY_STORE_EXPLANATION_ONLY", True)
 
 
+def get_apply_chat_template(cfg: dict[str, str]) -> bool:
+    """Whether prompts are wrapped in the model's native chat template.
+
+    Must be identical between generation and the propensity/scoring passes so the
+    conditioning prefix matches; consumers thread this through prompt_encoding.
+    """
+    return get_bool(cfg, "APPLY_CHAT_TEMPLATE", False)
+
+
+def get_math_scorer(cfg: dict[str, str]) -> str:
+    """MATH answer-extraction variant: "flex" or "lm_eval" (harness-comparable).
+
+    Only affects the MATH benchmarks; see reward.SUPPORTED_MATH_SCORERS.
+    """
+    return "flex" if get_bool(cfg, "MATH_SCORER_FLEX", False) else "lm_eval"
+
 
 def get_reward_mode(cfg: dict[str, str]) -> str:
     """Derive reward mode string from Kconfig choice symbols."""

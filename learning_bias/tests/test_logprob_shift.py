@@ -107,8 +107,11 @@ class _StubTokenizer:
     pad_token_id = 0
     padding_side = "right"
 
-    def __call__(self, prompts, add_special_tokens=False, return_attention_mask=False, padding=False):
-        # One prompt token per prompt (id 1), regardless of text.
+    def __call__(self, prompts, add_special_tokens=True, return_attention_mask=False, padding=False):
+        # One prompt token (id 1) regardless of text. Supports a single string
+        # (encode_prompt_ids) as well as a list of strings (legacy batched call).
+        if isinstance(prompts, str):
+            return {"input_ids": [1]}
         return {"input_ids": [[1] for _ in prompts]}
 
 
@@ -160,6 +163,7 @@ def test_accumulate_batch_shift_realized_token_only() -> None:
         position_chunk=0,
         shift_sum_accum=shift_sum,
         visit_count_accum=visit_counts,
+        apply_chat_template=False,
     )
     assert rollouts == 1
     assert positions == 3
@@ -207,6 +211,7 @@ def test_accumulate_batch_shift_per_token_mean_over_occurrences() -> None:
     _accumulate_batch_shift(
         items=[item], tokenizer=tokenizer, model=model, pad_token_id=0, device="cpu",
         bias=bias, position_chunk=0, shift_sum_accum=shift_sum, visit_count_accum=visit_counts,
+        apply_chat_template=False,
     )
     assert visit_counts[2] == 2
     assert visit_counts[3] == 1
@@ -238,12 +243,14 @@ def test_accumulate_batch_shift_position_chunk_invariant() -> None:
     _accumulate_batch_shift(
         items=[item], tokenizer=tokenizer, model=model, pad_token_id=0, device="cpu",
         bias=bias, position_chunk=0, shift_sum_accum=full_sum, visit_count_accum=full_cnt,
+        apply_chat_template=False,
     )
     chunked_sum = torch.zeros(TEST_VOCAB_SIZE, dtype=torch.float64)
     chunked_cnt = torch.zeros(TEST_VOCAB_SIZE, dtype=torch.int64)
     _accumulate_batch_shift(
         items=[item], tokenizer=tokenizer, model=model, pad_token_id=0, device="cpu",
         bias=bias, position_chunk=2, shift_sum_accum=chunked_sum, visit_count_accum=chunked_cnt,
+        apply_chat_template=False,
     )
     assert torch.allclose(full_sum, chunked_sum, atol=1e-9)
     assert torch.equal(full_cnt, chunked_cnt)

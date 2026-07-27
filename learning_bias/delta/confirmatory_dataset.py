@@ -21,6 +21,8 @@ from transformers import AutoTokenizer, GenerationConfig
 
 sys.path.insert(0, os.path.dirname(__file__))
 from config_loader import (
+    get_apply_chat_template,
+    get_math_scorer,
     get_model_backend,
     get_confirmatory_store_explanation_only,
     get_bool,
@@ -40,6 +42,12 @@ from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from model_load_utils import load_causal_lm
+from prompt_encoding import (
+    chat_template_eos_token_ids,
+    chat_template_stop_strings,
+    encode_prompt_ids,
+    special_tokens_for,
+)
 from reinforce_common import BiasLogitsProcessor
 from reward import compute_correctness
 from response_format import extract_explanation_only, extract_final_answer_letter
@@ -124,6 +132,7 @@ def _compute_correctness_with_timeout(
     generated_text: str,
     solution: str,
     problem: dict,
+    math_scorer: str,
     timeout_sec: int = SCORER_TIMEOUT_SEC,
 ) -> bool:
     def _alarm_handler(_signum, _frame):
@@ -132,13 +141,19 @@ def _compute_correctness_with_timeout(
     prev_handler = signal.signal(signal.SIGALRM, _alarm_handler)
     signal.alarm(int(timeout_sec))
     try:
-        return bool(compute_correctness(generated_text, solution, problem=problem))
+        return bool(
+            compute_correctness(
+                generated_text, solution, problem=problem, math_scorer=math_scorer
+            )
+        )
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, prev_handler)
 
 
-def _score_rows_for_problem(*, prob: dict, rows: list[dict]) -> tuple[list[dict], int, int]:
+def _score_rows_for_problem(
+    *, prob: dict, rows: list[dict], math_scorer: str
+) -> tuple[list[dict], int, int]:
     num_correct = 0
     num_score_errors = 0
     for row in rows:
@@ -152,6 +167,7 @@ def _score_rows_for_problem(*, prob: dict, rows: list[dict]) -> tuple[list[dict]
                 generated_text=generated_text,
                 solution=prob["solution"],
                 problem=prob,
+                math_scorer=math_scorer,
             )
         except Exception as exc:
             log.warning(
@@ -164,19 +180,22 @@ def _score_rows_for_problem(*, prob: dict, rows: list[dict]) -> tuple[list[dict]
             num_score_errors += 1
         row["correctness"] = is_correct
         row["correct"] = is_correct
+        row["math_scorer"] = math_scorer
         if is_correct:
             num_correct += 1
     return rows, num_correct, num_score_errors
 
 
-def _scorer_worker_loop(*, task_queue, result_queue) -> None:
+def _scorer_worker_loop(*, task_queue, result_queue, math_scorer: str) -> None:
     try:
         while True:
             item = task_queue.get()
             if item is None:
                 break
             problem_index, prob, rows = item
-            scored_rows, num_correct, num_score_errors = _score_rows_for_problem(prob=prob, rows=rows)
+            scored_rows, num_correct, num_score_errors = _score_rows_for_problem(
+                prob=prob, rows=rows, math_scorer=math_scorer
+            )
             result_queue.put(("ok", int(problem_index), scored_rows, int(num_correct), int(num_score_errors)))
     except Exception as exc:
         result_queue.put(("error", -1, repr(exc), 0, 0))
@@ -269,6 +288,7 @@ def _generate_rows_for_problem(
     gen_config: GenerationConfig,
     force_mc_explanation_then_answer: bool,
     confirmatory_store_explanation_only: bool,
+    apply_chat_template: bool,
     sample_ids_to_generate: list[int] | None = None,
     bias: torch.Tensor | None = None,
 ) -> list[dict]:
@@ -278,7 +298,31 @@ def _generate_rows_for_problem(
         force_mc_explanation_then_answer=force_mc_explanation_then_answer,
     )
     stop_strings = get_stop_strings_for_prompt(prompt_text, prob)
-    prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+    if apply_chat_template:
+        # Chat models end a turn with a special token, not the harness stop
+        # strings; halt on the model's eos and the decoded turn-end marker.
+        eos_ids = chat_template_eos_token_ids(tokenizer, model)
+        if eos_ids:
+            gen_config.eos_token_id = eos_ids
+        stop_strings = list(stop_strings) + [
+            s for s in chat_template_stop_strings(tokenizer, model) if s not in stop_strings
+        ]
+    # Route generation-time tokenization through the shared helper so the prompt
+    # prefix (including any leading BOS or chat-template headers) is byte-identical
+    # to the propensity / log-prob scoring passes in ips_matrix.py and
+    # logprob_shift.py. apply_chat_template must match across all three.
+    prompt_token_ids = encode_prompt_ids(
+        tokenizer, prompt_text, apply_chat_template=apply_chat_template
+    )
+    prompt_ids = torch.tensor([prompt_token_ids], dtype=torch.long, device=device)
+
+    # Provenance for the scoring guard: the vLLM backend returns completions as
+    # text and re-encodes them, so those ids are not guaranteed to be the tokens
+    # actually sampled (decode->encode is lossy). Bias generation sets a logits
+    # processor, which forces the HF path (exact ids) even under the vLLM backend.
+    used_vllm_path = (getattr(model, "_vllm_client", None) is not None) and (bias is None)
+    exact_token_ids = not used_vllm_path
+    generation_backend = "vllm" if used_vllm_path else "transformers"
 
     requested_sample_ids = (
         sorted(set(int(x) for x in sample_ids_to_generate))
@@ -335,6 +379,18 @@ def _generate_rows_for_problem(
                     "prompt_text": prompt_text,
                     "generated_text": generated_text,
                     "generated_text_full": generated_text_full,
+                    # Recorded so scoring passes can assert their re-tokenization
+                    # of prompt_text matches the prefix used at generation time.
+                    "prompt_num_tokens": int(len(prompt_token_ids)),
+                    # Records whether the chat template was applied so scoring can
+                    # fail loudly on a template mismatch (mirrors prompt_num_tokens).
+                    "apply_chat_template": bool(apply_chat_template),
+                    # Whether output_token_ids are the exact sampled tokens (True)
+                    # or re-encoded from text (False, vLLM path). The propensity /
+                    # log-prob scoring passes reject exact_token_ids=False because
+                    # pi_0 would be estimated for tokens that were never sampled.
+                    "exact_token_ids": bool(exact_token_ids),
+                    "generation_backend": generation_backend,
                     # Keep both key styles so downstream tools can consume this
                     # dataset without additional conversion.
                     "output_token_ids": gen_token_ids,
@@ -363,6 +419,7 @@ def _worker_loop(
     gen_config: GenerationConfig,
     force_mc_explanation_then_answer: bool,
     confirmatory_store_explanation_only: bool,
+    apply_chat_template: bool,
     model_backend: str,
     bias_pt_path: str,
 ) -> None:
@@ -397,6 +454,7 @@ def _worker_loop(
                 gen_config=gen_config,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                 confirmatory_store_explanation_only=confirmatory_store_explanation_only,
+                apply_chat_template=apply_chat_template,
                 sample_ids_to_generate=sample_ids_to_generate,
                 bias=bias,
             )
@@ -437,6 +495,8 @@ def main() -> None:
     resume_run_dir = get_str(cfg, "RESUME_RUN_DIR", "")
     force_mc_explanation_then_answer = get_mc_force_explanation_then_answer(cfg)
     confirmatory_store_explanation_only = get_confirmatory_store_explanation_only(cfg)
+    apply_chat_template = get_apply_chat_template(cfg)
+    math_scorer = get_math_scorer(cfg)
     model_backend = get_model_backend(cfg)
 
     if num_outputs_per_example <= 0:
@@ -543,10 +603,13 @@ def main() -> None:
                     gen_config=gen_config,
                     force_mc_explanation_then_answer=force_mc_explanation_then_answer,
                     confirmatory_store_explanation_only=confirmatory_store_explanation_only,
+                    apply_chat_template=apply_chat_template,
                     sample_ids_to_generate=sample_ids_to_generate,
                     bias=bias,
                 )
-                rows, num_correct, num_score_errors = _score_rows_for_problem(prob=prob, rows=rows)
+                rows, num_correct, num_score_errors = _score_rows_for_problem(
+                    prob=prob, rows=rows, math_scorer=math_scorer
+                )
                 rows_written_this_run += len(rows)
                 total_rows, rows_since_flush = _write_rows_if_needed(
                     outputs_fp,
@@ -581,6 +644,7 @@ def main() -> None:
                         "gen_config": gen_config,
                         "force_mc_explanation_then_answer": force_mc_explanation_then_answer,
                         "confirmatory_store_explanation_only": confirmatory_store_explanation_only,
+                        "apply_chat_template": apply_chat_template,
                         "model_backend": model_backend,
                         "bias_pt_path": bias_pt_path,
                     },
@@ -613,6 +677,7 @@ def main() -> None:
                         kwargs={
                             "task_queue": scorer_task_queue,
                             "result_queue": scorer_result_queue,
+                            "math_scorer": math_scorer,
                         },
                     )
                     p.start()
@@ -638,6 +703,7 @@ def main() -> None:
                         scored_rows, num_correct, num_score_errors = _score_rows_for_problem(
                             prob=generation_tasks[next_idx_to_score][1],
                             rows=rows,
+                            math_scorer=math_scorer,
                         )
                         pending_scored[next_idx_to_score] = (scored_rows, num_correct, num_score_errors)
                     next_idx_to_score += 1
@@ -709,11 +775,31 @@ def main() -> None:
         )
     correctness = float(total_correct / max(total_rows, 1))
 
+    # Best-effort provenance: record which tokenizer produced the prompt ids so a
+    # later scoring pass can confirm it re-tokenizes with the same one. Loading is
+    # cache-backed (workers already fetched it) and must never break a finished run.
+    try:
+        _meta_tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote)
+        tokenizer_class = type(_meta_tokenizer).__name__
+    except Exception:  # noqa: BLE001 - provenance only
+        tokenizer_class = None
+
     with open(out_dir / "metadata.json", "w", encoding="utf-8") as f:
         json.dump(
             {
                 "designation": "confirmatory-dataset",
                 "model_name": model_name,
+                "model_name_or_path": model_name,
+                "apply_chat_template": bool(apply_chat_template),
+                "prompt_add_special_tokens": bool(special_tokens_for(apply_chat_template)),
+                # MATH answer-extraction variant behind `correct`/`correctness`.
+                # "flex" is not comparable to published lm-eval numbers.
+                "math_scorer": math_scorer,
+                # Configured generation backend. vLLM rollouts record
+                # exact_token_ids=False per row (completions are re-encoded from
+                # text) and are rejected by the propensity/log-prob scoring guard.
+                "model_backend": model_backend,
+                "tokenizer_class": tokenizer_class,
                 "devices": devices,
                 "split_yaml": split_yaml,
                 "subset": "train",

@@ -20,6 +20,8 @@ from transformers import AutoConfig, AutoTokenizer
 sys.path.insert(0, os.path.dirname(__file__))
 from checkpoint_utils import save_metadata
 from config_loader import (
+    get_apply_chat_template,
+    get_math_scorer,
     get_bool,
     get_mc_force_explanation_then_answer,
     get_devices,
@@ -38,6 +40,7 @@ from config_loader import (
 from dataset_subset import load_problems_from_yaml
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
 from model_load_utils import load_causal_lm, load_openai_compatible_client
+from prompt_encoding import format_prompt
 from reward import compute_correctness, compute_reward
 from val_evaluator import evaluate_validation
 
@@ -84,6 +87,8 @@ def _evaluate_lora_adapter_validation(
     collect_predictions: bool,
     progress_log_every_batches: int,
     force_mc_explanation_then_answer: bool,
+    apply_chat_template: bool,
+    math_scorer: str,
     progress_label: str,
 ) -> dict[str, Any]:
     device = devices[0] if devices else ("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -119,6 +124,8 @@ def _evaluate_lora_adapter_validation(
                 progress_label=progress_label,
                 progress_log_every_batches=progress_log_every_batches,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
                 worker_chunk_size=eval_cf_worker_chunk_size,
             )
         finally:
@@ -156,6 +163,8 @@ def _evaluate_lora_adapter_validation(
             progress_label=progress_label,
             progress_log_every_batches=progress_log_every_batches,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            apply_chat_template=apply_chat_template,
+            math_scorer=math_scorer,
         )
     finally:
         del model
@@ -180,11 +189,18 @@ def _evaluate_validation_api_only(
     lambda_l: float,
     eval_cf_batch_size: int,
     force_mc_explanation_then_answer: bool,
+    apply_chat_template: bool,
+    math_scorer: str,
     collect_predictions: bool,
     progress_label: str,
     progress_log_every_batches: int,
 ) -> dict[str, Any]:
     client = load_openai_compatible_client(model_name=model_name)
+    # The client posts raw text to /completions, so the chat template must be
+    # rendered client-side. Load the tokenizer only when needed for its template.
+    chat_tokenizer = None
+    if apply_chat_template:
+        chat_tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
 
     total = len(problems)
     correct = 0
@@ -198,7 +214,7 @@ def _evaluate_validation_api_only(
 
     for batch_idx, start in enumerate(range(0, total, eval_cf_batch_size), start=1):
         batch_problems = problems[start : start + eval_cf_batch_size]
-        prompts = [
+        raw_prompts = [
             build_prompt(
                 p["problem"],
                 p,
@@ -206,8 +222,14 @@ def _evaluate_validation_api_only(
             )
             for p in batch_problems
         ]
+        prompts = [
+            format_prompt(chat_tokenizer, rp, apply_chat_template=apply_chat_template)
+            for rp in raw_prompts
+        ]
         stop_strings = (
-            get_stop_strings_for_prompt(prompts[0], batch_problems[0]) if prompts and batch_problems else ["Problem:"]
+            get_stop_strings_for_prompt(raw_prompts[0], batch_problems[0])
+            if raw_prompts and batch_problems
+            else ["Problem:"]
         )
         results = client.generate_results(
             prompts=prompts,
@@ -228,6 +250,7 @@ def _evaluate_validation_api_only(
                 gen_text,
                 problem["solution"],
                 problem=problem,
+                math_scorer=math_scorer,
             )
             r = compute_reward(
                 gen_text,
@@ -238,6 +261,7 @@ def _evaluate_validation_api_only(
                 lambda_c,
                 lambda_l,
                 problem=problem,
+                math_scorer=math_scorer,
             )
             correct += int(c)
             total_reward += float(r)
@@ -376,6 +400,8 @@ def run_evaluate(
     eval_cf_batch_size = get_int(cfg, "EVALUATE_BATCH_SIZE", 8)
     eval_cf_worker_chunk_size = get_int(cfg, "EVALUATE_WORKER_CHUNK_SIZE", 0)
     force_mc_explanation_then_answer = get_mc_force_explanation_then_answer(cfg)
+    apply_chat_template = get_apply_chat_template(cfg)
+    math_scorer = get_math_scorer(cfg)
     if eval_cf_batch_size <= 0:
         raise ValueError(f"EVALUATE_BATCH_SIZE must be > 0, got {eval_cf_batch_size}")
     if eval_cf_worker_chunk_size < 0:
@@ -454,6 +480,8 @@ def run_evaluate(
             lambda_l=lambda_l,
             eval_cf_batch_size=eval_cf_batch_size,
             force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+            apply_chat_template=apply_chat_template,
+            math_scorer=math_scorer,
             collect_predictions=save_generated_answers,
             progress_label="baseline/checkpoint_0",
             progress_log_every_batches=progress_every,
@@ -497,6 +525,8 @@ def run_evaluate(
                 "backend": backend,
                 "api_only_mode": True,
                 "eval_checkpoint_zero": True,
+                "apply_chat_template": bool(apply_chat_template),
+                "math_scorer": math_scorer,
                 "save_generated_answers": save_generated_answers,
                 "timestamp": timestamp,
             },
@@ -526,6 +556,8 @@ def run_evaluate(
                 collect_predictions=save_generated_answers,
                 progress_log_every_batches=progress_every,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
                 progress_label="baseline/checkpoint_0",
             )
             baseline_row = {
@@ -562,6 +594,8 @@ def run_evaluate(
                 collect_predictions=save_generated_answers,
                 progress_log_every_batches=progress_every,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
                 progress_label="lora_adapter_eval",
         )
         lora_row: dict[str, Any] = {
@@ -607,6 +641,8 @@ def run_evaluate(
                 "reward_mode": reward_mode_lora,
                 "eval_checkpoint_zero": eval_checkpoint_zero,
                 "eval_zero_only": baseline_only_eval,
+                "apply_chat_template": bool(apply_chat_template),
+                "math_scorer": math_scorer,
                 "save_generated_answers": save_generated_answers,
                 "eval_backend": "lora_adapter",
                 "timestamp": timestamp,
@@ -708,6 +744,8 @@ def run_evaluate(
                 progress_label=label,
                 progress_log_every_batches=progress_every,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
             )
         else:
             if model is None:
@@ -727,6 +765,8 @@ def run_evaluate(
                 progress_label=label,
                 progress_log_every_batches=progress_every,
                 force_mc_explanation_then_answer=force_mc_explanation_then_answer,
+                apply_chat_template=apply_chat_template,
+                math_scorer=math_scorer,
             )
         if save_generated_answers and "predictions" in result:
             safe_label = _label_to_filename(label)
@@ -799,6 +839,8 @@ def run_evaluate(
             "reward_mode": reward_mode_vector,
             "eval_checkpoint_zero": eval_checkpoint_zero,
             "eval_zero_only": baseline_only_eval,
+            "apply_chat_template": bool(apply_chat_template),
+            "math_scorer": math_scorer,
             "accepted_checkpoint_sources": [
                 "log-bias (.pt vector)",
                 "laplacian-smoothed-log-bias (.pt vector)",

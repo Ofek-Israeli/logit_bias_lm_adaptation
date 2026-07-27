@@ -15,8 +15,14 @@ from transformers import GenerationConfig
 
 from hendrycks_stop import build_hendrycks_generate_kwargs
 from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+from prompt_encoding import (
+    chat_template_eos_token_ids,
+    chat_template_stop_strings,
+    format_prompt,
+    special_tokens_for,
+)
 from reinforce_common import BiasLogitsProcessor
-from reward import compute_correctness, compute_reward
+from reward import DEFAULT_MATH_SCORER, compute_correctness, compute_reward
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +42,8 @@ def evaluate_validation(
     progress_label: str = "",
     progress_log_every_batches: int = 0,
     force_mc_explanation_then_answer: bool = True,
+    apply_chat_template: bool = False,
+    math_scorer: str = DEFAULT_MATH_SCORER,
 ) -> dict:
     """Evaluate current bias on validation problems via batched greedy generation.
 
@@ -65,7 +73,7 @@ def evaluate_validation(
     total_gen_length = 0
     predictions: list[dict] = []
 
-    prompts = [
+    raw_prompts = [
         build_prompt(
             p["problem"],
             p,
@@ -73,7 +81,26 @@ def evaluate_validation(
         )
         for p in val_problems
     ]
-    stop_strings = get_stop_strings_for_prompt(prompts[0], val_problems[0]) if prompts else ["Problem:"]
+    # Optionally wrap each prompt in the model's chat template. Tokenization below
+    # then uses add_special_tokens=special_tokens_for(...) so the rendered
+    # template's BOS/headers are not doubled. Stop strings are derived from the
+    # raw prompt so their heuristics are unaffected by the template wrapper.
+    prompts = [
+        format_prompt(tokenizer, rp, apply_chat_template=apply_chat_template)
+        for rp in raw_prompts
+    ]
+    stop_strings = (
+        get_stop_strings_for_prompt(raw_prompts[0], val_problems[0]) if raw_prompts else ["Problem:"]
+    )
+    if apply_chat_template:
+        # Chat models end a turn with a special token, not the harness stop
+        # strings; halt on the model's eos and the decoded turn-end marker.
+        eos_ids = chat_template_eos_token_ids(tokenizer, model)
+        if eos_ids:
+            gen_config.eos_token_id = eos_ids
+        stop_strings = list(stop_strings) + [
+            s for s in chat_template_stop_strings(tokenizer, model) if s not in stop_strings
+        ]
     num_batches = (total + batch_size - 1) // max(batch_size, 1)
     t_start = time.perf_counter()
 
@@ -82,7 +109,11 @@ def evaluate_validation(
         batch_problems = val_problems[i : i + batch_size]
 
         encoded = tokenizer(
-            batch_prompts, return_tensors="pt", padding=True, truncation=False,
+            batch_prompts,
+            return_tensors="pt",
+            padding=True,
+            truncation=False,
+            add_special_tokens=special_tokens_for(apply_chat_template),
         ).to(device)
 
         with torch.no_grad():
@@ -111,10 +142,12 @@ def evaluate_validation(
                 gen_text,
                 prob["solution"],
                 problem=prob,
+                math_scorer=math_scorer,
             )
             r = compute_reward(
                 gen_text, prob["solution"], reward_mode, max_length,
                 num_tokens, lambda_correctness, lambda_length, problem=prob,
+                math_scorer=math_scorer,
             )
             correct += int(c)
             total_reward += r

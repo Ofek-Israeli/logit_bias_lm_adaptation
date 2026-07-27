@@ -244,9 +244,44 @@ GPQA and some models are gated on HuggingFace — accept dataset terms and run `
 - `CONFIG_MODEL_BACKEND="transformers"` (default)
 - `CONFIG_MODEL_BACKEND="vllm"` — set `CONFIG_VLLM_BASE_URL`, optional `CONFIG_VLLM_SERVED_MODEL_NAME` and `CONFIG_VLLM_API_KEY`
 
-Generation uses the vLLM endpoint where supported; forward-logits paths fall back to transformers transparently.
+Generation uses the vLLM endpoint where supported; forward-logits paths fall back to transformers transparently. The vLLM prompt is sent as exact token ids (no decode/re-tokenize round-trip), so the server conditions on the identical prefix the caller built.
+
+**Confirmatory datasets for the scoring pipeline must be generated with the transformers backend.** The vLLM endpoint returns completions as text, which are then re-encoded, so the stored `output_token_ids` are not guaranteed to be the tokens actually sampled. Each confirmatory row records `exact_token_ids`, and the propensity/log-prob passes (`ips_matrix`, `logprob-shift`) reject rows with `exact_token_ids=false` — because \( \pi_0 \) must be estimated for the tokens that were actually sampled. Bias-conditioned generation still runs on transformers even under the vLLM backend (it uses an HF logits processor), so those rollouts remain exact.
 
 Recommended for `mistralai/Mistral-7B-Instruct-v0.3`: transformers backend, `CONFIG_TRUST_REMOTE_CODE=n`.
+
+
+### Chat template (instruct models)
+
+`CONFIG_APPLY_CHAT_TEMPLATE` (General → shared core, default `n`) wraps every generative prompt as a single user turn and renders it through the tokenizer's native chat template (`apply_chat_template(add_generation_prompt=True)`) before tokenization. This evaluates instruct models (for example `meta-llama/Meta-Llama-3.1-8B-Instruct`) in the format they were trained for; leaving it off preserves the plain-prompt behavior byte-for-byte.
+
+The flag is honored everywhere a prompt is built or re-scored — generation (`confirmatory-dataset`), evaluation (`evaluate`, `test`), the propensity/scoring passes (`ips_matrix`, `logprob-shift`), and the LoRA-GRPO baseline (`train-lora`) — by threading it from Kconfig through the shared encoder in [`delta/prompt_encoding.py`](delta/prompt_encoding.py).
+
+The setting **must match between generation and scoring**. A rendered template already carries the model's BOS and role headers, so it is tokenized with `add_special_tokens=False` to avoid a doubled BOS, whereas a plain prompt keeps `add_special_tokens=True`. Each confirmatory row records its `apply_chat_template` flag next to `prompt_num_tokens`, and the scoring passes raise if a row's recorded flag or token count disagrees with the current run, so a template mismatch fails loudly instead of silently distorting the IPS weights. Requires a tokenizer that defines a `chat_template`. Under the template, generation also halts on the model's turn-end token (for example `<|eot_id|>`) rather than only the harness stop strings.
+
+Ready-to-run templates with the option enabled:
+
+- [`configs/targets/evaluate_chat_template.cfg`](configs/targets/evaluate_chat_template.cfg) — base vs `+bias` MATH accuracy under the template
+- [`configs/targets/confirmatory_dataset_chat_template.cfg`](configs/targets/confirmatory_dataset_chat_template.cfg) — rollout generation under the template
+- [`configs/targets/math_ips_matrix_chat_template.cfg`](configs/targets/math_ips_matrix_chat_template.cfg) — propensity scoring (consume a dataset generated with the template)
+- [`configs/lora_configs/train_lora_chat_template.cfg`](configs/lora_configs/train_lora_chat_template.cfg) — LoRA-GRPO baseline trained and evaluated under the template
+
+### MATH answer extraction
+
+lm-eval's MATH scorers are coupled to the prompts they ship with. The `hendrycks_math` task slices the prediction from the *first* `$` to the *last* `$` — written for a terse `Answer: $X$` completion — and `minerva_math` regexes for its own 4-shot `"The final answer is ..."` phrasing. Free-form chain-of-thought satisfies neither: the answer arrives as a trailing equation (`$a+b=-3+3=0$`) or as prose (`The answer is 0`), and a correct answer is then scored wrong purely on format. This bites hardest under `CONFIG_APPLY_CHAT_TEMPLATE`, which moves the model out of MATH-corpus imitation (where it copies the dataset's own `\boxed{}` habit) and into assistant prose.
+
+`CONFIG_MATH_SCORER_FLEX` (General → shared core, default `n`) switches MATH scoring to extraction that also reads a trailing equation's right-hand side and an explicit prose answer cue. Gold extraction and equivalence still come from lm-eval, and the candidate set is a superset of the default scorer's, so enabling it can only move a row from incorrect to correct — never the reverse. The selected variant is recorded as `math_scorer` in each confirmatory row and in the output `metadata.json`.
+
+Enable it for internal comparisons and ablations, where a format-driven false negative is pure label noise on the reward vector. Leave it off when reporting numbers meant to line up with published lm-eval results, since a widened extractor is no longer harness-comparable.
+
+Changing the scorer does not require regenerating: rollout rows already store `generated_text_full` and `solution`, so [`tools/rescore_confirmatory.py`](tools/rescore_confirmatory.py) relabels an existing dataset in place.
+
+```bash
+python tools/rescore_confirmatory.py IN.jsonl OUT.jsonl --scorer flex --workers 64
+python tools/rescore_confirmatory.py IN.jsonl --dry-run   # stats only
+```
+
+The rewritten rows set both `correct` and `correctness` to the new labels (the confirmatory loader raises if the two disagree) and keep the previous labels under `correct_lm_eval`.
 
 
 ## Troubleshooting
@@ -254,7 +289,8 @@ Recommended for `mistralai/Mistral-7B-Instruct-v0.3`: transformers backend, `CON
 | Symptom | Fix |
 |---------|-----|
 | `lm-eval: command not found` | Install parent repo: `pip install -e ".[hf,math]"` from repo root |
-| All scores = 0 | Enable chat template in Kconfig for instruct models (`--apply_chat_template`) |
+| All scores = 0 (instruct model) | Set `CONFIG_APPLY_CHAT_TEMPLATE=y` to evaluate in the model's chat format (see [Chat template](#chat-template-instruct-models)) |
+| MATH accuracy far below published numbers | The model is likely answering correctly in an unextractable format; see [MATH answer extraction](#math-answer-extraction) |
 | `.config` not found | Run `make defconfig` |
 | GPQA / gated model access errors | Accept HF terms and `huggingface-cli login` |
 | OOM | Lower batch size or max generation length |

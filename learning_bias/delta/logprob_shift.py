@@ -52,8 +52,11 @@ from confirmatory_row_utils import (  # noqa: E402
     _load_valid_problem_keys,
     _problem_key_from_row,
     _torch_dtype_from_name,
+    input_jsonl_has_exact_token_ids,
+    input_jsonl_has_prompt_num_tokens,
 )
 from config_loader import (  # noqa: E402
+    get_apply_chat_template,
     get_designation,
     get_devices,
     get_int,
@@ -72,6 +75,7 @@ from ips_matrix import (  # noqa: E402
     _shard_dataset_with_compact_index,
 )
 from model_load_utils import load_causal_lm  # noqa: E402
+from prompt_encoding import special_tokens_for  # noqa: E402
 from transform_bias_by_cluster_visits import load_bias_vector  # noqa: E402
 from vocab_size_utils import infer_vocab_size_from_model  # noqa: E402
 
@@ -177,6 +181,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         if args.trust_remote_code is not None
         else get_str(cfg, "TRUST_REMOTE_CODE", "y") == "y"
     )
+    apply_chat_template = get_apply_chat_template(cfg) if cfg else False
     model_backend = get_model_backend(cfg) if cfg else "transformers"
     if model_backend == "openai_api":
         raise ValueError(
@@ -232,6 +237,7 @@ def _resolve_run_args(args: argparse.Namespace, cfg: dict[str, str]) -> dict[str
         "dtype": _torch_dtype_from_name(dtype_name),
         "devices": devices,
         "trust_remote_code": bool(trust_remote_code),
+        "apply_chat_template": bool(apply_chat_template),
         "model_backend": str(model_backend),
     }
 
@@ -272,6 +278,7 @@ def _accumulate_batch_shift(
     position_chunk: int,
     shift_sum_accum: torch.Tensor,
     visit_count_accum: torch.Tensor,
+    apply_chat_template: bool,
 ) -> tuple[int, int]:
     """Accumulate realized-token log-prob shift contributions for a batch.
 
@@ -292,6 +299,7 @@ def _accumulate_batch_shift(
         model=model,
         pad_token_id=pad_token_id,
         device=device,
+        apply_chat_template=apply_chat_template,
     )
 
     vocab_size = int(logits.shape[-1])
@@ -366,6 +374,7 @@ def _worker_score_shift(
     seed: int,
     dtype_name: str,
     model_backend: str,
+    apply_chat_template: bool,
     expected_rows: int,
     progress_log_every: int,
     worker_output_npz: str,
@@ -414,6 +423,7 @@ def _worker_score_shift(
                         position_chunk=position_chunk,
                         shift_sum_accum=shift_sum_accum,
                         visit_count_accum=visit_count_accum,
+                        apply_chat_template=apply_chat_template,
                     )
                     rollouts_used += r
                     used_positions += u
@@ -568,6 +578,7 @@ def _run_score_shift(
                 "seed": int(resolved["seed"]),
                 "dtype_name": str(resolved["dtype_name"]),
                 "model_backend": str(resolved["model_backend"]),
+                "apply_chat_template": bool(resolved["apply_chat_template"]),
                 "expected_rows": int(per_worker_rows[i]),
                 "progress_log_every": int(resolved["progress_log_every"]),
                 "worker_output_npz": str(worker_output_files[i]),
@@ -764,6 +775,14 @@ def main() -> None:
         "output_pt_path": str(output_pt),
         "model_name_or_path": str(resolved["model_name"]),
         "trust_remote_code": bool(resolved["trust_remote_code"]),
+        "apply_chat_template": bool(resolved["apply_chat_template"]),
+        "prompt_add_special_tokens": bool(special_tokens_for(resolved["apply_chat_template"])),
+        "prompt_length_check": (
+            "verified" if input_jsonl_has_prompt_num_tokens(input_jsonl) else "skipped_legacy"
+        ),
+        "exact_token_ids_check": (
+            "verified" if input_jsonl_has_exact_token_ids(input_jsonl) else "skipped_legacy"
+        ),
         "devices": list(devices),
         "dtype": str(resolved["dtype_name"]),
         "seed": int(resolved["seed"]),

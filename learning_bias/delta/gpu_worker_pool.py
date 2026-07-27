@@ -17,6 +17,7 @@ import torch
 import torch.multiprocessing as mp
 
 sys.path.insert(0, os.path.dirname(__file__))
+from reward import DEFAULT_MATH_SCORER
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ def _worker_fn(
 
     from model_load_utils import load_causal_lm
     from minerva_prompt import build_prompt, get_stop_strings_for_prompt
+    from prompt_encoding import encode_prompt_ids
     from reinforce_common import BiasLogitsProcessor, sample_trajectories
     from val_evaluator import evaluate_validation
 
@@ -72,7 +74,9 @@ def _worker_fn(
                 for problem in task["problems"]:
                     prompt_text = build_prompt(problem["problem"], problem)
                     stop_strings = get_stop_strings_for_prompt(prompt_text, problem)
-                    prompt_ids = tokenizer.encode(prompt_text, return_tensors="pt").to(device)
+                    prompt_ids = torch.tensor(
+                        [encode_prompt_ids(tokenizer, prompt_text)], dtype=torch.long, device=device
+                    )
                     trajs = sample_trajectories(
                         model, tokenizer, prompt_ids, bias,
                         task["num_trajectories"], task["max_gen_tokens"],
@@ -82,6 +86,7 @@ def _worker_fn(
                         task["lambda_correctness"], task["lambda_length"],
                         stop_strings=stop_strings,
                         problem=problem,
+                        math_scorer=task.get("math_scorer", DEFAULT_MATH_SCORER),
                     )
                     grad_contrib = torch.zeros(vocab_size, dtype=torch.float64)
                     traj_summaries = []
@@ -129,6 +134,8 @@ def _worker_fn(
                     force_mc_explanation_then_answer=task.get(
                         "force_mc_explanation_then_answer", True
                     ),
+                    apply_chat_template=task.get("apply_chat_template", False),
+                    math_scorer=task.get("math_scorer", DEFAULT_MATH_SCORER),
                 )
                 result_queue.put(
                     {
@@ -244,6 +251,8 @@ class GPUWorkerPool:
         progress_label: str = "",
         progress_log_every_batches: int = 0,
         force_mc_explanation_then_answer: bool = True,
+        apply_chat_template: bool = False,
+        math_scorer: str = DEFAULT_MATH_SCORER,
         worker_chunk_size: int = 0,
     ) -> dict:
         """Distribute validation across workers and aggregate metrics."""
@@ -317,6 +326,8 @@ class GPUWorkerPool:
                     "progress_label": f"{label} worker={self.devices[worker_idx]} chunk={chunk_idx + 1}/{total_chunks}",
                     "progress_log_every_batches": worker_progress_every,
                     "force_mc_explanation_then_answer": force_mc_explanation_then_answer,
+                    "apply_chat_template": apply_chat_template,
+                    "math_scorer": math_scorer,
                 }
             )
             in_flight_by_worker[worker_idx] = chunk_idx
